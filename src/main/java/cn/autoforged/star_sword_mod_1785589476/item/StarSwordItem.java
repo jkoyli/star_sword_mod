@@ -1,14 +1,14 @@
 package cn.autoforged.star_sword_mod_1785589476.item;
 
-import cn.autoforged.star_sword_mod_1785589476.helper.EffectHelper;
-import cn.autoforged.star_sword_mod_1785589476.helper.EntitySearchHelper;
+import cn.autoforged.star_sword_mod_1785589476.helper.AttackOptions;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModConstants;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
+import cn.autoforged.star_sword_mod_1785589476.helper.StarSwordAttack;
 import cn.autoforged.star_sword_mod_1785589476.hijack.PlayerDefense;
 import com.google.common.collect.ImmutableMultimap;
 import com.google.common.collect.Multimap;
-import net.minecraft.client.Minecraft;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
@@ -127,13 +127,6 @@ public class StarSwordItem extends SwordItem {
                 }
                 player.hurtTime = 0;
                 player.hurtDuration = 0;
-                if (player.tickCount % 4 == 0) {
-                    boolean isLocalPlayer = player == Minecraft.getInstance().player;
-                    if (isLocalPlayer && Minecraft.getInstance().options.getCameraType().isFirstPerson()) {
-                        return;
-                    }
-                    EffectHelper.spawnPlayerParticles(level, player);
-                }
             }
         }
     }
@@ -154,19 +147,23 @@ public class StarSwordItem extends SwordItem {
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
-        if (!level.isClientSide && level instanceof ServerLevel serverLevel) {
+        if (!level.isClientSide && level instanceof ServerLevel serverLevel
+                && player instanceof ServerPlayer serverPlayer) {
             boolean isShift = player.isShiftKeyDown();
-            ModLog.attack("StarSwordItem.use 右键", player, null,
-                    "shift=" + isShift + " 调用=" + (isShift ? "clearMobsInRadius(100)" : "aoeAttackInRadius(50)+attractItemsInRadius"));
             if (isShift) {
-                EntitySearchHelper.clearMobsInRadius(level, player, 100);
+                // 所有范围攻击（AoE / 清场 / 远距离拾取）都收在 Shift + 右键这一处：
+                // 半径只有一个来源（AttackOptions.areaRadius），落雷按"每个实体一道"生成。
+                ModLog.attack("StarSwordItem.use shift+右键 范围清场（逐实体彩雷）", player, null,
+                        "半径=" + AttackOptions.areaRadius());
+                StarSwordAttack.area(serverLevel, serverPlayer);
+                serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.END_PORTAL_SPAWN, SoundSource.PLAYERS, 0.5F, 1.5F);
             } else {
-                EntitySearchHelper.aoeAttackInRadius(level, player, 50);
-                EntitySearchHelper.attractItemsInRadius(level, player);
+                // 右键现在只有一个用途：向前投掷投射物（无抛物线、极高速）。
+                // 命中 / 被改变 / 撞方块 → 清除投射物并在原地降下彩雷，攻击逻辑在投射物侧执行。
+                ModLog.attack("StarSwordItem.use 右键 投掷星辉投射物", player, null);
+                StarSwordAttack.throwProjectile(serverLevel, serverPlayer);
             }
-            EffectHelper.spawnRangeVisualEffects(serverLevel, player, isShift);
-            level.playSound(null, player.getX(), player.getY(), player.getZ(),
-                    SoundEvents.END_PORTAL_SPAWN, SoundSource.PLAYERS, 0.5f, 1.5f);
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
     }

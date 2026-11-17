@@ -121,12 +121,12 @@ public class ModForgeEvents {
             KillHelper.executeFullAttack(livingTarget, player, player.level());
         }
 
-        // 取消从天空掉落的落雷视觉，改为在命中目标处生成闪烁的彩虹渐变粒子正方体
+        // 左键命中实体：在目标处降下一道彩雷（RAY 色带），不再生成粒子立方体。
+        // 没命中实体的情况在这里根本不会进入（本事件只在真正打中时触发）。
         Vec3 center = livingTarget.getBoundingBox().getCenter();
-        EffectHelper.spawnStrikeCube(serverLevel, center);
+        EffectHelper.spawnTintedLightning(serverLevel, center, LightningKind.RAY);
         if (isShift) {
-            serverLevel.playSound(null, center.x, center.y, center.z,
-                    SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.WEATHER, 10000.0F, 1.0F);
+            EffectHelper.playThunder(serverLevel, center);
         }
     }
 
@@ -396,9 +396,8 @@ public class ModForgeEvents {
     @SubscribeEvent
     public static void onServerTickStart(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.START) return;
-        // 每 tick 开头强制执行“已锁定目标”的死亡压制（血量归零+复活标记失效），并推进粒子立方体特效
+        // 每 tick 开头强制执行“已锁定目标”的死亡压制（血量归零+复活标记失效）
         KillHelper.enforceDeathLocks(event.getServer());
-        EffectHelper.tickStrikeCubes();
     }
 
     @SubscribeEvent

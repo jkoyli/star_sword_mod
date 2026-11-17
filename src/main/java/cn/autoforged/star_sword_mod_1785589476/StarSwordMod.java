@@ -1,5 +1,6 @@
 package cn.autoforged.star_sword_mod_1785589476;
 
+import cn.autoforged.star_sword_mod_1785589476.entity.ModEntities;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
 import cn.autoforged.star_sword_mod_1785589476.item.ModCreativeTab;
 import cn.autoforged.star_sword_mod_1785589476.item.ModItems;
@@ -20,6 +21,7 @@ public class StarSwordMod {
         IEventBus modEventBus = FMLJavaModLoadingContext.get().getModEventBus();
 
         ModItems.register(modEventBus);
+        ModEntities.register(modEventBus);
         ModCreativeTab.register(modEventBus);
 
         MinecraftForge.EVENT_BUS.register(this);

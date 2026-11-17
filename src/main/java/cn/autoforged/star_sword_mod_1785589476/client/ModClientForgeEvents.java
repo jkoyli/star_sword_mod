@@ -290,30 +290,26 @@ public class ModClientForgeEvents {
         handleStarSwordLeftClick(event.getEntity());
     }
 
+    /**
+     * 左键：<b>只有射线命中实体才发包</b>，其余情况什么也不发生。
+     *
+     * <p>旧实现无论命中什么都发包，服务端再在射线末端补一个粒子正方体——那是"左键落雷"的视觉。
+     * 现在左侧只剩一条契约：打中实体 → 该实体处降彩雷 + 单体攻击；打空/打方块 → 静默。
+     *
+     * <p>近战命中实体时客户端根本不会走到这里（原版走 attack 包 → 服务端
+     * {@code AttackEntityEvent}），所以这条路径覆盖的是"超过手臂长度、但在 80 格射线内"的命中。
+     */
     private static void handleStarSwordLeftClick(Player player) {
         if (!ModConstants.isHoldingSword(player)) return;
 
         HitResult hit = player.pick(80.0, 1.0F, false);
-
-        BlockPos strikePos;
-        int entityId = -1;
-
-        if (hit.getType() == HitResult.Type.ENTITY) {
-            EntityHitResult entityHit = (EntityHitResult) hit;
-            strikePos = entityHit.getEntity().blockPosition();
-            entityId = entityHit.getEntity().getId();
-        } else if (hit.getType() == HitResult.Type.BLOCK) {
-            BlockHitResult blockHit = (BlockHitResult) hit;
-            strikePos = blockHit.getBlockPos().relative(blockHit.getDirection());
-        } else {
-            Vec3 eyePos = player.getEyePosition(1.0F);
-            Vec3 lookVec = player.getViewVector(1.0F);
-            Vec3 endPos = eyePos.add(lookVec.scale(80.0));
-            strikePos = new BlockPos((int) endPos.x, (int) endPos.y, (int) endPos.z);
+        if (!(hit instanceof EntityHitResult entityHit)) {
+            return;
         }
-
-        boolean isShift = player.isShiftKeyDown();
-        ModMessages.sendLightningPacket(strikePos, isShift, entityId);
+        if (!(entityHit.getEntity() instanceof net.minecraft.world.entity.LivingEntity target) || target == player) {
+            return;
+        }
+        ModMessages.sendLightningPacket(target.blockPosition(), player.isShiftKeyDown(), target.getId());
     }
 
     // ===================== 防缴械客户端 =====================

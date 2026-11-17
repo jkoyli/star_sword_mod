@@ -4,8 +4,10 @@ import cn.autoforged.star_sword_mod_1785589476.StarSwordMod;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.CommandExecutePacket;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.CommandTreeRequestPacket;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.CommandTreeSyncPacket;
+import cn.autoforged.star_sword_mod_1785589476.helper.LightningKind;
 import cn.autoforged.star_sword_mod_1785589476.helper.MechanicService;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.LightningStrikePacket;
+import cn.autoforged.star_sword_mod_1785589476.networking.packet.LightningTintPacket;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.MechanicResetPacket;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.MechanicSetPacket;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.MechanicSnapshotPacket;
@@ -18,6 +20,7 @@ import cn.autoforged.star_sword_mod_1785589476.networking.packet.ToggleAntiDisar
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.ToggleRemoveModePacket;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.network.NetworkRegistry;
@@ -125,6 +128,14 @@ public class ModMessages {
                 MechanicResetPacket::decode,
                 MechanicResetPacket::handle);
 
+        // 追加式注册（保持既有 packet id 不变）：服务端 -> 客户端标记"这批闪电是本模组生成的"，
+        // 客户端据此只给这些闪电上色。
+        channel.registerMessage(packetId++,
+                LightningTintPacket.class,
+                LightningTintPacket::encode,
+                LightningTintPacket::decode,
+                LightningTintPacket::handle);
+
         INSTANCE = channel;
     }
 
@@ -191,6 +202,21 @@ public class ModMessages {
 
     public static void sendLightningPacket(BlockPos pos, boolean isShift, int entityId) {
         INSTANCE.sendToServer(new LightningStrikePacket(pos, isShift, entityId));
+    }
+
+    /**
+     * 服务端 -> 同维度所有客户端：这批闪电实体是本模组生成的，渲染时按彩色处理。
+     *
+     * <p>用 {@code DIMENSION} 而不是 {@code ALL}：闪电只在自己那一维可见，跨维度发没有意义。
+     * 也刻意不按距离裁剪——闪电的可见范围（有雾时仍能看到远处的雷光）比一个固定半径难界定，
+     * 而这条包只有几个 varint。
+     */
+    public static void sendLightningTint(ServerLevel level, LightningKind kind, int[] entityIds) {
+        if (level == null || kind == null || entityIds == null || entityIds.length == 0 || INSTANCE == null) {
+            return;
+        }
+        INSTANCE.send(PacketDistributor.DIMENSION.with(level::dimension),
+                new LightningTintPacket(entityIds, kind));
     }
 
     public static void sendToServer(Object msg) {

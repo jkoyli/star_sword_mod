@@ -1,21 +1,17 @@
 package cn.autoforged.star_sword_mod_1785589476.networking.packet;
 
-import cn.autoforged.star_sword_mod_1785589476.helper.EffectHelper;
-import cn.autoforged.star_sword_mod_1785589476.helper.KillHelper;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModConstants;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
+import cn.autoforged.star_sword_mod_1785589476.helper.StarSwordAttack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.network.NetworkEvent;
 
+import javax.annotation.Nullable;
 import java.util.function.Supplier;
 
 public class LightningStrikePacket {
@@ -60,43 +56,28 @@ public class LightningStrikePacket {
 
             ServerLevel level = player.serverLevel();
 
-            LivingEntity target = null;
-            if (msg.entityId >= 0) {
-                Entity entity = level.getEntity(msg.entityId);
-                if (entity instanceof LivingEntity le && entity != player) {
-                    target = le;
-                }
+            // 左键的契约：只有"打中实体"才有闪电，没打中什么都不发生。
+            // 客户端也按同一判据过滤，所以 entityId 缺失 = 空包 / 无目标，直接放掉。
+            LivingEntity target = resolveTarget(level, player, msg.entityId);
+            if (target == null) {
+                ModLog.attack("LightningStrikePacket 无有效目标，忽略（左键未命中不产生任何效果）", player, null,
+                        "entityId=" + msg.entityId + " pos=" + msg.pos);
+                return;
             }
-
-            if (target != null) {
-                // 取消“从天空掉落”的落雷实体，改为在命中实体处生成闪烁的彩虹渐变粒子正方体
-                Vec3 center = target.getBoundingBox().getCenter();
-                EffectHelper.spawnStrikeCube(level, center);
-
-                if (msg.isShift) {
-                    ModLog.attack("LightningStrikePacket 左键射线攻击(shift)", player, target,
-                            "调用=executeFullAttackWithHealthZero targetId=" + msg.entityId);
-                    level.playSound(null, center.x, center.y, center.z,
-                            SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.WEATHER, 10000.0F, 1.0F);
-                    KillHelper.executeFullAttackWithHealthZero(target, player, level);
-                    if (!(target instanceof Player)) {
-                        KillHelper.scheduleDelayedKill(target, player, level);
-                    }
-                } else {
-                    ModLog.attack("LightningStrikePacket 左键射线攻击", player, target,
-                            "调用=executeFullAttack targetId=" + msg.entityId);
-                    KillHelper.executeFullAttack(target, player, level);
-                }
-            } else {
-                ModLog.attack("LightningStrikePacket 射线未命中实体，仅生成粒子", player, null,
-                        "pos=" + msg.pos + " shift=" + msg.isShift);
-                EffectHelper.spawnStrikeCube(level, msg.pos);
-                if (msg.isShift) {
-                    level.playSound(null, msg.pos.getX() + 0.5, msg.pos.getY() + 0.5, msg.pos.getZ() + 0.5,
-                            SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.WEATHER, 10000.0F, 1.0F);
-                }
-            }
+            StarSwordAttack.ray(level, player, target, msg.isShift);
         });
         ctx.get().setPacketHandled(true);
+    }
+
+    @Nullable
+    private static LivingEntity resolveTarget(ServerLevel level, ServerPlayer player, int entityId) {
+        if (entityId < 0) {
+            return null;
+        }
+        Entity entity = level.getEntity(entityId);
+        if (entity instanceof LivingEntity living && living != player && living.isAlive()) {
+            return living;
+        }
+        return null;
     }
 }

@@ -63,6 +63,13 @@ public final class EntitySearchHelper {
         return best;
     }
 
+    /**
+     * 范围 AoE（旧右键语义）。
+     *
+     * <p><b>当前无调用者</b>：范围攻击已统一收进
+     * {@link StarSwordAttack#area}（Shift + 右键，逐实体落雷 + 逐实体清场）。
+     * 保留这个方法只为"不删能力、只换入口"的约定，新代码请走 {@code StarSwordAttack}。
+     */
     public static void aoeAttackInRadius(Level level, Player player, double radius) {
         AABB area = player.getBoundingBox().inflate(radius);
         List<LivingEntity> targets = level.getEntitiesOfClass(LivingEntity.class, area,
@@ -74,9 +81,14 @@ public final class EntitySearchHelper {
             ModLog.attack("aoeAttackInRadius 逐目标调用 executeFullAttack", player, target);
             KillHelper.executeFullAttack(target, player, level);
         }
-        EffectHelper.spawnAoEParticles((net.minecraft.server.level.ServerLevel) level, player, radius);
     }
 
+    /**
+     * 范围清场（旧 Shift+右键语义）。
+     *
+     * <p><b>当前无调用者</b>：已并入 {@link StarSwordAttack#area}（同一半径、逐实体落雷 + 逐实体清场）。
+     * 保留只为"不删能力、只换入口"的约定。
+     */
     public static void clearMobsInRadius(Level level, Player player, double radius) {
         AABB area = player.getBoundingBox().inflate(radius);
         List<LivingEntity> targets = level.getEntitiesOfClass(LivingEntity.class, area,
@@ -105,12 +117,13 @@ public final class EntitySearchHelper {
     }
 
     public static void attractItemsInRadius(Level level, Player player) {
-        // A11（可开关）：关闭后右键不再远距离拾取，只保留 AoE 攻击。
+        // A11（可开关）：关闭后 Shift+右键不再远距离拾取，只保留范围攻击。
         if (!AttackOptions.itemAttraction()) {
-            ModLog.inventory("attractItemsInRadius 跳过：远距离拾取开关已关闭", player, "半径=128");
+            ModLog.inventory("attractItemsInRadius 跳过：远距离拾取开关已关闭", player, null);
             return;
         }
-        AABB area = player.getBoundingBox().inflate(128);
+        double radius = AttackOptions.areaRadius();
+        AABB area = player.getBoundingBox().inflate(radius);
         List<ItemEntity> items = level.getEntitiesOfClass(ItemEntity.class, area);
         for (ItemEntity itemEntity : items) {
             ItemStack stack = itemEntity.getItem();

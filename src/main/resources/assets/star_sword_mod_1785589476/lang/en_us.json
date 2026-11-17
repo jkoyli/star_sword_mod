@@ -8,10 +8,10 @@
   "death.attack.star_sword.player": "%1$s was obliterated by star power while fighting %2$s",
   "death.attack.star_sword_absolute": "%1$s was obliterated by absolute star power",
   "death.attack.star_sword_absolute.player": "%1$s was obliterated by absolute star power while fighting %2$s",
-  "tooltip.star_sword_mod_1785589476.star_sword.line1": "Left Click: Lightning Strike",
-  "tooltip.star_sword_mod_1785589476.star_sword.line2": "Right Click: Extra Item Pickup",
-  "tooltip.star_sword_mod_1785589476.star_sword.line3": "Shift+Left Click: Power Attack",
-  "tooltip.star_sword_mod_1785589476.star_sword.line4": "Shift+Right Click: Clears Items",
+  "tooltip.star_sword_mod_1785589476.star_sword.line1": "Left Click: Colored lightning on entity hit (nothing on miss)",
+  "tooltip.star_sword_mod_1785589476.star_sword.line2": "Right Click: Throw a star bolt; colored lightning on impact",
+  "tooltip.star_sword_mod_1785589476.star_sword.line3": "Shift+Left Click: Power attack (health to zero)",
+  "tooltip.star_sword_mod_1785589476.star_sword.line4": "Shift+Right Click: Area clear; one colored lightning per entity",
   "tooltip.star_sword_mod_1785589476.counterattack_talisman": "Right-click to toggle counterattack (off by default)",
   "tooltip.star_sword_mod_1785589476.reflection_talisman": "Right-click to toggle reflection (force clear health)",
   "tooltip.star_sword_mod_1785589476.spawn_prevention_talisman": "Right-click to toggle spawn prevention",
@@ -153,5 +153,5 @@
   "gui.star_sword_mod_1785589476.mech.attack_death_lock": "Death lock",
   "gui.star_sword_mod_1785589476.mech.attack_death_lock.desc": "Keeps suppressing health-capped or revived targets until truly dead (on by default)",
   "gui.star_sword_mod_1785589476.mech.attack_item_attraction": "Item attraction",
-  "gui.star_sword_mod_1785589476.mech.attack_item_attraction.desc": "Right click pulls drops within 128 blocks into your inventory (on by default)"
+  "gui.star_sword_mod_1785589476.mech.attack_item_attraction.desc": "Shift+Right Click pulls nearby drops into your inventory (on by default)"
 }

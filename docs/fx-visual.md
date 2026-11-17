@@ -1,7 +1,10 @@
 # 星辉剑视觉特效（星空流转 / 界面黑洞）
 
-这一层是**纯客户端装饰**：不改任何同步数据、不发包、不影响服务端判定。
+这一层**基本都是纯客户端装饰**：不改任何同步数据、不发包、不影响服务端判定。
 所有开关都是系统属性，出问题可以单项关掉。
+
+唯一的例外是第 6 节（彩色闪电）：服务端会为"本模组生成的闪电"发一条只含实体 id 的标记包。
+它不改变任何游戏数据，也不参与判定——但确实是一条包，所以特此说明。
 
 ## 0. 硬约束：剑的形状不许改
 
@@ -150,3 +153,117 @@ java tools/PreviewTooltip.java
 （`lerp(0xbfe8f5, 0xffffff, 原图亮度)`），只为在着色器失效时还能看出是把剑。
 真正的星空全部由 `cosmic.fsh` 实时生成——这与无尽贪婪一致：贴图提供 alpha，颜色交给着色器。
 之前"烘星空 + 叠一层"的做法会让两者互相打架，又暗又糊。
+
+## 6. 彩色闪电（三种触发，三种雷）
+
+闪电不是"全局变彩色"：只有**本模组触发的**闪电上色，而且**触发方式决定色带与攻击逻辑**——
+一份 `LightningKind` 同时管"看起来是哪一家的雷"和"打起来是哪一家的雷"，两处不会漂移。
+
+| 触发 | 落雷位置 | 攻击逻辑 | 色带 |
+|---|---|---|---|
+| **左键**（近战命中 / 80 格射线命中实体） | 该实体中心 | 单体：`executeFullAttack`；Shift 时血量归零 + 延迟补刀 | 青 → 蓝（锚点 0.50，抖动 0.10，跨度 0.14） |
+| **右键**（投掷投射物命中 / 被改变 / 撞方块） | 命中点 / 引爆点 | 落点溅射（半径 `projectileSplash`，默认 6） | 品红 → 红（锚点 0.92，抖动 0.10，跨度 0.14） |
+| **Shift + 右键**（范围清场） | 半径内**每个实体**的位置，一人一道 | 逐实体清场（怪物：归零血量 + 移除；玩家：只吃普通攻击，不剥实体） | 全色环（抖动 1.0，跨度 1.0，饱和度 ×0.85） |
+
+两条硬契约（外加一条"没有粒子"的约定）：
+
+* **左键打空什么也不发生**：不再有"射线末端补一个粒子正方体"的兜底；粒子立方体整套代码已删除。
+* **右键不再做任何范围攻击**：所有 AoE / 清场 / 远距离拾取都收在 Shift + 右键；
+  右键只剩一个用途——向前丢一枚投射物。
+* **不再有任何粒子**：原先铺满范围的白点阵、范围圈（END_ROD 白点环）、第三人称下绕玩家旋转的粒子、
+  以及投射物拖尾（尘粒子 + 电火花）全部删除，`END_ROD` / `ELECTRIC_SPARK` 在代码里已无引用。
+  现在视觉只剩"每个实体头顶一道彩雷"与命中瞬间的那道雷。
+
+### 为什么不需要写着色器
+
+`rendertype_lightning` 的片元着色器只有 `vertexColor * ColorModulator * fog`，**没有贴图采样**
+（client-extra 里的 `assets/minecraft/shaders/core/rendertype_lightning.fsh`）。
+原版 `LightningBoltRenderer` 逐顶点写死的是 `(0.45, 0.45, 0.5, 0.3)`，所以"彩色闪电"= 换顶点色：
+不新增 `RenderType`、不加 uniform、不做资源包，也不会和光影的闪电管线抢渲染状态。
+
+### 归属与类型（为什么需要一条包）
+
+Forge 1.20.1 没有闪电渲染事件，改顶点色只能换 `EntityType.LIGHTNING_BOLT` 的渲染器，
+而渲染器是按实体类型**全局**挂的——接管之后必须自己把非本模组的闪电原样放行：
+
+| 环节 | 行为 |
+|---|---|
+| `EffectHelper.spawnTintedLightning` | **唯一**落雷出口；创建实体 + 把实体 id 与该次的 `LightningKind` 一起广播 |
+| `ModMessages.sendLightningTint` | 一条 `LightningTintPacket` 发给同维度客户端；一次范围清场几百道也只发**一条** |
+| `helper/LightningTint` | 客户端缓存 id → (类型, 到期时间)；窗口 1.5 s，过期即失效，避免实体 id 复用误染 |
+| `client/render/lightning/ColoredLightningRenderer` | 命中标记才包装缓冲；否则 `super.render(...)`，输出与不装本模组一致 |
+
+**色带三要素缺一不可**（只收紧跨度会让两个色带随机落在色环任意位置，看起来仍是"随机彩色"）：
+
+| 参数 | 含义 | 不这么做的后果 |
+|---|---|---|
+| `hueOffset` | 整类闪电的锚点 | 三类的雷在同一片颜色里混着 |
+| `hueJitter` | 单道闪电在锚点附近的抖动 | 同一类闪电每道颜色都不同，反而更像"没规律" |
+| `spanFactor` | 一道闪电从底到顶的跨度 | 只有"整条彩虹"和"单色"两种极端 |
+
+颜色仍受全局开关约束（`span` / `saturation` / `brightness` / `speed`），调全局时三类一起动。
+
+### 投射物（右键）
+
+`entity/StarBoltProjectile` 继承 `Projectile`，但**不继承任何箭 / 火球的物理**：
+
+| 契约 | 实现 |
+|---|---|
+| 无抛物线 | `setNoGravity(true)`，位移由自己每 tick 直线推进，不经过 `move()` |
+| 极高速 | `AttackOptions.projectileSpeed()`，默认 8 格/tick |
+| 不穿模 | `ProjectileUtil.getHitResultOnMoveVector` 做**扫掠**裁剪，一 tick 跨 8 格也撞得到 |
+| 运动被改变就引爆 | 每 tick 比对当前 `deltaMovement` 与发射向量，速度或方向任一变化立即原地落雷 |
+| 撞方块 / 实体就引爆 | 命中点落雷；被直接撞到的实体即使溅射半径为 0 也要挨打 |
+| 飞满射程也引爆 | `projectileRange`，默认 128 格 |
+| 完全不可见 | 渲染器空实现 + `shadowRadius = 0` + `setInvisible(true)` + 碰撞箱 0.2 格；**不撒任何粒子**。玩家只看到命中瞬间那道品红→红的雷 |
+
+**为什么不继承 `AbstractArrow`**：箭自带伤害、拾取、卡墙、暴击、着火、水中减速，每项都要覆写；
+它的拖速还会被"运动被改变就引爆"判据当成异常，一发射就炸。
+
+### 开关
+
+| 开关（`-D`） | 默认 | 作用 |
+|---|---|---|
+| `star_sword.fx.lightning` | `true` | 总开关；`false` 连渲染器都不接管 |
+| `star_sword.fx.lightning.mode` | `rainbow` | `rainbow` 沿高度渐变；`solid` 整道单色 |
+| `star_sword.fx.lightning.span` | `1.0` | 全局跨度系数（各类按自己的 `spanFactor` 缩放） |
+| `star_sword.fx.lightning.saturation` | `0.85` | 全局饱和度系数 |
+| `star_sword.fx.lightning.brightness` | `0.9` | 0..1 |
+| `star_sword.fx.lightning.speed` | `0.02` | 色相 / tick |
+| `star_sword.attack.areaRadius` | `128` | **Shift+右键的半径**（AoE 与落雷扫描共用；后续接面板滑杆） |
+| `star_sword.attack.projectileSpeed` | `8` | 投射物速度（格 / tick） |
+| `star_sword.attack.projectileRange` | `128` | 投射物最大飞行距离 |
+| `star_sword.attack.projectileSplash` | `6` | 投射物落点溅射半径（0 = 只打命中点那个实体） |
+
+### 离线验证（不启动游戏）
+
+```powershell
+$jdk='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot\bin'
+$h='src/main/java/cn/autoforged/star_sword_mod_1785589476/helper'
+& "$jdk\javac.exe" -encoding UTF-8 -d build/tools-test `
+  "$h/LightningKind.java" "$h/LightningPalette.java" "$h/LightningTint.java" `
+  tools/LightningPaletteTest.java tools/LightningTintTest.java tools/LightningPalettePreview.java
+& "$jdk\java.exe" -cp build/tools-test LightningPaletteTest
+& "$jdk\java.exe" -cp build/tools-test LightningTintTest
+& "$jdk\java.exe" -cp build/tools-test LightningPalettePreview   # 输出 tools/preview/lightning_palette.png
+```
+
+`LightningPaletteTest` 覆盖：色相范围与确定性、1/4 与 1/2 高度处的位移 = `span` 对应比例
+（不用 0/1 两端——`span=1` 时顶端会绕回底端，断言会退化成 `0 == 0`）、钳制、HSV 主色顺序、
+亮度/饱和度边界、UUID 分散度，以及**三种类型的色带确实互不相同**。
+`LightningTintTest` 覆盖：未标记不变色、类型随标记保留、121 道批量、窗口外自动失效、
+空/null 输入、包体长度上限、**网络序号稳定且可逆**。
+
+预览图每组 4 道：第一组青蓝、第二组品红→红、第三组整圈彩虹——三种触发一眼能分开；
+颜色**直接调用** `LightningPalette.styleOf(...)`，不是复制一份公式。
+
+### 已知取舍
+
+- **纯客户端着色**：客户端没装本模组时闪电是灰白，两端不会因此不同步（这条链路不发任何游戏数据）。
+- **标记有时效**：窗口 1.5 s。网络延迟超过 1.5 s 时闪电会来不及上色（仍然是正常的灰白闪电，不报错）。
+- **实体 id 复用**：靠窗口规避；窗口内被复用的 id 理论上会误染，实际要 1.5 s 内复用同一个 id 才会发生。
+- **与其它接管者共存**：本体换的是 `EntityType.LIGHTNING_BOLT` 的渲染器（Forge 官方事件，无字节码注入）。
+  若有别的模组也接管了闪电渲染器，**最后注册的那个生效**——这是渲染器表 `put` 的语义。
+- **投射物的"运动变化"判据只对服务端有效**：客户端不做判定（客户端那份没有被同步的发射向量）。
+  别的模组若在客户端侧偏转投射物，视觉会以服务端位置为准。
+- **光影**：若某套着色器完全忽略顶点色（把闪电画成固定白色），彩色不会生效——这时是光影的行为。

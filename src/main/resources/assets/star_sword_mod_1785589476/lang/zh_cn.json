@@ -8,10 +8,10 @@
   "death.attack.star_sword.player": "%1$s 在与 %2$s 战斗时被星辉之力湮灭",
   "death.attack.star_sword_absolute": "%1$s 被绝对星辉之力湮灭",
   "death.attack.star_sword_absolute.player": "%1$s 在与 %2$s 战斗时被绝对星辉之力湮灭",
-  "tooltip.star_sword_mod_1785589476.star_sword.line1": "左键：落雷攻击",
-  "tooltip.star_sword_mod_1785589476.star_sword.line2": "右键：额外吸取掉落物",
-  "tooltip.star_sword_mod_1785589476.star_sword.line3": "shift+左键：强力攻击",
-  "tooltip.star_sword_mod_1785589476.star_sword.line4": "shift+右键：此模式会清除掉落物",
+  "tooltip.star_sword_mod_1785589476.star_sword.line1": "左键：命中实体降下彩雷（打空无效果）",
+  "tooltip.star_sword_mod_1785589476.star_sword.line2": "右键：投掷星辉投射物，命中处降下彩雷",
+  "tooltip.star_sword_mod_1785589476.star_sword.line3": "shift+左键：强力攻击（血量归零）",
+  "tooltip.star_sword_mod_1785589476.star_sword.line4": "shift+右键：范围清场，半径内每个实体各落一道彩雷",
   "tooltip.star_sword_mod_1785589476.counterattack_talisman": "右键切换反击开关（默认关闭）",
   "tooltip.star_sword_mod_1785589476.reflection_talisman": "右键切换反射开关（强制清除血量）",
   "tooltip.star_sword_mod_1785589476.spawn_prevention_talisman": "右键切换禁止生成开关",
@@ -153,5 +153,5 @@
   "gui.star_sword_mod_1785589476.mech.attack_death_lock": "死亡锁",
   "gui.star_sword_mod_1785589476.mech.attack_death_lock.desc": "被限伤/被复活的目持续压制到真正死亡（默认开）",
   "gui.star_sword_mod_1785589476.mech.attack_item_attraction": "远距离拾取",
-  "gui.star_sword_mod_1785589476.mech.attack_item_attraction.desc": "右键时把 128 格内掉落物吸进背包（默认开）"
+  "gui.star_sword_mod_1785589476.mech.attack_item_attraction.desc": "shift+右键时把范围内掉落物吸进背包（默认开）"
 }
