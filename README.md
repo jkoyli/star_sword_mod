@@ -1,5 +1,3 @@
-任何情况，我们不会知道对方的mod名，包名，文件，源码，其只作为假想敌而存在。
-
 
 Installation information
 =======
