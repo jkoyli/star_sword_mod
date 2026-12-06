@@ -74,15 +74,10 @@ public final class AttackOptions {
     public static final String PROP_CLEAR_REMOVE = "star_sword.attack.clearRemove";
 
     /**
-     * 清场移除时是否<b>允许走硬摘除</b>（{@link EntityRemover#hardRemove}，绕过
-     * {@code Entity.remove} 与 {@code setRemoved} 的拦截）。
-     *
-     * <p><b>默认关闭</b>。「要不要摘」由 {@code attack_clear_remove} 单独决定，「怎么摘」完全交给
-     * {@code attack_remove_depth} 的三档（普通 remove / hardRemove / 清列表）。
-     *
-     * <p>2.3.14 起旧的「移除模式」（Shift+C）与「硬摘除」两个开关已并入上述两项：
-     * 老存档里开过它们，登录时会迁移成「清场移除 + 深度 hardRemove」（见
-     * {@code MechanicPlayerState#syncFromNbt}）。本方法只是为了兼容旧调用而保留。
+     * 旧「硬摘除」开关（历史，已废弃）：2.3.14 起"要不要摘"由 {@code attack_clear_remove} 决定，
+     * "怎么摘"由 {@code attack_remove_depth} 决定；2.3.25 起深度只剩两档（普通 remove / 清列表），
+     * 旧 HARD 已并入清列表。老存档开过这里，登录时会迁移成「清场移除 + 清列表」。
+     * 本方法只是为了兼容旧调用/NBT 而保留，攻击路径已无读者。
      */
     public static final String PROP_CLEAR_HARD_REMOVE = "star_sword.attack.clearHardRemove";
 
@@ -107,14 +102,14 @@ public final class AttackOptions {
     /**
      * 移除深度：清场时"把实体从世界里拿掉"做到哪一层。
      *
-     * <p>取值为 {@link RemoveDepth} 的三档：{@code VANILLA}（默认，原版 {@code remove()}，副作用最全）/
-     * {@code HARD} / {@code LIST}。后两者 2026-12-06 起**共用同一套字段级清扫实现**：
-     * 不依赖任何 remove 方法（按引用身份清扫 {@code EntityLookup/EntitySection/EntityTickList} 的底层
-     * 容器 + 直写 {@code removalReason/levelCallback} + 回读验证），能突破"所有 remove 方法都被 mixin
-     * 封死"的目标模组；{@code HARD} 只作为旧配置/旧调用点的兼容别名。
+     * <p>取值为 {@link RemoveDepth} 的两档：{@code VANILLA}（默认，原版 {@code remove()}，副作用最全）/
+     * {@code LIST}（清列表：不依赖任何 remove 方法，按引用身份清扫 {@code EntityLookup/EntitySection/
+     * EntityTickList} 的底层容器 + 直写 {@code removalReason/levelCallback} + 回读验证，能突破
+     * "所有 remove 方法都被 mixin 封死"的目标模组）。旧的 HARD 已并入 LIST。
      *
      * <p>默认 {@code -Dstar_sword.attack.removeDepth=vanilla}；面板/存档里的
-     * {@code attack_remove_depth} 0/1/2 继续兼容。档位含义与风险写死在 {@link RemoveDepth} 的类注释里。
+     * {@code attack_remove_depth} 0/1（旧编码 2 也兼容）继续可用。档位含义与风险写死在
+     * {@link RemoveDepth} 的类注释里。
      */
     public static final String PROP_REMOVE_DEPTH = "star_sword.attack.removeDepth";
 
@@ -249,7 +244,7 @@ public final class AttackOptions {
     public static final String PROP_REFLECTION_ZEROING = "star_sword.attack.reflectionZeroing";
 
     /**
-     * 移除收尾补齐开关：HARD / LIST 两档<b>不调</b> {@code Entity.remove()}，因此原版
+     * 移除收尾补齐开关：清列表档<b>不调</b> {@code Entity.remove()}，因此原版
      * {@code setRemoved} 里的收尾不会执行 —— {@code stopRiding()}、把乘客放下
      * （{@code getPassengers().forEach(stopRiding)}）、以及 Forge 的 {@code invalidateCaps()}。
      *
@@ -652,7 +647,7 @@ public final class AttackOptions {
         if (playerId == null) {
             return;
         }
-        RemoveDepth actual = depth == null ? RemoveDepth.HARD : depth;
+        RemoveDepth actual = depth == null ? RemoveDepth.LIST : depth;
         REMOVE_DEPTH.put(playerId, actual);
         ModLog.log(ModLog.ATTACK, "AttackOptions 运行期改值 玩家=" + playerId + " 移除深度=" + actual.label());
     }

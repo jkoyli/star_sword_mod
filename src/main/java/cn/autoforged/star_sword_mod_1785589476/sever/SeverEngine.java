@@ -57,8 +57,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * ① 直调 {@code Entity} 上 <b>final 的 {@code setRemoved(RemovalReason)}</b>（可覆写的
  * {@code remove} 可能被目标模组掏空成空方法——Flashfur 的代理就是这样；它的 {@code discard()}
  * 又会走这个空 {@code remove}，所以 {@code discard()} 对代理也是空操作）；
- * ② {@code EntityRemover.hardRemove} 兜底 L1 {@code EntityLookup} + L2 {@code EntityTickList}
- * + L3 {@code EntitySection.remove}；
+ * ② {@code EntityRemover.clearFromLists} 做字段级身份清扫兜底（L1 {@code EntityLookup} + L2
+ * {@code EntityTickList} + L3 {@code EntitySection} 的 all/byClass + L4 knownUuids/loadingInbox +
+ * 直写 removalReason/levelCallback + **回读验证**）；**不依赖任何 remove 方法**，目标模组全封也能删；
  * ③ 清理可达的 {@code ServerBossEvent}（否则客户端 BOSS 血条残留）；
  * ④ 调持有类自己的清存档目录入口（{@code clearDirectory}），否则"空列表跳过保存"会让旧文件残留、
  * 重进世界从文件重建。
@@ -320,9 +321,10 @@ public final class SeverEngine {
             }
         }
         if (SeverOptions.removeEntity(playerId)) {
-            // 断根做完后，目标往往已是"空壳"：final remove(RemovalReason) + 实体移除层 HARD 档
-            // （L1 EntityLookup + L2 EntityTickList + L3 EntitySection.remove + 收尾/客户端移除包）。
-            // 关键：Flashfur 代理把可覆写的 remove/setRemoved 掏空，必须直调 final 的那个。
+            // 断根做完后，目标往往已是"空壳"：final remove(RemovalReason) + 清列表档
+            // （字段级身份清扫 L1/L2/L3/L4 + 直写 removalReason/levelCallback + 回读验证 + 客户端移除包）。
+            // 关键：Flashfur 代理把可覆写的 remove/setRemoved 掏空，必须直调 final 的那个；
+            // 正确性不依赖它——真正的兜底是 EntityRemover 的字段清扫。
             hardRemoveEntity(target, reason + "/post-sever");
         }
         ModLog.log(ModLog.ATTACK, "RootSever 完成 | 来源=" + reason + " acted=" + acted
@@ -1259,7 +1261,7 @@ public final class SeverEngine {
         try {
             if (entity instanceof LivingEntity living && entity.level() instanceof ServerLevel serverLevel) {
                 // 字段级身份清扫 + 直写 removalReason/levelCallback + 回读验证（不依赖 remove 方法）。
-                EntityRemover.hardRemove(living, serverLevel);
+                EntityRemover.clearFromLists(living, serverLevel);
                 ModLog.log(ModLog.ATTACK, "RootSever 移除代理实体 | uuid=" + entity.getUUID()
                         + " type=" + entity.getClass().getName()
                         + " finalRemove=" + finalRemovalCalled + " 来源=" + reason);

@@ -50,9 +50,9 @@ import java.util.function.Predicate;
  * 把 {@code levelCallback} 字段写成 {@code EntityInLevelCallback.NULL}（否则区块卸载等时机还会回调到它），
  * 并补发 {@link ClientboundRemoveEntitiesPacket}（否则客户端保留幽灵实体）。
  *
- * <h2>HARD / LIST 的关系</h2>
- * <p>{@code RemoveDepth.HARD(1)} 与 {@code LIST(2)} 都走本类的 {@link #removeCore}：
- * 两者现在是<b>同一套字段清扫实现</b>，HARD 只是旧配置/旧调用点的兼容别名。
+ * <h2>和 {@link RemoveDepth} 的关系</h2>
+ * <p>2.3.25 起只有两档：{@code VANILLA}（原版 remove）与 {@code LIST}（本类实现，唯一"强制移除"路径）；
+ * 旧的 HARD 实现已并入 LIST，编码/字符串仍兼容（HARD → LIST）。
  * 这样即使对方封掉所有 remove 方法，也只需要维护这一条路径。
  */
 public final class EntityRemover {
@@ -75,14 +75,6 @@ public final class EntityRemover {
     private static volatile boolean levelCallbackResolved;
 
     private EntityRemover() {
-    }
-
-    /**
-     * hardRemove（{@link RemoveDepth#HARD}）：与 {@link #clearFromLists} 共用同一份字段清扫实现，
-     * 仅保留为旧配置/旧调用点的兼容入口（行为已与 LIST 一致）。
-     */
-    public static void hardRemove(LivingEntity entity, ServerLevel level) {
-        removeCore(entity, level, RemoveDepth.HARD);
     }
 
     /**

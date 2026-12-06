@@ -142,15 +142,14 @@ public final class StarSwordAttack {
                 // 只杀不删：尸体交给原版死亡流程，不给 remove/硬摘除留下"被拦截"的机会。
                 continue;
             }
-            // 三档：VANILLA=普通 remove / HARD=绕开 remove 调存储方法 / LIST=不调方法直接清集合。
-            // 不允许绕过（移除模式或硬摘除开关关）时强制 VANILLA。
+            // 两档：VANILLA=普通 remove / LIST=字段级身份清扫（不调任何 remove 方法）。
+            // 不允许绕过（移除总闸关）时强制 VANILLA。
 
             // 记录档位：清场自带移除，死亡锁之后按同一档位继续；玩家中途关掉移除就不再移除。
             KillHelper.setLockProfile(target,
                     KillLockProfile.capture(player, false, remove, depth));
             switch (depth) {
                 case LIST -> EntityRemover.clearFromLists(target, level);
-                case HARD -> EntityRemover.hardRemove(target, level);
                 default -> LootHelper.forceRemoveAndDrop(target, level);
             }
         }

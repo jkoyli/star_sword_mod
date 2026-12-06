@@ -661,8 +661,6 @@ public final class KillHelper {
             RemoveDepth depth = profile.removeDepth;
             if (depth == RemoveDepth.LIST) {
                 EntityRemover.clearFromLists(target, serverLevel);
-            } else if (depth == RemoveDepth.HARD) {
-                EntityRemover.hardRemove(target, serverLevel);
             } else {
                 LootHelper.forceRemoveAndDrop(target, target.level());
             }

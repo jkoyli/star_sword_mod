@@ -17,6 +17,7 @@ import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.OldCo
 import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.ProtectedArrayList;
 import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.Roots;
 import cn.autoforged.star_sword_mod_1785589476.sever.SeverOptions.ContainerMode;
+import cn.autoforged.star_sword_mod_1785589476.helper.RemoveDepth;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -102,6 +103,7 @@ public final class SeverSelfTest {
             testSeverClass();
         testSeverClassClearsOldContainer();
         testIdentitySweeper();
+        testRemoveDepthCompat();
             testNoCapability();
         } catch (Throwable t) {
             failures++;
@@ -494,6 +496,16 @@ public final class SeverSelfTest {
             this.byClass = byClass;
             this.allInstances = allInstances;
         }
+    }
+
+    /** 7d) 移除深度只有两档；旧 HARD（编码 1）/旧 LIST（编码 2）都兼容映射到 LIST。 */
+    private static void testRemoveDepthCompat() {
+        check("RemoveDepth: 0=vanilla", RemoveDepth.fromCode(0) == RemoveDepth.VANILLA);
+        check("RemoveDepth: 1(旧HARD)=list", RemoveDepth.fromCode(1) == RemoveDepth.LIST);
+        check("RemoveDepth: 2(旧LIST)=list", RemoveDepth.fromCode(2) == RemoveDepth.LIST);
+        check("RemoveDepth: parse(hard)=list", RemoveDepth.parse("hard") == RemoveDepth.LIST);
+        check("RemoveDepth: parse(vanilla)=vanilla", RemoveDepth.parse("vanilla") == RemoveDepth.VANILLA);
+        check("RemoveDepth: 面板只有 0..1", RemoveDepth.minCode() == 0 && RemoveDepth.maxCode() == 1);
     }
 
     /** 8) 没有运行期类枚举能力时：不抛异常、hits=0。 */

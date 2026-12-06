@@ -31,8 +31,8 @@ import java.util.function.Consumer;
  *       所以父子之间不会互相压制；</li>
  *   <li><b>互斥</b>：同一 {@code exclusive} 组里的开关同时只能开一个，由 {@link #set} 在写入时
  *       自动把同组其它项置为关（机制保留给以后需要"单选"的组）。当前 remove 的
- *       <b>三档互斥</b>不需要它——{@code attack_remove_depth} 本身就是
- *       {@link RemoveDepth} 的三选一（0 普通remove / 1 hardRemove / 2 清列表），
+ *       <b>两档互斥</b>不需要它——{@code attack_remove_depth} 本身就是
+ *       {@link RemoveDepth} 的二选一（0 普通remove / 1 清列表），
  *       任意时刻只能是其中一档。</li>
  * </ul>
  *
@@ -208,10 +208,10 @@ public final class MechanicRegistry {
                 SeverOptions.onlyWhenSurvives(null));
         player("attack_clear_items", GROUP_CLEAR, "attack_clear_remove", AttackOptions.clearItems(null));
         player("attack_clear_xp", GROUP_CLEAR, "attack_clear_remove", AttackOptions.clearXp(null));
-        // 移除深度三档：0=普通 remove / 1=hardRemove / 2=清列表（含义与风险见 helper/RemoveDepth）。
+        // 移除深度两档：0=普通 remove / 1=清列表（含义与风险见 helper/RemoveDepth；旧 HARD 已并入 1）。
         number("attack_remove_depth", GROUP_CLEAR, "attack_clear_remove", AttackOptions.removeDepth(null).code(),
                 RemoveDepth.minCode(), RemoveDepth.maxCode(), 1.0D);
-        // 移除收尾补齐：HARD/LIST 两档不调 remove()，需手工补 stopRiding / 乘客下车 / invalidateCaps。
+        // 移除收尾补齐：清列表档不调 remove()，需手工补 stopRiding / 乘客下车 / invalidateCaps。
         // （该项是全局静态开关，所以登记为全服级、需要 op2。）
         global("attack_remove_finish_hooks", GROUP_CLEAR, "attack_clear_remove",
                 AttackOptions.removeFinishHooks(),

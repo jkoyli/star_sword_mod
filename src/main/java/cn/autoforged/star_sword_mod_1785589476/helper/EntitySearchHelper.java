@@ -95,9 +95,7 @@ public final class EntitySearchHelper {
         List<LivingEntity> targets = level.getEntitiesOfClass(LivingEntity.class, area,
                 e -> e != player && e.isAlive() && !(e instanceof Player));
 
-        // remove 三项相斥（remove_mode / clear_remove / clear_hard_remove），但**任一为真都触发移除**：
-        // 子项在父项关闭时依然独立生效。走哪一档由 remove_depth 决定。
-        // 只有两项：「清场移除」决定摘不摘，「移除深度」决定用哪种摘法。
+        // 只有两项：「清场移除」决定摘不摘，「移除深度」决定用哪种摘法（VANILLA / LIST）。
         // （旧的 Shift+C「移除模式」与「硬摘除」已并入移除深度，见 MechanicPlayerState#syncFromNbt 的迁移。）
         boolean remove = AttackOptions.clearRemove(player.getUUID());
         RemoveDepth depth = remove ? AttackOptions.removeDepth(player.getUUID()) : RemoveDepth.VANILLA;
@@ -115,15 +113,13 @@ public final class EntitySearchHelper {
             if (!remove) {
                 continue;
             }
-            // 三档：VANILLA=普通 remove / HARD=绕开 remove 调存储方法 / LIST=不调方法直接清集合。
+            // 两档：VANILLA=普通 remove / LIST=字段级身份清扫（不调任何 remove 方法）。
 
             // 记录档位：清场自带移除，死亡锁之后按同一档位继续；玩家中途关掉移除就不再移除。
             KillHelper.setLockProfile(target,
                     KillLockProfile.capture(player, false, remove, depth));
             if (serverLevel != null && depth == RemoveDepth.LIST) {
                 EntityRemover.clearFromLists(target, serverLevel);
-            } else if (serverLevel != null && depth == RemoveDepth.HARD) {
-                EntityRemover.hardRemove(target, serverLevel);
             } else {
                 LootHelper.forceRemoveAndDrop(target, level);
             }

@@ -51,12 +51,12 @@ public final class KillLockProfile {
         this.allDamageTypes = allDamageTypes;
         this.zeroing = zeroing;
         this.remove = remove;
-        this.removeDepth = removeDepth == null ? RemoveDepth.HARD : removeDepth;
+        this.removeDepth = removeDepth == null ? RemoveDepth.LIST : removeDepth;
     }
 
     /** 兜底档：只打星辉伤害，不清零、不移除。 */
     public static KillLockProfile starSwordOnly() {
-        return new KillLockProfile(false, false, false, RemoveDepth.HARD);
+        return new KillLockProfile(false, false, false, RemoveDepth.LIST);
     }
 
     /**

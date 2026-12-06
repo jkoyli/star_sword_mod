@@ -149,17 +149,17 @@ public final class MechanicPlayerState {
         }
         // 攻击侧：NBT -> 运行期镜像。缺键不写，让闸门回落到启动默认值。
         // 2.3.14 迁移：旧的「移除模式」(Shift+C) 与「硬摘除」已并入「移除深度」。
-        // 老存档里开过其中任意一个，就等价于"清场移除 + 深度 hardRemove"，行为保持不变。
+        // 老存档里开过其中任意一个，就等价于"清场移除 + 清列表档"，行为保持不变。
         boolean legacyRemoveMode = data.contains(RemoveMode.NBT_ENABLED)
                 && data.getBoolean(RemoveMode.NBT_ENABLED);
         String legacyHardKey = persistKey("attack_clear_hard_remove");
         boolean legacyHardRemoved = data.contains(legacyHardKey) && data.getBoolean(legacyHardKey);
         if ((legacyRemoveMode || legacyHardRemoved) && !data.contains(persistKey("attack_remove_depth"))) {
-            data.putDouble(persistKey("attack_remove_depth"), RemoveDepth.HARD.code());
-            AttackOptions.setRemoveDepth(uuid, RemoveDepth.HARD);
+            data.putDouble(persistKey("attack_remove_depth"), RemoveDepth.LIST.code());
+            AttackOptions.setRemoveDepth(uuid, RemoveDepth.LIST);
             data.putBoolean(persistKey("attack_clear_remove"), true);
             AttackOptions.setClearRemove(uuid, true);
-            ModLog.log(ModLog.DEFENSE, "MechanicPlayerState 迁移旧移除开关 -> 深度=hardRemove 玩家=" + uuid);
+            ModLog.log(ModLog.DEFENSE, "MechanicPlayerState 迁移旧移除开关 -> 深度=清列表 玩家=" + uuid);
         }
         if (data.contains(persistKey("attack_all_damage_types"))) {
             AttackOptions.setAllDamageTypes(uuid, data.getBoolean(persistKey("attack_all_damage_types")));
@@ -196,7 +196,7 @@ public final class MechanicPlayerState {
     public static final String NBT_AREA_RADIUS = "StarSwordMechanic.attack_area_radius";
     /** 投射物溅射半径的 NBT 键。 */
     public static final String NBT_PROJECTILE_SPLASH = "StarSwordMechanic.attack_projectile_splash";
-    /** 移除深度三档的 NBT 键（0=API / 1=LIST / 2=BOTH）。 */
+    /** 移除深度的 NBT 键（0=普通remove / 1=清列表；旧存档的 1(HARD)、2(LIST) 都映射到清列表）。 */
     public static final String NBT_REMOVE_DEPTH = "StarSwordMechanic.attack_remove_depth";
 
     /** 读取玩家当前的数值项；未知 id 返回 {@link Double#NaN}，由调用方回落到注册表默认值。 */
