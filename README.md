@@ -1,7 +1,7 @@
 ﻿
 ## 下载（最新构建）
 
-[**star_sword_mod-2.3.26.jar**](dist/star_sword_mod-2.3.26.jar) · SHA-256 `6202a6d6f990778e2da5800f90458d36bc50969d0f9dcf25d80cfb29a1fa2cc4` · Minecraft 1.20.1 / Forge 47.x
+[**star_sword_mod-2.3.27.jar**](dist/star_sword_mod-2.3.27.jar) · SHA-256 `d03542d6c68b2f4e257601be64756bb55ff668b70c2bd56a16a1655cf237981c` · Minecraft 1.20.1 / Forge 47.x
 
 更多产物与校验见 [`dist/`](dist/README.md)；源码构建见下文。
 

@@ -10,7 +10,7 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | `gradle.properties` 的 `mod_version`（交接时 2.3.26；2.3.21 起含"剑攻击对齐 rootclass"，2.3.23 起含"换字段后清旧容器 + 断根后清理窗口"，2.3.25 起移除统一为"字段级身份清扫 + 回读验证"） |
+| 版本 | `gradle.properties` 的 `mod_version`（交接时 2.3.27；2.3.21 起含"剑攻击对齐 rootclass"，2.3.23 起含"换字段后清旧容器 + 断根后清理窗口"，2.3.25 起移除统一为"字段级身份清扫 + 回读验证"，2.3.26/2.3.27 修 tracking/静态重生表导致的 "Entity is already tracked!" 崩溃并去掉硬编码） |
 | 产物 | `build/libs/star_sword_mod-<version>.jar` |
 | 构建 | 见 §8（**必须** JDK 17 + offline pins init 脚本） |
 
@@ -144,14 +144,18 @@
   （残留则重扫一次）；旧 HARD 实现已并入 LIST（编码/字符串兼容映射）。对"所有 remove 方法都被 mixin 封死"的目标模组
   也不依赖方法调用。**移除档位同时收敛为两档：`VANILLA` / `LIST`**（面板滑杆 0..1；旧存档 1/2 都是 LIST），
   不再保留"行为相同的两个档位"。离线自测新增 `IdentitySweeper` 用例（嵌套 byClass / 保护 ArrayList 底层清空）。
-- **2026-12-07 00:52 修复（`star_sword_mod-2.3.26`）**：2.3.25 对**普通 Flashfur（`BossEntity` +
+- **2026-12-07 00:52 修复（`star_sword_mod-2.3.26`/`2.3.27`）**：2.3.25 对**普通 Flashfur（`BossEntity` +
   `IRespawningEntity`）** 实机崩溃：`IllegalStateException: Entity is already tracked!`
   （`Respawning.respawnEntity → EntityUtil.forceAddEntity → PESM.addNewEntityWithoutEvent → ChunkMap.addEntity`）。
-  原因：移除清掉了 section/lookup，但 **`ChunkMap.entityMap` 的 tracking 记录还在**，
+  原因：移除清掉了 section/lookup，但 **`ChunkMap` 的 tracking 记录还在**，
   目标模组下一 tick 发现"实体不在世界"就 forceAdd，撞上"already tracked"。
-  2.3.26 修：`EntityRemover` 新增 **L6 `ChunkMap.entityMap` tracking 清扫** +
-  **L7 目标模组重生注册表清扫**（omni `Respawning.RESPAWNING_ENTITIES`，按类名反射、无编译期依赖），
-  回读验证也覆盖 `ChunkMap.tracking` / `Respawning.registry`。
+  2.3.26 先加了 L6 `ChunkMap` tracking 清扫 + L7 目标模组重生注册表清扫；
+  **2.3.27 按"通用"原则重写，去掉硬编码**：L6 不再点名 `entityMap`/`TrackedEntity`，改为在 `ChunkMap`
+  字段里找"值类型含 `Entity` 字段的 Map"（tracking 表的通用特征）后做身份清扫 + **包装解包**
+  （`IdentitySweeper` 支持"Map value / Collection 元素是包装对象、内部字段引用目标"时删该条目）；
+  L7 不再点名 `Respawning`/`RESPAWNING_ENTITIES`，改为**从目标类包名前两段推导模组根前缀**，
+  枚举同前缀已加载类的静态 Collection/Map 做身份清扫（agent 不可用则静默跳过）。
+  全程只用 `Field.get/set` + JDK 容器操作，不调用目标模组方法；回读验证覆盖 `ChunkMap`/同前缀静态容器。
 
 ---
 
@@ -402,7 +406,7 @@ enforceLockedTarget 的"移除"步骤之前
 | 候选试写 | `setHealthDirectly[层1/字段路径] 候选字段写入无效，试下一个` |
 | 反射清零 | `ZeroingChain 反射清零 来源=… 同步数据=… 状态字段=…` |
 | 死亡锁 | `enforceLockedTarget[…按档位重放] 档位=伤害=… 反射清零=… 移除=…` |
-| 移除 | `EntityRemover 移除完成 档位=…`、`finishHooks`；2.3.25 新增：`EntityRemover.sweep[层=EntityLookup/EntitySection/EntityTickList/PESM.knownUuids/PESM.loadingInbox]`、2.3.26 新增 `EntityRemover.sweep[层=ChunkMap]`/`[层=重生注册表]`、`EntityRemover[层=移除验证] 五层存储已确认清空`（或 `仍有残留`）、`EntityRemover[层=通知客户端] 已发送 ClientboundRemoveEntitiesPacket` |
+| 移除 | `EntityRemover 移除完成 档位=…`、`finishHooks`；2.3.25 新增：`EntityRemover.sweep[层=EntityLookup/EntitySection/EntityTickList/PESM.knownUuids/PESM.loadingInbox]`、2.3.27 新增 `EntityRemover.sweep[层=ChunkMap] tracking 身份清扫` / `[层=同mod静态容器] 身份清扫`、`EntityRemover[层=移除验证] 五层存储已确认清空`（或 `仍有残留`，括注 `ChunkMap`/`同mod静态容器`）、`EntityRemover[层=通知客户端] 已发送 ClientboundRemoveEntitiesPacket` |
 | 读侧 | `AttackReadSide`、`ModifyHpDamageChannel 累加` |
 | 发现器 | `DiscoveryReport 结论`、`StaticRootWalker.summary`、`DiscoveryWriter 静态根扫描范围 包=[…]` |
 | agent | `logs/starsword-agent.log` 的 `runtime class enumeration bridge installed` |

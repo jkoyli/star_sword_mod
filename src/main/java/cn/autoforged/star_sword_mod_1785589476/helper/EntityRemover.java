@@ -1,5 +1,6 @@
 package cn.autoforged.star_sword_mod_1785589476.helper;
 
+import cn.autoforged.star_sword_mod_1785589476.discovery.LoadedClassProvider;
 import cn.autoforged.star_sword_mod_1785589476.mixin.PersistentEntitySectionManagerAccessor;
 import cn.autoforged.star_sword_mod_1785589476.sever.IdentitySweeper;
 import cn.autoforged.star_sword_mod_1785589476.util.ReflectionHelper;
@@ -51,8 +52,9 @@ import java.util.function.Predicate;
  *   <li>L5 区块存档：由 L3 的 {@code allInstances} 决定（清掉后保存时不再写入）；</li>
  *   <li>L6 {@code ChunkMap.entityMap} tracking：不清会让目标模组"重生→forceAddEntity"撞上
  *       {@code IllegalStateException: Entity is already tracked!} 崩溃（2026-12-07 实测）；</li>
- *   <li>L7 目标模组的"重生注册表"（omni 的 {@code Respawning.RESPAWNING_ENTITIES}）：不清会被每 tick
- *       {@code forceAddEntity} 加回来（不崩也会"删了又回来"）。</li>
+ *   <li>L7 目标模组"同包根下的静态容器"（不点名类/字段：包根由目标类包名前两段推导，只扫同前缀类的
+ *       静态 Collection/Map，按身份摘掉目标）：这类表通常是目标模组的重生/待处理表，
+ *       不清会被它每 tick {@code forceAddEntity} 加回来（不崩也会"删了又回来"）。</li>
  * </ol>
  *
  * <p>另外必须直写 {@link Entity} 的 {@code removalReason}（否则 {@code isRemoved()} 仍为 false）、
@@ -73,11 +75,16 @@ public final class EntityRemover {
     private static final Predicate<Object> SWEEP_SKIP = o -> o instanceof Entity || o instanceof Level;
 
     /**
-     * 目标模组的"重生注册表"类（omni 的 {@code Respawning}）：清掉它，避免它每 tick 发现
-     * 实体不在世界就 {@code forceAddEntity}（那会在 ChunkMap 里撞出 "Entity is already tracked!" 崩溃）。
-     * 只按类名反射，不编译期依赖目标模组；类不存在时静默跳过。
+     * 引擎/平台包的根前缀：这些包里的静态容器不扫（避免碰原版/Forge/JDK 内部状态）。
+     *
+     * <p>目标模组自身的根前缀不写死——由目标实体的包名**推导**（取前两段，如
+     * {@code flashfur.omnimobs.entities.flashfur.Flashfur} → {@code flashfur.omnimobs}），
+     * 只扫同一根前缀下的静态容器。这样不依赖任何具体模组名/类名/字段名。
      */
-    private static final String RESPAWNING_CLASS = "flashfur.omnimobs.entities.flashfur.powers.Respawning";
+    private static final String[] ENGINE_PREFIXES = {
+            "java.", "javax.", "jdk.", "sun.", "com.mojang.",
+            "net.minecraft.", "net.minecraftforge.", "it.unimi.", "cpw."
+    };
 
     private static volatile Field entityManagerField;
     private static volatile boolean entityManagerResolved;
@@ -91,10 +98,6 @@ public final class EntityRemover {
     private static volatile boolean levelCallbackResolved;
     private static volatile Field chunkMapField;
     private static volatile boolean chunkMapResolved;
-    private static volatile Field chunkEntityMapField;
-    private static volatile boolean chunkEntityMapResolved;
-    private static volatile Class<?> respawningClass;
-    private static volatile boolean respawningResolved;
 
     private EntityRemover() {
     }
@@ -120,8 +123,8 @@ public final class EntityRemover {
             return;
         }
         int swept = sweepStorage(entity, level);
-        swept += sweepChunkMapTracking(entity, level);
-        swept += clearRespawnRegistries(entity);
+        swept += sweepChunkMap(entity, level);
+        swept += sweepModStaticContainers(entity);
         setRemovalReason(entity, Entity.RemovalReason.KILLED);
         setLevelCallbackNull(entity);
 
@@ -130,8 +133,8 @@ public final class EntityRemover {
             ModLog.attack("EntityRemover[层=移除验证] 第一轮后仍有残留，重扫一次", null, entity,
                     "档位=" + depth.label() + " 首轮条目=" + swept);
             swept += sweepStorage(entity, level);
-            swept += sweepChunkMapTracking(entity, level);
-            swept += clearRespawnRegistries(entity);
+            swept += sweepChunkMap(entity, level);
+            swept += sweepModStaticContainers(entity);
             setRemovalReason(entity, Entity.RemovalReason.KILLED);
             setLevelCallbackNull(entity);
             clean = verifyRemoved(entity, level);
@@ -322,48 +325,26 @@ public final class EntityRemover {
     }
 
     /**
-     * L6（tracking 层）：{@code ChunkMap.entityMap}（id → {@code TrackedEntity{entity,...}}）。
+     * L6（tracking 层）：{@code ChunkMap} 的实体跟踪表。
      *
-     * <p>为什么必须清：目标模组的重生逻辑（omni 的 {@code Respawning}）发现实体"不在世界里"会调
+     * <p>为什么必须清：目标模组的重生逻辑发现实体"不在世界里"会调
      * {@code EntityUtil.forceAddEntity} → {@code PESM.addNewEntityWithoutEvent} → {@code ChunkMap.addEntity}；
      * 如果这里还留着它的 tracking 记录，会直接抛
      * {@code IllegalStateException: Entity is already tracked!} 崩掉服务端 tick。
-     * 清了之后即使别的路径重加，也不会再撞这个异常。
+     *
+     * <p>实现上不点名 {@code entityMap}/{@code TrackedEntity} 字段名：在 {@code ChunkMap} 的字段里
+     * 找"值类型含 {@link Entity} 字段的 Map"（tracking 表的通用特征），再交给
+     * {@link IdentitySweeper} 做"身份清扫 + 包装解包"（值不是目标本身、但内部引用目标 → 删该条）。
+     * 只扫这一张表，不遍历 ChunkHolder 等大对象图。
      */
-    private static int sweepChunkMapTracking(Entity entity, ServerLevel level) {
+    private static int sweepChunkMap(Entity entity, ServerLevel level) {
         Object chunkMap = chunkMap(level);
         if (chunkMap == null) {
             return 0;
         }
-        Field field = chunkEntityMapField();
-        if (field == null) {
-            ModLog.attack("EntityRemover.sweep[层=ChunkMap] entityMap 字段解析失败，无法清理 tracking",
-                    null, entity);
-            return 0;
-        }
         int removed = 0;
-        try {
-            Object value = field.get(chunkMap);
-            if (!(value instanceof Map<?, ?> map)) {
-                return 0;
-            }
-            for (Object entryObj : map.entrySet().toArray()) {
-                if (!(entryObj instanceof Map.Entry<?, ?> entry)) {
-                    continue;
-                }
-                Object tracked = entry.getValue();
-                if (tracked == entity || referencesEntity(tracked, entity)) {
-                    try {
-                        map.remove(entry.getKey());
-                        removed++;
-                    } catch (Throwable ignored) {
-                        // 不可变/并发失败：忽略
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            ModLog.attack("EntityRemover.sweep[层=ChunkMap] tracking 清扫抛异常", null, entity,
-                    "异常=" + t);
+        for (Map<?, ?> map : trackingMapsOf(chunkMap)) {
+            removed += IdentitySweeper.sweep(map, entity, 3, SWEEP_SKIP);
         }
         if (removed > 0) {
             ModLog.attack("EntityRemover.sweep[层=ChunkMap] tracking 身份清扫", null, entity,
@@ -372,42 +353,25 @@ public final class EntityRemover {
         return removed;
     }
 
-    /** tracking 记录里是否还挂着目标（{@code TrackedEntity.entity == target}）。 */
-    private static boolean chunkMapTrackingContains(Entity entity, ServerLevel level) {
+    /** 通用只读检查：ChunkMap 的 tracking 表里是否还引用目标。 */
+    private static boolean chunkMapContains(Entity entity, ServerLevel level) {
         Object chunkMap = chunkMap(level);
-        Field field = chunkEntityMapField();
-        if (chunkMap == null || field == null) {
+        if (chunkMap == null) {
             return false;
         }
-        try {
-            Object value = field.get(chunkMap);
-            if (!(value instanceof Map<?, ?> map)) {
-                return false;
+        for (Map<?, ?> map : trackingMapsOf(chunkMap)) {
+            if (IdentitySweeper.contains(map, entity, 3, SWEEP_SKIP)) {
+                return true;
             }
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                Object tracked = entry.getValue();
-                if (tracked == entity || referencesEntity(tracked, entity)) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {
-            // 读不到就不当作残留
         }
         return false;
     }
 
-    private static boolean referencesEntity(Object wrapper, Entity target) {
-        if (wrapper == null) {
-            return false;
-        }
-        if (wrapper == target) {
-            return true;
-        }
-        if (wrapper instanceof Entity) {
-            return false;
-        }
+    /** ChunkMap 里"值类型含 Entity 字段的 Map"——即实体 tracking 表；不依赖字段名。 */
+    private static java.util.List<Map<?, ?>> trackingMapsOf(Object chunkMap) {
+        java.util.List<Map<?, ?>> out = new java.util.ArrayList<>(2);
         try {
-            for (Class<?> type = wrapper.getClass(); type != null && type != Object.class;
+            for (Class<?> type = chunkMap.getClass(); type != null && type != Object.class;
                  type = type.getSuperclass()) {
                 for (Field field : type.getDeclaredFields()) {
                     if (Modifier.isStatic(field.getModifiers())) {
@@ -415,16 +379,54 @@ public final class EntityRemover {
                     }
                     try {
                         field.setAccessible(true);
-                        if (field.get(wrapper) == target) {
-                            return true;
+                        Object value = field.get(chunkMap);
+                        if (!(value instanceof Map<?, ?> map) || map.isEmpty()) {
+                            continue;
+                        }
+                        Class<?> valueClass = firstValueClass(map);
+                        if (valueClass != null && hasEntityField(valueClass)) {
+                            out.add(map);
                         }
                     } catch (Throwable ignored) {
-                        // 单个字段读不到不影响其它字段
+                        // 单字段失败静默
                     }
                 }
             }
         } catch (Throwable ignored) {
-            // 反射失败按"不引用"处理
+            // 整体失败就当作没有 tracking 表
+        }
+        return out;
+    }
+
+    private static Class<?> firstValueClass(Map<?, ?> map) {
+        try {
+            for (Object value : map.values()) {
+                if (value != null) {
+                    return value.getClass();
+                }
+                return null;
+            }
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        return null;
+    }
+
+    /** 类（含父类）里是否声明了 Entity 类型的字段——tracking 包装对象（TrackedEntity）的特征。 */
+    private static boolean hasEntityField(Class<?> type) {
+        try {
+            for (Class<?> t = type; t != null && t != Object.class; t = t.getSuperclass()) {
+                for (Field field : t.getDeclaredFields()) {
+                    if (Modifier.isStatic(field.getModifiers())) {
+                        continue;
+                    }
+                    if (Entity.class.isAssignableFrom(field.getType())) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // 反射失败按"不是 tracking 表"处理
         }
         return false;
     }
@@ -443,18 +445,45 @@ public final class EntityRemover {
     }
 
     /**
-     * 清掉目标模组的"重生注册表"：omni 的 {@code Respawning.RESPAWNING_ENTITIES}（以及该类里其它
-     * 静态 Collection）。不清它的话，实体被移除后下一 tick 就会被 {@code forceAddEntity} 加回来
-     * （即使不崩，也是"删了又回来"）。
+     * 通用"同模组静态容器 identity 清扫"：不点名任何模组类/字段。
+     *
+     * <p>做法：从目标实体的类名推导"模组根前缀"（包名前两段），枚举运行期已加载类里同前缀的类，
+     * 反射它们的<b>静态 Collection/Map</b>，按引用身份把目标摘掉。
+     * 目标模组若在静态表里登记了"重生/待处理实体"（这类表通常在实体自身模组内），就会被一起清掉，
+     * 避免它下一 tick 把实体 {@code forceAddEntity} 加回来。</p>
+     *
+     * <p>约束：不调用目标模组的任何方法；枚举能力不可用（agent 未接通）时返回 0，静默降级。</p>
      */
-    private static int clearRespawnRegistries(Entity entity) {
-        Class<?> type = respawningClass(entity.getClass().getClassLoader());
-        if (type == null) {
+    private static int sweepModStaticContainers(Entity entity) {
+        Class<?>[] classes = LoadedClassProvider.loadedClasses();
+        if (classes == null || classes.length == 0) {
+            return 0;
+        }
+        String prefix = modRootPrefix(entity.getClass());
+        if (prefix == null) {
             return 0;
         }
         int removed = 0;
-        try {
-            for (Field field : type.getDeclaredFields()) {
+        for (Class<?> type : classes) {
+            if (type == null || type == entity.getClass()) {
+                continue;
+            }
+            String name;
+            try {
+                name = type.getName();
+            } catch (Throwable t) {
+                continue;
+            }
+            if (!name.startsWith(prefix)) {
+                continue;
+            }
+            Field[] fields;
+            try {
+                fields = type.getDeclaredFields();
+            } catch (Throwable t) {
+                continue;
+            }
+            for (Field field : fields) {
                 if (!Modifier.isStatic(field.getModifiers())) {
                     continue;
                 }
@@ -464,65 +493,105 @@ public final class EntityRemover {
                     }
                     field.setAccessible(true);
                     Object value = field.get(null);
-                    if (value instanceof Collection<?> collection) {
-                        removed += IdentitySweeper.sweep(collection, entity, 1, SWEEP_SKIP);
+                    if (value instanceof Collection<?> || value instanceof Map<?, ?>) {
+                        removed += IdentitySweeper.sweep(value, entity, 2, SWEEP_SKIP);
                     }
                 } catch (Throwable ignored) {
-                    // 单个字段失败忽略
+                    // 单个类/字段失败静默
                 }
             }
-        } catch (Throwable ignored) {
-            // 类不可用就跳过
         }
         if (removed > 0) {
-            ModLog.attack("EntityRemover.sweep[层=重生注册表] 已摘除 | class="
-                    + type.getName() + " 条目=" + removed, null, entity);
+            ModLog.attack("EntityRemover.sweep[层=同mod静态容器] 身份清扫", null, entity,
+                    "prefix=" + prefix + " 条目=" + removed);
         }
         return removed;
     }
 
-    /** 重生注册表里是否还挂着目标（验证用）。 */
-    private static boolean respawningRegistryContains(Entity entity) {
-        Class<?> type = respawningClass(entity.getClass().getClassLoader());
-        if (type == null) {
+    /** 同模组静态容器里是否还挂着目标（验证用）。 */
+    private static boolean modStaticContainersContain(Entity entity) {
+        Class<?>[] classes = LoadedClassProvider.loadedClasses();
+        if (classes == null || classes.length == 0) {
             return false;
         }
-        try {
-            for (Field field : type.getDeclaredFields()) {
+        String prefix = modRootPrefix(entity.getClass());
+        if (prefix == null) {
+            return false;
+        }
+        for (Class<?> type : classes) {
+            if (type == null || type == entity.getClass()) {
+                continue;
+            }
+            String name;
+            try {
+                name = type.getName();
+            } catch (Throwable t) {
+                continue;
+            }
+            if (!name.startsWith(prefix)) {
+                continue;
+            }
+            Field[] fields;
+            try {
+                fields = type.getDeclaredFields();
+            } catch (Throwable t) {
+                continue;
+            }
+            for (Field field : fields) {
                 if (!Modifier.isStatic(field.getModifiers())) {
                     continue;
                 }
                 try {
+                    if (field.getType().isPrimitive()) {
+                        continue;
+                    }
                     field.setAccessible(true);
                     Object value = field.get(null);
-                    if (value instanceof Collection<?> collection
-                            && IdentitySweeper.contains(collection, entity, 1, SWEEP_SKIP)) {
+                    if ((value instanceof Collection<?> || value instanceof Map<?, ?>)
+                            && IdentitySweeper.contains(value, entity, 2, SWEEP_SKIP)) {
                         return true;
                     }
                 } catch (Throwable ignored) {
-                    // ignore
+                    // 静默
                 }
             }
-        } catch (Throwable ignored) {
-            // ignore
         }
         return false;
     }
 
-    private static Class<?> respawningClass(ClassLoader loader) {
-        if (!respawningResolved) {
-            synchronized (EntityRemover.class) {
-                if (!respawningResolved) {
-                    try {
-                        respawningClass = Class.forName(RESPAWNING_CLASS, false, loader);
-                    } catch (Throwable ignored) {
-                        respawningClass = null;
-                    }
-                    respawningResolved = true;
-                }
+    /**
+     * 推导目标类的"模组根前缀"（包名前两段）；原版/平台包返回 null（不扫）。
+     * 例：{@code flashfur.omnimobs.entities.flashfur.Flashfur} → {@code flashfur.omnimobs}。
+     */
+    private static String modRootPrefix(Class<?> type) {
+        String pkg;
+        try {
+            pkg = type.getPackageName();
+        } catch (Throwable t) {
+            return null;
+        }
+        if (pkg == null || pkg.isEmpty()) {
+            return null;
+        }
+        for (String engine : ENGINE_PREFIXES) {
+            if (pkg.startsWith(engine) || pkg.equals(engine.substring(0, engine.length() - 1))) {
+                return null;
             }
         }
-        return respawningClass;
+        String[] parts = pkg.split("\\.");
+        if (parts.length == 0) {
+            return null;
+        }
+        int take = Math.min(2, parts.length);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < take; i++) {
+            if (i > 0) {
+                sb.append('.');
+            }
+            sb.append(parts[i]);
+        }
+        sb.append('.');
+        return sb.toString();
     }
 
     /**
@@ -575,13 +644,13 @@ public final class EntityRemover {
             residual = true;
             where += "EntityTickList,";
         }
-        if (chunkMapTrackingContains(entity, level)) {
+        if (chunkMapContains(entity, level)) {
             residual = true;
-            where += "ChunkMap.tracking,";
+            where += "ChunkMap,";
         }
-        if (respawningRegistryContains(entity)) {
+        if (modStaticContainersContain(entity)) {
             residual = true;
-            where += "Respawning.registry,";
+            where += "同mod静态容器,";
         }
         if (removalReason(entity) == null) {
             residual = true;
@@ -785,16 +854,4 @@ public final class EntityRemover {
         return chunkMapField;
     }
 
-    private static Field chunkEntityMapField() {
-        if (!chunkEntityMapResolved) {
-            synchronized (EntityRemover.class) {
-                if (!chunkEntityMapResolved) {
-                    chunkEntityMapField = ReflectionHelper.findFieldCompat(
-                            ChunkMap.class, "f_140150_", "entityMap");
-                    chunkEntityMapResolved = true;
-                }
-            }
-        }
-        return chunkEntityMapField;
-    }
 }

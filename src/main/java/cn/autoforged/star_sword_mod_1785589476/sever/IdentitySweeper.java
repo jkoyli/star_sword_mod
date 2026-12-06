@@ -116,13 +116,22 @@ public final class IdentitySweeper {
                     }
                     continue;
                 }
-                if (value != null && depth < maxDepth && isContainer(value)) {
-                    int n = sweepRecursive(value, target, depth + 1, maxDepth, skip, visited);
-                    removed += n;
-                    // byClass 这种 Map<Class,List<Entity>>：List 被清空后把 key 也删掉
-                    if (n > 0 && value instanceof Collection<?> collection && collection.isEmpty()) {
+                if (value != null && depth < maxDepth) {
+                    if (isContainer(value)) {
+                        int n = sweepRecursive(value, target, depth + 1, maxDepth, skip, visited);
+                        removed += n;
+                        // byClass 这种 Map<Class,List<Entity>>：List 被清空后把 key 也删掉
+                        if (n > 0 && value instanceof Collection<?> collection && collection.isEmpty()) {
+                            if (removeMapEntry(map, entry.getKey())) {
+                                // 删的是"空容器"这一条，不计入 removed（避免和元素计数混淆）
+                            }
+                        }
+                    } else if (containsIdentity(value, target, depth + 1, maxDepth, skip)) {
+                        // 通用"包装解包"：value 不是目标本身，但 value 的字段里引用了目标
+                        // （典型：ChunkMap.entityMap 的 value 是 TrackedEntity{entity,...} 包装对象）。
+                        // 不写死任何业务字段名，只按引用身份判断。
                         if (removeMapEntry(map, entry.getKey())) {
-                            // 删的是"空容器"这一条，不计入 removed（避免和元素计数混淆）
+                            removed++;
                         }
                     }
                 }
@@ -144,8 +153,15 @@ public final class IdentitySweeper {
                     }
                     continue;
                 }
-                if (element != null && depth < maxDepth && isContainer(element)) {
-                    removed += sweepRecursive(element, target, depth + 1, maxDepth, skip, visited);
+                if (element != null && depth < maxDepth) {
+                    if (isContainer(element)) {
+                        removed += sweepRecursive(element, target, depth + 1, maxDepth, skip, visited);
+                    } else if (containsIdentity(element, target, depth + 1, maxDepth, skip)) {
+                        // 同上：Collection 里放的是"引用目标的包装对象"时，把该元素删掉。
+                        if (removeFromCollection(collection, element)) {
+                            removed++;
+                        }
+                    }
                 }
             }
         } catch (Throwable ignored) {
@@ -158,7 +174,14 @@ public final class IdentitySweeper {
 
     private static boolean containsRecursive(Object obj, Object target, int depth, int maxDepth,
                                              Predicate<Object> skip, Set<Object> visited) {
-        if (obj == null || depth > maxDepth || !visited.add(obj)) {
+        if (obj == null) {
+            return false;
+        }
+        if (obj == target) {
+            // 必须在 skip 之前：目标是 Entity 时 skip 会把它排除，包装对象判断需要能命中。
+            return true;
+        }
+        if (depth > maxDepth || !visited.add(obj)) {
             return false;
         }
         if (skip != null && skip.test(obj)) {
@@ -168,10 +191,7 @@ public final class IdentitySweeper {
             try {
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
                     Object value = entry.getValue();
-                    if (value == target) {
-                        return true;
-                    }
-                    if (value != null && depth < maxDepth && isContainer(value)
+                    if (value != null && depth < maxDepth
                             && containsRecursive(value, target, depth + 1, maxDepth, skip, visited)) {
                         return true;
                     }
@@ -184,10 +204,7 @@ public final class IdentitySweeper {
         if (obj instanceof Collection<?> collection) {
             try {
                 for (Object element : collection) {
-                    if (element == target) {
-                        return true;
-                    }
-                    if (element != null && depth < maxDepth && isContainer(element)
+                    if (element != null && depth < maxDepth
                             && containsRecursive(element, target, depth + 1, maxDepth, skip, visited)) {
                         return true;
                     }
@@ -215,6 +232,16 @@ public final class IdentitySweeper {
             }
         }
         return false;
+    }
+
+    /** 只读判断：{@code root} 内部（含包装对象的字段）是否引用 {@code target}。 */
+    private static boolean containsIdentity(Object root, Object target, int depth, int maxDepth,
+                                            Predicate<Object> skip) {
+        if (root == null) {
+            return false;
+        }
+        Set<Object> checked = Collections.newSetFromMap(new IdentityHashMap<>());
+        return containsRecursive(root, target, depth, maxDepth, skip, checked);
     }
 
     // ---------------------------------------------------------------- 删除原语

@@ -103,6 +103,7 @@ public final class SeverSelfTest {
             testSeverClass();
         testSeverClassClearsOldContainer();
         testIdentitySweeper();
+        testIdentitySweeperUnwrap();
         testRemoveDepthCompat();
             testNoCapability();
         } catch (Throwable t) {
@@ -495,6 +496,37 @@ public final class SeverSelfTest {
         SweeperFixture(Map<Class<?>, List<Object>> byClass, List<Object> allInstances) {
             this.byClass = byClass;
             this.allInstances = allInstances;
+        }
+    }
+
+    /**
+     * 7e) 包装解包：Map value / Collection 元素不是目标本身、但内部字段引用目标 → 删该条目。
+     * （对应 ChunkMap.entityMap 的 value 是 TrackedEntity{entity,...} 这类包装。）
+     */
+    private static void testIdentitySweeperUnwrap() {
+        Object target = new Object();
+        Map<String, Object> map = new HashMap<>();
+        map.put("tracked", new Wrapper(target));
+        List<Object> list = new ArrayList<>();
+        list.add(new Wrapper(target));
+
+        check("IdentitySweeper(解包): contains 能识别包装对象",
+                IdentitySweeper.contains(map, target, 3, o -> false)
+                        && IdentitySweeper.contains(list, target, 3, o -> false));
+        int swept = IdentitySweeper.sweep(map, target, 3, o -> false)
+                + IdentitySweeper.sweep(list, target, 3, o -> false);
+        check("IdentitySweeper(解包): 包装条目被删（>=2）", swept >= 2);
+        check("IdentitySweeper(解包): 删后不含目标",
+                !IdentitySweeper.contains(map, target, 3, o -> false)
+                        && !IdentitySweeper.contains(list, target, 3, o -> false));
+    }
+
+    /** 模拟 TrackedEntity 这种"包着实体的包装对象"。 */
+    private static final class Wrapper {
+        final Object value;
+
+        Wrapper(Object value) {
+            this.value = value;
         }
     }
 
