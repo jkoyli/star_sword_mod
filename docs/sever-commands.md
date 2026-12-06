@@ -1,6 +1,6 @@
-﻿# 断根（RootSever）指令 / 开关速查
+# 断根（RootSever）指令 / 开关速查
 
-> 适用：`star_sword_mod-2.3.25`（含 2026-12-06 的 69ms–1.08s 断根延迟修复、`autoHolderFallback` 缓存、
+> 适用：`star_sword_mod-2.3.26`（含 2026-12-06 的 69ms–1.08s 断根延迟修复、`autoHolderFallback` 缓存、
 > final `setRemoved`（日志里叫 final remove）、BOSS 血条与落盘清理；**2.3.21 含"剑攻击对齐 rootclass"；
 > 2.3.23 含"换字段后旧容器就地清空 + 断根后清理窗口"；2.3.25 起移除只剩两档
 > （`VANILLA` / `LIST`，旧 HARD 实现并入 LIST、编码 1/2 与 hardRemove 字符串都映射到 LIST），
@@ -115,7 +115,7 @@ RootSever 已调用 ...MetapotentFlashfurLevel.clearDirectory 清存档目录
 
 ## 4. 推荐验收流程（Flashfur / 立方兽）
 
-1. 换新 jar（`build/libs/star_sword_mod-2.3.25.jar`），开总闸（面板或 `-D...enabled=true`），mode=SEVER；
+1. 换新 jar（`build/libs/star_sword_mod-2.3.26.jar`），开总闸（面板或 `-D...enabled=true`），mode=SEVER；
 2. **攻击路径**：直接左键攻击 Flashfur，日志应自动出现
    `RootSever 自动持有类探测命中 … holder=…MetapotentFlashfurLevel` → `rootclass 完成 … 清理实体=N`
    → `移除代理实体 … finalRemove=true`；
@@ -141,6 +141,11 @@ RootSever 已调用 ...MetapotentFlashfurLevel.clearDirectory 清存档目录
 `EntityRemover.sweep[层=EntityLookup/EntitySection/EntityTickList/PESM.knownUuids/PESM.loadingInbox]`
 （按引用身份清底层容器）、`EntityRemover[层=移除验证] 五层存储已确认清空`（或 `仍有残留`）、
 `EntityRemover[层=通知客户端] 已发送 ClientboundRemoveEntitiesPacket`。
+2.3.26 新增（普通 Flashfur 崩溃修复 / `Entity is already tracked!`）：
+`EntityRemover.sweep[层=ChunkMap] tracking 身份清扫`、
+`EntityRemover.sweep[层=重生注册表] 已摘除 | class=…Respawning …`
+（清 omni 的 `Respawning.RESPAWNING_ENTITIES`，避免它下 tick 把实体 forceAdd 回来）；
+验证日志里若出现 `ChunkMap.tracking` / `Respawning.registry` 说明还有残留。
 
 > 2026-12-06 实测补充：断根服务端延迟已降到 69ms–1.08s；若仍觉得"很久才生效"，先看
 > [attack-handover.md](attack-handover.md) §5 **S9**——目标 Boss 可能在无限复制（断根删 1 只、它生 40 只/秒），
@@ -154,5 +159,5 @@ RootSever 已调用 ...MetapotentFlashfurLevel.clearDirectory 清存档目录
 java -cp "C:\mcv\tmp\rcon" RconSend "<命令>"
 ```
 
-当前测试服已还原为 `star_sword_mod-2.2.13.jar` 且服务端停止；要复测需换回 **2.3.25** 并加
+当前测试服已还原为 `star_sword_mod-2.2.13.jar` 且服务端停止；要复测需换回 **2.3.26** 并加
 `-Dstar_sword.sever.enabled=true`。
