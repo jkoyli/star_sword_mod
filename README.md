@@ -1,4 +1,10 @@
 
+## 下载（最新构建）
+
+[**star_sword_mod-2.3.23.jar**](dist/star_sword_mod-2.3.23.jar) · SHA-256 `72e5caf5bac9b1b29ad64913cf767580dbaa1d93609f426b2ffc3b7237d90868` · Minecraft 1.20.1 / Forge 47.x
+
+更多产物与校验见 [`dist/`](dist/README.md)；源码构建见下文。
+
 Installation information
 =======
 
@@ -72,7 +78,8 @@ changes nothing.
   默认跟随日志开关。
 
 约定：正常生效、每 tick 都会检查的行为走 `*Throttled`（同一个 key 每 40 tick 最多一行）；异常 / 回退 /
-被拒绝等事件走非限频方法立即输出；`AgentStatus` 的全服播报属于玩法逻辑而不是日志，两种环境都照常发送。
+被拒绝等事件走非限频方法立即输出；`AgentStatus` 的状态迁移只写日志，**不进聊天栏**——玩家侧的可见入口
+是命令 `/starsword scope`（见下文"生效范围"），由玩家主动查询。
 
 `agent/` 子项目（嵌入 jar 的 `star_sword_agent.jar`）和 attach 辅助进程同样跟随这个开关：mod 在静态
 初始化时把最终决定写进 `star_sword.log.active`，并作为 JVM 参数传给辅助进程，因此发布版控制台不会出现
@@ -544,6 +551,28 @@ top-N 折叠但通道数仍为真实值、非法 `maxShown` 至少列 1 条、`t
 `RemovalPolicyTest` 覆盖：白名单矩阵（当前会话 vs 旧实体 × 全部理由）、未知理由被拒绝、`reasonOf`
 的字符串映射，以及「旧黑名单会放行、新白名单必须拒绝」的两条对照。
 
+断根模块（`sever/SeverScan`、`SeverSurgery`、`SeverReflect`、`SeverStorage`、`SeverOptions`）同样
+刻意不依赖 Minecraft 类型，离线自测覆盖：受保护集合的公开 API 失效但底层 `elementData/size` 手术有效、
+静态 List / Map / 数组的「压缩摘除 / 同类型空容器替换」、大 Map + 无关条目按 v1 约定跳过、
+共享 controller 的第二轮回补、`severclass` 按类清静态容器（FIND/SEVER 两种模式）、
+没有运行期类枚举能力时的降级，以及开关表默认值/读写：
+
+```
+javac -encoding UTF-8 -d build/tools-test ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverOptions.java ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverLog.java ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverReflect.java ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverStorage.java ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverScan.java ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverSurgery.java ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverSinkContainers.java ^
+  tools/SeverTestFixtures.java tools/SeverSelfTest.java
+java -cp build/tools-test cn.autoforged.star_sword_mod_1785589476.sever.SeverSelfTest
+```
+
+`SeverEngine`（模组侧门面）不属于离线部分：它负责"开关裁决 + 读取已加载类 + 断根后移除实体"，
+需要游戏/Minecraft 类型，运行期行为只能在实机验证。
+
 `ScreenClosePolicyTest` 覆盖：未请求时不关屏、死亡态下逐 tick 延迟到上限才强制关、死亡态提前复位则
 下一 tick 立刻关、挂起期间重复请求**不重置**计时（否则强制关永远到不了）、默认上限 40 tick、
 非法构造参数兜底。
@@ -662,13 +691,15 @@ which is how the hook gets a real `LivingEntity` without clicking through the GU
   caches the patched bytes keyed by an FNV hash of the input, and the interval backs off
   (doubling up to 120 s) while nothing looks wrong.
 
-  **The watchdog is best-effort, not a guarantee.** It cannot detect a foreign redefinition by
-  byte comparison: JVMTI always hands a retransform the *initial* define-time bytes, so the
-  input hash is identical whether or not somebody overwrote us in between. Detection is
-  therefore behavioural — `AgentHooks.hookCallCount()` stalling means our injected call is no
-  longer running. Restoration also does not always win: with an external agent that keeps
-  re-applying, this setup detects the tamper and re-registers its transformer at the tail of the
-  chain, but the guard can still end up overwritten (measured: 0 guard hits while an attacker
+  **The watchdog is best-effort, not a guarantee.** A byte fingerprint only catches half of the
+  ways we can be overwritten: a retransform starts from the last `defineClass` **or** the last
+  `redefineClasses` bytes (see `ClassFileTransformer`), so an opponent that installs its version
+  through `redefineClasses` moves the baseline and *is* visible to a hash, while an opponent that
+  rewrites the body on the transformer chain leaves the baseline untouched and is invisible to
+  one. Detection is therefore behavioural — `AgentHooks.hookCallCount()` stalling means our
+  injected call is no longer running. Restoration also does not always win: with an external agent
+  that keeps re-applying, this setup detects the tamper and re-registers its transformer at the tail
+  of the chain, but the guard can still end up overwritten (measured: 0 guard hits while an attacker
   re-applied every 10 s). Treat the agent as one layer, never as the authority itself.
 
 ### Failure visibility
@@ -678,15 +709,34 @@ turns the behavioural probe into an explicit state:
 
 | state | meaning |
 |---|---|
+| `NOT_ATTACHED` | the agent never attached — the method layer is simply not there |
+| `OBSERVE_ONLY` | attached, but running `probe` / `guard`: no bytecode is injected, so the hook counter *cannot* advance |
 | `ACTIVE` | the `getHealth` hook counter is advancing |
 | `DEGRADED` | stalled for 3 s — the method layer is being overwritten, the data layer still works |
 | `FAILED` | stalled for 120 s — restoration is not succeeding |
 
-Every transition is broadcast to the server (rate-limited to one notice per 60 s) and written
-through `ModLog` — visible in a dev run's log, silent in a published build:
+Transitions are written through `ModLog` — visible in a dev run's log, silent in a published build,
+and **never broadcast to chat**: an unprompted system message on join interrupts play and makes
+`OBSERVE_ONLY` read like a fault. Players ask instead:
 
 ```
-[星辉剑] 检测到持续字节码覆盖，方法层防御已降级，数据层防御仍生效（写侧闸门/观察者广播/发包过滤不受影响）
+/starsword scope
+```
+
+which answers "what is actually enforced right now" in the chat: one line per capability group
+(read / write / damage / death / removal / persistence / outbound), each as `生效` / `部分 k/n` /
+`未生效`, followed by the injection reconciliation (`声明 / 已应用 / 方法不存在 / 已剔除`), the
+Mixin fallback status, and whether the caller is currently protected. When the agent is not
+injecting, the report says so explicitly ("本层未注入") instead of showing red — "not enabled"
+and "was overwritten" must not look the same. The table is hand-written on the mod side (it cannot
+reference the agent's `Rules`: different class loaders), so it cross-checks its own size against
+the agent's declared count and prints `本表可能已过期` on a mismatch.
+
+```
+方法层生效范围（agent=BRIDGE，状态=ACTIVE）
+ 写入 setHealth 归一 / 同步项写闸门 → 生效
+ 对账: 声明 25 条 / 已应用 25 条 / 方法不存在 0 条 / 已剔除 0 条
+ 你当前: 受保护（持有星辉剑）
 ```
 
 `/starsword agent status` prints the current state, the last tamper time, replay count and the

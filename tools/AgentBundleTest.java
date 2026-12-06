@@ -68,7 +68,8 @@ public final class AgentBundleTest {
 
     /** agent 侧<b>反射</b>调用的桥接方法（见 {@code StarSwordAgent#bridgeCall} 与 watchdog）。 */
     private static final String[] REFLECTIVE_BRIDGE = {
-            "reportAttached", "reportInjectionState", "reportTamper", "reportReplay", "hookCallCount"
+            "reportAttached", "reportMode", "reportInjectionState", "reportTamper", "reportReplay",
+            "hookCallCount"
     };
 
     private static int failures;

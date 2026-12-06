@@ -17,7 +17,7 @@
 | 8 | **原子写**：先写 `.tmp` 再替换 | `SettingsFile#save` | 防止读端读到半个文件 |
 | 9 | **`start-editor.bat` 放仓库根**、内部 `cd /d %~dp0` 后 `call gradlew.bat :mechanic-editor:run` | `start-editor.bat` | 隔壁把这个 bat 放在子工程目录里、导致双击找不到 `gradlew.bat`（它的文档里也承认这点） |
 | 10 | **「保存 → 再启动」的顺序**：点「启动游戏」时先落盘、再 spawn | `EditorFrame#launchGame` | 保证游戏读到的就是界面上这份配置 |
-| 11 | **不注入重复的启动拦截**：编辑器启动游戏时传 `-Dstar_sword.mech.startupPanel=false` | `GameLauncher#launch` | 玩家已经配过，进游戏不该再被面板挡一次 |
+| 11 | **不注入重复的启动拦截**：编辑器启动游戏时传 `-Dstar_sword.mech.file=<绝对路径>`；2.3.10 起模组已取消「标题界面弹面板」，不再需要 `startupPanel` | `GameLauncher#launch` | 玩家已经配过，进游戏不该再被面板挡一次 |
 | 12 | **反向心跳文件**（借用「mod 写状态、编辑器轮询」这一半，去掉 live/revision 热改那一半） | mod：`MechanicStateWriter`；编辑器：`GameStateReader` + 1s 定时器 | 编辑器能回答「游戏到底在不在、模组加载没有、预设生效没有」——这正是隔壁半成品缺的那一环 |
 | 13 | **状态枚举而不是布尔**：未启动 / 启动中 / 运行中未进世界 / 运行中 / 心跳停止（+ 进程退出） | `EditorFrame#refreshGameState` | 隔壁的六态诊断也是同一个教训：「一个 false 表示四种处境，界面就没法给出下一步」 |
 

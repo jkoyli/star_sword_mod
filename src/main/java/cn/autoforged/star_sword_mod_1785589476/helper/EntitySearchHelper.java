@@ -13,6 +13,7 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 public final class EntitySearchHelper {
 
@@ -94,35 +95,87 @@ public final class EntitySearchHelper {
         List<LivingEntity> targets = level.getEntitiesOfClass(LivingEntity.class, area,
                 e -> e != player && e.isAlive() && !(e instanceof Player));
 
-        // 移除模式开启时绕过 Entity.remove（可能被其他模组拦截），直接摘实体存储。
-        boolean bypassRemove = RemoveMode.isEnabled(player);
+        // remove 三项相斥（remove_mode / clear_remove / clear_hard_remove），但**任一为真都触发移除**：
+        // 子项在父项关闭时依然独立生效。走哪一档由 remove_depth 决定。
+        // 只有两项：「清场移除」决定摘不摘，「移除深度」决定用哪种摘法。
+        // （旧的 Shift+C「移除模式」与「硬摘除」已并入移除深度，见 MechanicPlayerState#syncFromNbt 的迁移。）
+        boolean remove = AttackOptions.clearRemove(player.getUUID());
+        RemoveDepth depth = remove ? AttackOptions.removeDepth(player.getUUID()) : RemoveDepth.VANILLA;
+        net.minecraft.server.level.ServerLevel serverLevel =
+                level instanceof net.minecraft.server.level.ServerLevel sl ? sl : null;
         ModLog.attack("clearMobsInRadius shift 清场", player, null,
-                "radius=" + radius + " 目标数=" + targets.size() + " 移除模式=" + bypassRemove);
+                "radius=" + radius + " 目标数=" + targets.size()
+                        + " 移除=" + remove + " 深度=" + depth.label());
         for (LivingEntity target : targets) {
             ModLog.attack("clearMobsInRadius 逐目标调用 executeFullAttackWithHealthZero + "
-                            + (bypassRemove ? "EntityRemover.hardRemove" : "forceRemoveAndDrop"),
+                            + (remove ? depth.label() : "不移除"),
                     player, target);
-            KillHelper.executeFullAttackWithHealthZero(target, player, level);
-            if (bypassRemove && level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            // 清场语义：只伤害 + 移除，不做反射清零（allowZeroing=false）。
+            KillHelper.executeFullAttackWithHealthZero(target, player, level, false);
+            if (!remove) {
+                continue;
+            }
+            // 三档：VANILLA=普通 remove / HARD=绕开 remove 调存储方法 / LIST=不调方法直接清集合。
+
+            // 记录档位：清场自带移除，死亡锁之后按同一档位继续；玩家中途关掉移除就不再移除。
+            KillHelper.setLockProfile(target,
+                    KillLockProfile.capture(player, false, remove, depth));
+            if (serverLevel != null && depth == RemoveDepth.LIST) {
+                EntityRemover.clearFromLists(target, serverLevel);
+            } else if (serverLevel != null && depth == RemoveDepth.HARD) {
                 EntityRemover.hardRemove(target, serverLevel);
             } else {
                 LootHelper.forceRemoveAndDrop(target, level);
             }
         }
 
-        List<ItemEntity> items = level.getEntitiesOfClass(ItemEntity.class, area);
-        for (ItemEntity item : items) {
-            item.discard();
+        clearGroundDrops(level, player, radius);
+    }
+
+    /**
+     * 清场收尾：按开关清掉范围内的掉落物与经验球。
+     *
+     * <p>两个开关相互独立：{@link AttackOptions#clearItems}（掉落物）、{@link AttackOptions#clearXp}（经验球）。
+     * 经验球只清"已经掉在地上的"，不动玩家身上已有的经验值。
+     *
+     * @return {@code [清掉的掉落物数, 清掉的经验球数]}
+     */
+    public static int[] clearGroundDrops(Level level, Player player, double radius) {
+        UUID uuid = player.getUUID();
+        AABB area = new AABB(player.position(), player.position()).inflate(Math.max(radius, 0.0D));
+        int items = 0;
+        int orbs = 0;
+
+        if (AttackOptions.clearItems(uuid)) {
+            for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, area)) {
+                item.discard();
+                items++;
+            }
+            ModLog.attack("clearGroundDrops 清掉落物", player, null, "半径=" + radius + " 数量=" + items);
+        } else {
+            ModLog.attack("clearGroundDrops 跳过掉落物：开关关闭", player, null, "半径=" + radius);
         }
+
+        if (AttackOptions.clearXp(uuid)) {
+            for (net.minecraft.world.entity.ExperienceOrb orb
+                    : level.getEntitiesOfClass(net.minecraft.world.entity.ExperienceOrb.class, area)) {
+                orb.discard();
+                orbs++;
+            }
+            ModLog.attack("clearGroundDrops 清经验球", player, null, "半径=" + radius + " 数量=" + orbs);
+        } else {
+            ModLog.attack("clearGroundDrops 跳过经验球：开关关闭", player, null, "半径=" + radius);
+        }
+        return new int[]{items, orbs};
     }
 
     public static void attractItemsInRadius(Level level, Player player) {
-        // A11（可开关）：关闭后 Shift+右键不再远距离拾取，只保留范围攻击。
-        if (!AttackOptions.itemAttraction()) {
+        // A11（可开关，按玩家）：关闭后 Shift+右键不再远距离拾取，只保留范围攻击。
+        if (!AttackOptions.itemAttraction(player == null ? null : player.getUUID())) {
             ModLog.inventory("attractItemsInRadius 跳过：远距离拾取开关已关闭", player, null);
             return;
         }
-        double radius = AttackOptions.areaRadius();
+        double radius = AttackOptions.areaRadius(player.getUUID());
         AABB area = player.getBoundingBox().inflate(radius);
         List<ItemEntity> items = level.getEntitiesOfClass(ItemEntity.class, area);
         for (ItemEntity itemEntity : items) {

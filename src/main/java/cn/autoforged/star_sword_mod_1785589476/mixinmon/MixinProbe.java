@@ -65,7 +65,8 @@ public final class MixinProbe {
             e("net.minecraft.world.level.entity.PersistentEntitySectionManager", "starSword$getKnownUuids"),
             // ClientPacketListenerMixin（专用服无此类，缺失按「跳过」处理）
             e("net.minecraft.client.multiplayer.ClientPacketListener", "starSword$blockDeathScreen"),
-            e("net.minecraft.client.multiplayer.ClientPacketListener", "starSword$sanitizeHealthData"),
+            // 实体数据包的包级过滤已移除：改由主线程的 SynchedEntityDataMixin.assignValues 承担同一判据，
+            // 避免在 netty 线程上读 mc.level / 重建包（见 ClientPacketListenerMixin 的线程模型说明）。
             e("net.minecraft.client.multiplayer.ClientPacketListener", "starSword$overrideHealth")
     );
 

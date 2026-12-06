@@ -41,7 +41,13 @@ public final class Rules {
         /** 入参就地改写：HEAD 插入，赋值给 {@code $1..$n}，不接管方法体。 */
         WRAP,
         /** 只记录不干预：HEAD 插入一次计数，原逻辑照常执行。 */
-        OBSERVE
+        OBSERVE,
+        /**
+         * 在每个 return 之前插入（javassist {@code insertAfter}）。
+         *
+         * <p>给“方法已经执行完、要基于最终状态修正参数/落盘内容”的规则用；失败时只降级这一条规则。
+         */
+        TAIL
     }
 
     /**
@@ -187,29 +193,33 @@ public final class Rules {
                         { if (%1$s.shouldBlockSynchedWrite($0, $1, $2, $3)) { return; } }
                         """, null));
 
-        // 持久化：写出前覆盖 tag，读入前修复被污染的 tag。
+        // 持久化：写出<b>后</b>覆盖 tag（TAIL），读入<b>前</b>修复被污染的 tag（HEAD）。
+        //
+        // 旧实现把“存档后改写”的 afterVanillaSave 注入在 addAdditionalSaveData 的 HEAD：那时 tag 还是空的，
+        // 日志因此出现误导性的「写入=0.0 -> 20.0」。现在改成 TAIL：方法体跑完、原版已把 Health 写进 tag
+        // 之后再改写，语义与 Mixin 的 TAIL 兜底一致；insertAfter 失败时只降级这一条规则（其它规则不受影响）。
         rules.add(new Rule("living.save", LIVING_ENTITY, "addAdditionalSaveData",
-                "(Lnet/minecraft/nbt/CompoundTag;)V", Kind.HEAD, """
-                        { %1$s.beforeSave($0, $1); }
+                "(Lnet/minecraft/nbt/CompoundTag;)V", Kind.TAIL, """
+                        { %1$s.afterSave($0, $1); }
                         """, null));
         rules.add(new Rule("living.load", LIVING_ENTITY, "readAdditionalSaveData",
                 "(Lnet/minecraft/nbt/CompoundTag;)V", Kind.HEAD, """
                         { %1$s.afterLoad($0, $1); }
                         """, null));
 
-        // 出站：包离开服务端之前改写血量 / 剔除受保护实体 / 丢弃击杀包。
+        // 出站：包离开服务端之前**精确**改写血量显示；默认只在“攻击性移除/击杀”时丢包
+        // （合法性判断在 OutgoingFilter 内，见其类注释：旧实现按“受保护”丢包会吞掉合法退服移除，
+        // 导致观察者端幽灵实体）。
         // null = 丢包。send 是 void，所以必须在片段里提前 return——把 null 交给原方法会在
         // ConnectionProtocol.getProtocolForPacket 的 Packet.getClass() 处直接 NPE。
-        // 两个重载共用同一段：send(Packet) 内部会委派到 send(Packet, listener)，丢包时第一遍
-        // 就 return；保留时第二遍看到"已无受保护 id"会原样放行，幂等。
+        // **只注入两参重载**：1.20.1 的 send(Packet) 内部直接委派到 send(Packet, PacketSendListener)
+        // （javap 已核对），两个重载都注入会让同一个包被过滤两次（旧实现如此，纯浪费且危险）。
         String filterOutgoing = """
                 {
                     $1 = (net.minecraft.network.protocol.Packet) %1$s.filterOutgoing($0, $1);
                     if ($1 == null) { return; }
                 }
                 """;
-        rules.add(new Rule("connection.send1", CONNECTION, "send",
-                "(Lnet/minecraft/network/protocol/Packet;)V", Kind.WRAP, filterOutgoing, null));
         rules.add(new Rule("connection.send2", CONNECTION, "send",
                 "(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketSendListener;)V",
                 Kind.WRAP, filterOutgoing, null));

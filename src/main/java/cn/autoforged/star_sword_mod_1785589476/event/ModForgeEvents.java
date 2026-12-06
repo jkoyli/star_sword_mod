@@ -3,11 +3,14 @@ package cn.autoforged.star_sword_mod_1785589476.event;
 import cn.autoforged.star_sword_mod_1785589476.StarSwordMod;
 import cn.autoforged.star_sword_mod_1785589476.helper.*;
 import cn.autoforged.star_sword_mod_1785589476.hijack.PlayerDefense;
+import cn.autoforged.star_sword_mod_1785589476.util.ShadowFieldSampler;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthDataItemInstaller;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.VanillaStateLock;
 import cn.autoforged.star_sword_mod_1785589476.item.ModItems;
 import net.minecraft.core.BlockPos;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.EntityArgument;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
@@ -21,7 +24,6 @@ import net.minecraft.world.entity.projectile.AbstractHurtingProjectile;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.ShulkerBullet;
 import net.minecraft.world.phys.EntityHitResult;
-import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.TickEvent;
@@ -105,29 +107,12 @@ public class ModForgeEvents {
             return;
         }
 
-        // 不再取消原版左键攻击：让星辉剑同时拥有正常的左键攻击（原版伤害/击退/横扫/挥击冷却结算）。
-        // 星辉剑的无限攻击力本身即可一击致命；下方击杀辅助只在原版伤害被其他模组拦截/限制时兜底。
+        // 统一的左键入口：与 packets/LightningStrikePacket（客户端射线命中）共用 StarSwordAttack.ray，
+        // 两个入口不再各写一份"攻击 + 彩雷 + 雷鸣"。路由与 Shift 分流都在 ray 里。
         boolean isShift = player.isShiftKeyDown();
-        ServerLevel serverLevel = (ServerLevel) player.level();
-        ModLog.attack("onAttackEntity 左键近战", player, livingTarget,
-                "shift=" + isShift + " 目标血量=" + livingTarget.getHealth()
-                        + " 调用=" + (isShift ? "executeFullAttackWithHealthZero" : "executeFullAttack"));
-        if (isShift) {
-            KillHelper.executeFullAttackWithHealthZero(livingTarget, player, player.level());
-            if (!(livingTarget instanceof Player)) {
-                KillHelper.scheduleDelayedKill(livingTarget, player, player.level());
-            }
-        } else {
-            KillHelper.executeFullAttack(livingTarget, player, player.level());
-        }
-
-        // 左键命中实体：在目标处降下一道彩雷（RAY 色带），不再生成粒子立方体。
-        // 没命中实体的情况在这里根本不会进入（本事件只在真正打中时触发）。
-        Vec3 center = livingTarget.getBoundingBox().getCenter();
-        EffectHelper.spawnTintedLightning(serverLevel, center, LightningKind.RAY);
-        if (isShift) {
-            EffectHelper.playThunder(serverLevel, center);
-        }
+        ModLog.attack("onAttackEntity 左键近战 → StarSwordAttack.ray", player, livingTarget,
+                "shift=" + isShift + " 目标血量=" + livingTarget.getHealth());
+        StarSwordAttack.ray((ServerLevel) player.level(), (ServerPlayer) player, livingTarget, isShift);
     }
 
     // [DEFENSE-MARK] 防御 / [REVIVE-MARK] 复活：[RESPAWN-MARK] 重生：取消玩家死亡并强制复活 + 传回死亡点。
@@ -139,7 +124,7 @@ public class ModForgeEvents {
         // 不再依赖 LivingDeathEvent；MARKED_FOR_LOOT 标记机制已废弃。
         if (!(entity instanceof Player)
                 && (ModConstants.KILLED_BY_STAR_SWORD.contains(entity.getUUID())
-                        || ModConstants.ATTACK_TARGETS.contains(entity.getUUID()))) {
+                        || AttackTargets.isTarget(entity.getUUID()))) {
             ModLog.attack("onLivingDeath 星辉剑目标进入原版死亡流程", null, entity,
                     "来源=" + event.getSource().getMsgId() + " canceled=" + event.isCanceled());
         }
@@ -309,6 +294,59 @@ public class ModForgeEvents {
                                     }
                                     ModLog.log(ModLog.AGENT, "agent status | 结束");
                                     return 1;
+                                })))
+                // 给玩家看的"生效范围"：分组覆盖 + 对账 + 自身保护状态，只发给调用者，不广播。
+                .then(Commands.literal("scope")
+                        .executes(context -> {
+                            var source = context.getSource();
+                            // 控制台调用时没有玩家上下文，传 null，报告会省略"你当前"一行。
+                            var lines = CoverageReport.describe(source.getPlayer());
+                            ModLog.log(ModLog.AGENT, "scope | 调用者=" + source.getTextName()
+                                    + " 共" + lines.size() + "行，以下逐行落地");
+                            for (String line : lines) {
+                                ModLog.log(ModLog.AGENT, "scope | " + line);
+                                source.sendSuccess(() -> Component.literal(line), false);
+                            }
+                            ModLog.log(ModLog.AGENT, "scope | 结束");
+                            return 1;
+                        }))
+                // 断根调试入口（服务端 op / 控制台）：对指定目标立刻跑一次断根，用来验收
+                // "真正移除"（摘 EntityLookup + EntitySection + tick 表 + 实体收尾）。
+                // 是否执行仍由 SeverOptions 裁决；控制台调用时没有玩家上下文，按全局默认值。
+                .then(Commands.literal("root")
+                        .then(Commands.argument("target", EntityArgument.entity())
+                                .executes(context -> {
+                                    var source = context.getSource();
+                                    Entity target = EntityArgument.getEntity(context, "target");
+                                    boolean executed = cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine
+                                            .trySever(target, source.getPlayer(), source.getLevel(), "command");
+                                    String line = "root sever 目标=" + target.getUUID()
+                                            + " executed=" + executed
+                                            + " 能力=" + cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine
+                                                    .capabilityAvailable()
+                                            + " stats={" + cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine
+                                                    .stats() + "}";
+                                    ModLog.log(ModLog.ATTACK, "starsword root | " + line);
+                                    source.sendSuccess(() -> Component.literal(line), false);
+                                    return executed ? 1 : 0;
+                                })))
+                // 按"持有类"清静态容器：Flashfur 这类"根在静态列表、但目标实体不可达"的兜底
+                // （对应外部工具的 severclass）。用法：/starsword rootclass MetapotentFlashfurLevel
+                .then(Commands.literal("rootclass")
+                        .then(Commands.argument("name", StringArgumentType.greedyString())
+                                .executes(context -> {
+                                    var source = context.getSource();
+                                    String name = StringArgumentType.getString(context, "name");
+                                    int replaced = cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine
+                                            .trySeverClass(name, source.getPlayer(), "command");
+                                    String line = "rootclass " + name + " replaced=" + replaced
+                                            + " 能力=" + cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine
+                                                    .capabilityAvailable()
+                                            + " stats={" + cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine
+                                                    .stats() + "}";
+                                    ModLog.log(ModLog.ATTACK, "starsword rootclass | " + line);
+                                    source.sendSuccess(() -> Component.literal(line), false);
+                                    return replaced > 0 ? 1 : 0;
                                 }))));
     }
 
@@ -326,6 +364,9 @@ public class ModForgeEvents {
             // 保护状态同步：状态发生变化时广播给所有客户端（客户端不再依赖本地物品栏判断是否有剑）。
             // [DEFENSE-MARK] 防御：保护状态跨端同步。
             ProtectedState.serverTick(serverPlayer);
+
+            // 剑本身的攻击力：把面板数值落成玩家 ATTACK_DAMAGE 的瞬态差额（不手持自动摘除）。
+            BladeDamage.serverTick(serverPlayer);
 
             // 防缴械：开关开启时每 tick 扫描快捷栏第 0 格并维护备份/回填。
             // [DEFENSE-MARK] 防御（防缴械）：每 tick 维护。
@@ -398,6 +439,9 @@ public class ModForgeEvents {
         if (event.phase != TickEvent.Phase.START) return;
         // 每 tick 开头强制执行“已锁定目标”的死亡压制（血量归零+复活标记失效）
         KillHelper.enforceDeathLocks(event.getServer());
+        // 断根后清理窗口：rootclass 成功后的 N tick 内持续清持有类/同包孤儿实体
+        // （目标模组每 tick 重建代理实体时，单次断根会"清完又出现"；见 SeverEngine 注释）。
+        cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine.tickPostSeverPurge(event.getServer());
     }
 
     @SubscribeEvent
@@ -408,6 +452,13 @@ public class ModForgeEvents {
         }
         // 实体完整性自检：采样点必须在服务器 tick，玩家 tick 被跳过时就采不到了。
         EntityIntegrityProbe.tick(event.getServer());
+        // 发现器（P1）差分复核：到期结算"写完几 tick 内又被覆盖回去"的派生字段候选。
+        // 开关关闭时这里只是一次空表遍历。
+        try {
+            cn.autoforged.star_sword_mod_1785589476.discovery.HealthDiffer.tickRecheck(event.getServer());
+        } catch (Throwable ignored) {
+            // 复核失败不影响 tick
+        }
         // 方法层逐钩子存活率：每 100 tick（≈5s）折算一个窗口。全局计数只能回答"有没有东西没了"，
         // 这里回答"哪一个没了"。判据见 HookLiveness（字节码比对在 retransform 下原理性无效）。
         if (event.getServer() != null && event.getServer().getTickCount() % 100 == 0) {
@@ -599,6 +650,10 @@ public class ModForgeEvents {
         // 实体上），新对象立刻补装——否则重登/跨维度/死亡克隆后的一段时间里完全没有裁决。
         HealthDataItemInstaller.restore(event.getOriginal());
         ensureAuthorityProxy(event.getEntity());
+        // 换维度/死亡克隆会以 CHANGED_DIMENSION 移除旧实体（合法移除）：标记后出站过滤放行，
+        // 同时给新实体清掉可能继承来的“离开”状态。
+        PlayerDefense.markLegitimateRemoval(event.getOriginal().getId());
+        SwordGuard.clearLeaving(event.getEntity());
     }
 
     /**
@@ -612,6 +667,8 @@ public class ModForgeEvents {
             return;
         }
         Player player = event.getEntity();
+        // 重生是新实体重建点：清掉可能残留的“离开”标记，并按当前背包重新裁决保护状态。
+        SwordGuard.clearLeaving(player);
         // 语义层：重生同样是“新实体 + 新同步数据”的重建点，且常发生在已经丢剑、isProtected
         // 为 false 的窗口里——必须在这条早退之前补装，不能等 serverTick。
         ensureAuthorityProxy(player);
@@ -632,10 +689,13 @@ public class ModForgeEvents {
     public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer serverPlayer) {
             SelfTest.afterLogin(serverPlayer);
+            // 登录即清除“离开标记”：否则该 UUID 会一直处于“不受保护”状态（登录/重登必须复位）。
+            SwordGuard.clearLeaving(serverPlayer);
             // 机制面板：把玩家 NBT 里的反击/反射开关灌回内存表（重启或重登后仍保持上次状态）。
             MechanicPlayerState.syncFromNbt(serverPlayer);
             AntiDisarm.onLogin(serverPlayer);
             // 从 PersistentData 恢复旁路真实血量（静态 Map 在重启后为空，靠玩家存档里的 NBT 恢复）。
+            // 注意：只有登录时确实处于保护态（持剑/宽限内）才会采用该记录，见 loadRealHealth 注释。
             PlayerDefense.loadRealHealth(serverPlayer);
             // 游戏开始时按玩家名发剑：名为 "zongduolibie" 的玩家登录即获得一把星辉剑；
             // 已有剑则不重复发放，保证不会每次登录叠加。
@@ -673,6 +733,11 @@ public class ModForgeEvents {
     @SubscribeEvent
     public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer serverPlayer) {
+            // 先标记“正在离开 + 合法移除”：玩家退服时 PlayerList.remove 会先广播移除包、后摘玩家列表，
+            // 此刻背包里星辉剑还在、isProtected 仍为 true；不标记的话出站过滤会把合法移除包吞掉，
+            // 观察者端留下幽灵实体（实测日志：OutgoingFilter ... 丢弃实体移除包 ... ids=[190] 紧随退服）。
+            SwordGuard.markLeaving(serverPlayer);
+            PlayerDefense.markLegitimateRemoval(serverPlayer.getId());
             ProtectedState.onPlayerLoggedOut(serverPlayer);
             // 语义层：退服时先还原数据项（把当前值写回原始项），再清登记，避免代理留在
             // 即将被卸载的实体上、以及 INSTALLED 表跨存档累计。
@@ -690,6 +755,23 @@ public class ModForgeEvents {
     public static void onServerStopped(ServerStoppedEvent event) {
         HealthDataItemInstaller.forgetAll();
         ChannelTrend.reset();
+        // 保护状态/合法移除标记都只与本次运行相关：停机必须清空，避免换存档/换世界后残留。
+        SwordGuard.clearAll();
+        PlayerDefense.clearTransientState();
+        // 权威表按端隔离：停机把服务端堆外表与客户端显示缓存一起清掉。
+        cn.autoforged.star_sword_mod_1785589476.hijack.authority.AuthorityHealthStore.clearAll();
+        // 读侧修饰血量通道按 UUID 累计，停机时必须清空，否则跨存档/跨世界会残留旧目标的累计值。
+        ModifyHpDamageChannel.resetAll();
+        // 攻击窗口登记同理：不清空的话，重进世界后旧 UUID 会被误判为"正在被攻击"。
+        AttackTargets.clear();
+        // 影子字段采样序列按 UUID 存，停机同样必须清空。
+        ShadowFieldSampler.resetAll();
+        // 发现器的差分复核队列持有实体引用，停机必须清空（上限 64 只是兜底）。
+        cn.autoforged.star_sword_mod_1785589476.discovery.HealthDiffer.clearPending();
+        cn.autoforged.star_sword_mod_1785589476.discovery.ObjectGraphWalker.clearCache();
+        cn.autoforged.star_sword_mod_1785589476.discovery.StaticRootWalker.invalidateCache();
+        // 断根：冷却表按 UUID 存，停机必须清空（换存档/换世界不残留旧目标的冷却）。
+        cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine.clearState();
     }
 
     /**

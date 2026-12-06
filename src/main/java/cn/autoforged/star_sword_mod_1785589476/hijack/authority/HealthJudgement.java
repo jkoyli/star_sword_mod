@@ -1,6 +1,7 @@
 package cn.autoforged.star_sword_mod_1785589476.hijack.authority;
 
 import cn.autoforged.star_sword_mod_1785589476.helper.SwordGuard;
+import cn.autoforged.star_sword_mod_1785589476.hijack.PlayerDefense;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 
@@ -39,10 +40,17 @@ public final class HealthJudgement {
      * 该实体是否处于「我们负责」的状态：受保护，或存在权威血量记录。
      *
      * <p>为 {@code false} 表示本模组对它的死亡<b>没有意见</b>，调用方应保持原版行为。
+     *
+     * <p><b>权威归属门控：</b>服务端对所有实体都是权威；客户端只有本地玩家归本进程管。
+     * 旧实现只看 {@code SwordGuard.isProtected}，于是房主客户端会把“服务端广播为受保护”的
+     * 成员实体也判成“永不死”——客户端对远端实体本不该有意见。
      */
     public static boolean isDeathBlocked(LivingEntity self) {
         try {
             if (!(self instanceof Player player)) {
+                return false;
+            }
+            if (!PlayerDefense.isAuthorityLocal(player)) {
                 return false;
             }
             if (SwordGuard.isProtected(player)) {
@@ -50,7 +58,7 @@ public final class HealthJudgement {
             }
             // 「记录存在」不等于「记录权威」：保护到期后记录仍在但已退役（PlayerDefense.RETIRED）。
             // 走 isAuthoritative 才能避免退役值把玩家永远按在「没死」上（0 血不死）。
-            return HealthAuthority.isAuthoritative(player.getUUID());
+            return HealthAuthority.isAuthoritative(player);
         } catch (Throwable throwable) {
             return false;
         }
@@ -74,12 +82,23 @@ public final class HealthJudgement {
             if (isDeathBlocked(self)) {
                 return false;
             }
+            // 客户端上的远端玩家不归本进程管：直接问原版语义（getHealth 只做显示性修正），
+            // 不能用本地权威存储给别人的实体下死亡结论。
+            if (self instanceof Player player && !PlayerDefense.isAuthorityLocal(player)) {
+                return self.getHealth() <= 0.0F;
+            }
             float health = HealthAuthority.read(self);
             if (Float.isNaN(health)) {
                 // 读不到权威血量（数据项尚未就绪）：不给意见，交给原版。
                 return self.getHealth() <= 0.0F;
             }
-            return health <= 0.0F;
+            // 读侧劫持：攻击侧（attack_get_health）把“对外可见血量”折算成更低值（含 0）时，
+            // 死亡判定必须与可见读数一致——否则 getHealth 被劫持、死亡判定却读原始表，
+            // attack_get_health 永远无法驱动死亡（旧实现的死结）。
+            // AttackReadSide 内部会跳过：开关关闭 / 本模组内部读 / 受保护玩家。
+            float reported = cn.autoforged.star_sword_mod_1785589476.helper.AttackReadSide
+                    .apply(self, health);
+            return reported <= 0.0F;
         } catch (Throwable throwable) {
             return false;
         }

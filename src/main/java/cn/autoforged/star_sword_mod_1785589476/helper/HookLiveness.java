@@ -12,11 +12,18 @@ import java.util.concurrent.atomic.LongAdder;
  * 方法层<b>逐钩子存活率</b>观测（纯 JDK，可离线断言）。
  *
  * <h2>为什么不是"字节码哈希巡检"</h2>
- * <p>看起来更直接的做法是定期把类的字节码抓出来和基线比对，但这条路在 JVM 上<b>原理性无效</b>：
- * {@code Instrumentation.retransformClasses} / JVMTI {@code RetransformClasses} 交给 transformer 的
- * 永远是<b>类加载时的 initial 字节</b>，别人的 {@code redefineClasses} 不会被反映进去。也就是说
- * 「抓当前字节再哈希」永远等于基线，得到的是假绿灯（星-穹的 {@code MethodIntegrityGuard} 正是
- * 这个形态：登记表还恒空）。
+ * <p>看起来更直接的做法是定期把类的字节码抓出来和基线比对。这条路<b>只能覆盖一半的覆盖</b>，
+ * 把它当唯一手段就会出假绿灯（星-穹的 {@code MethodIntegrityGuard} 正是这个形态：登记表还恒空）。
+ *
+ * <p>准确语义（{@code java.lang.instrument.ClassFileTransformer} 的 javadoc）：重放的链首输入是
+ * <b>上次 {@code defineClass} 的字节；若该类被 {@code redefineClasses} 过，则取最后一次重定义的字节</b>，
+ * 再叠加不可重变换 transformer 的旧输出。于是：
+ * <ul>
+ *   <li>对手用 {@code redefineClasses} 覆盖 → <b>基线被改写</b>，输入哈希会变，能比对出来；</li>
+ *   <li>对手用 {@code retransformClasses} + 自己的 transformer 覆盖 → 基线不变，改写只发生在链上，
+ *       输入哈希恒等于基线，<b>看不出来</b>。</li>
+ * </ul>
+ * 前一种可以靠基线指纹抓，但它并不比行为指纹更通用；后一种只有行为信号能抓。
  *
  * <p>唯一可靠、且不需要 native 的信号是<b>行为</b>：我们的注入如果还在，对应方法每 tick 都会被调用、
  * 计数就会涨；一旦被整体替换，计数立刻停。因此这里按钩子分别计数，回答「<b>哪一个</b>注入没了、
@@ -35,9 +42,18 @@ import java.util.concurrent.atomic.LongAdder;
  */
 public final class HookLiveness {
 
-    /** 「世界在跑就必然被调用」的钩子；只有这些参与静默判定。 */
+    /**
+     * 「世界在跑就必然被调用」的钩子；只有这些参与静默判定。
+     *
+     * <p><b>为什么把 {@code isAlive} 移出监控（实测结论）：</b>正式环境日志出现过
+     * {@code getHealth=+410016(共6480500) ... isAlive=+0(共9)} 并被判「疑似失真」。但 1.20.1 服务端
+     * 主路径的大量判断用的是 {@code isRemoved()} / {@code isDeadOrDying()}，{@code Entity.isAlive()}
+     * 在服务器 tick 里本来就很冷——“总共只调用 9 次”完全可能是<b>正常现象</b>，不能据此告警。
+     * 现在 {@code isAlive} 仍计数、仍出现在快照与 {@link #describe()} 里，但不参与静默告警；
+     * 若确实怀疑注入丢失，看 {@code AgentStatus} 的注入对账（"已应用/方法不存在/已剔除"）比看频率可靠。
+     */
     private static final Set<String> WATCHED = new LinkedHashSet<>(List.of(
-            "getHealth", "isDeadOrDying", "isAlive"));
+            "getHealth", "isDeadOrDying"));
 
     private static final Map<String, Slot> SLOTS = new ConcurrentHashMap<>();
 
@@ -121,7 +137,7 @@ public final class HookLiveness {
         return out;
     }
 
-    /** 一行汇总：{@code getHealth=+123 isDeadOrDying=+456 …（静默：isAlive）}。 */
+    /** 一行汇总：{@code getHealth=+123 isDeadOrDying=+456 …（静默：…；未观测：…）}。 */
     public static String describe() {
         try {
             List<Snapshot> all = snapshot();
@@ -129,13 +145,23 @@ public final class HookLiveness {
                 return "逐钩子计数：尚无调用（agent 未附加？）";
             }
             StringBuilder sb = new StringBuilder("逐钩子计数：");
+            List<String> neverFired = new ArrayList<>();
             for (Snapshot snapshot : all) {
                 sb.append(snapshot.hook()).append("=+").append(snapshot.windowDelta())
                         .append("(共").append(snapshot.total()).append(") ");
+                if (!snapshot.everFired() && WATCHED.contains(snapshot.hook())) {
+                    neverFired.add(snapshot.hook());
+                }
             }
             List<String> silent = silentHooks();
             if (!silent.isEmpty()) {
                 sb.append("｜疑似失真：").append(String.join("/", silent));
+            }
+            if (!neverFired.isEmpty()) {
+                // 与“静默”分开：从未调用 => 可能注入未生效，也可能是进程刚启动还没到第一个窗口。
+                // 真正的注入是否生效以 AgentStatus 的注入对账为准。
+                sb.append("｜未观测到调用（可能未注入/尚未进入窗口）：")
+                        .append(String.join("/", neverFired));
             }
             return sb.toString().trim();
         } catch (Throwable throwable) {

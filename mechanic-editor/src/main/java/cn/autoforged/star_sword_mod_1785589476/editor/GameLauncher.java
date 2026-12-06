@@ -50,7 +50,7 @@ final class GameLauncher {
         return new Result("已打开 HMCL" + which + "；我会自动检测心跳", process);
     }
 
-    /** 开发环境：{@code gradlew runClient}，并把配置路径/关面板两个属性注入进去。 */
+    /** 开发环境：{@code gradlew runClient}，并把配置文件的绝对路径注入进去。 */
     static Result launchDev(Path root, Path settingsFile) throws IOException {
         List<String> command = resolveDevCommand(root);
         if (command == null || command.isEmpty()) {
@@ -62,10 +62,9 @@ final class GameLauncher {
         builder.inheritIO();
         Map<String, String> env = builder.environment();
         String existing = env.get("JAVA_TOOL_OPTIONS");
-        // ① 明说配置文件绝对路径（游戏目录的 config/ 与工程根不是一回事）；
-        // ② 关掉游戏内启动面板（玩家已经在编辑器里配过）。
-        String injection = "-Dstar_sword.mech.file=" + settingsFile.toAbsolutePath()
-                + " -Dstar_sword.mech.startupPanel=false";
+        // 明说配置文件绝对路径（游戏目录的 config/ 与工程根不是一回事）。
+        // 不再注入 startupPanel：模组已取消「标题界面弹配置面板」，进游戏不再被挡。
+        String injection = "-Dstar_sword.mech.file=" + settingsFile.toAbsolutePath();
         env.put("JAVA_TOOL_OPTIONS",
                 existing == null || existing.isBlank() ? injection : existing + " " + injection);
 

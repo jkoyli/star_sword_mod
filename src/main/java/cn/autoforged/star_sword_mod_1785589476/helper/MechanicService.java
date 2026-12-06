@@ -13,9 +13,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>职责边界刻意收得很窄——本类<b>不改变任何机制的运行结果</b>，只做三件事：
  * <ol>
- *   <li>把五个开关的当前值汇总成一份快照（供面板显示，也顺带补上「移除模式没有回同步」的老缺口）；</li>
- *   <li>校验请求（持剑、开关存在、权限等级、限频）；</li>
- *   <li>校验通过后转调 {@link MechanicRegistry#set}，与原有快捷键/符咒走同一条写入路径。</li>
+ *   <li>把注册表里每一项的当前值汇总成一份快照（供面板显示，也顺带补上「移除模式没有回同步」的老缺口）；</li>
+ *   <li>校验请求（持剑、开关存在、权限等级、限频、数值区间）；</li>
+ *   <li>校验通过后转调 {@link MechanicRegistry#set} / {@link MechanicRegistry#setNumber}，
+ *       与原有快捷键/符咒走同一条写入路径。</li>
  * </ol>
  *
  * <p>所有方法都只在服务端主线程调用（包 handler 已 {@code enqueueWork}）。
@@ -30,24 +31,31 @@ public final class MechanicService {
     private MechanicService() {
     }
 
-    /** 一条快照项。 */
+    /** 一条快照项：布尔项看 {@link #value}，数值项看 {@link #number}。 */
     public static final class Entry {
         public final String id;
         public final MechanicRegistry.Kind kind;
         public final boolean value;
+        public final double number;
         /** 该玩家有没有权限改这一项（界面据此灰化）。 */
         public final boolean editable;
 
-        Entry(String id, MechanicRegistry.Kind kind, boolean value, boolean editable) {
+        Entry(String id, MechanicRegistry.Kind kind, boolean value, double number, boolean editable) {
             this.id = id;
             this.kind = kind;
             this.value = value;
+            this.number = number;
             this.editable = editable;
         }
 
+        public boolean isNumeric() {
+            return this.kind != null && this.kind.isNumeric();
+        }
+
         /** 供网络层解码时重建（包与服务的包不同，构造器保持不公开更容易守住不变量）。 */
-        public static Entry of(String id, MechanicRegistry.Kind kind, boolean value, boolean editable) {
-            return new Entry(id, kind, value, editable);
+        public static Entry of(String id, MechanicRegistry.Kind kind,
+                               boolean value, double number, boolean editable) {
+            return new Entry(id, kind, value, number, editable);
         }
     }
 
@@ -56,44 +64,34 @@ public final class MechanicService {
         List<Entry> entries = new ArrayList<>();
         boolean holdingSword = player != null && ModConstants.isHoldingSword(player);
         for (MechanicRegistry.Def def : MechanicRegistry.all()) {
-            boolean value = MechanicRegistry.get(player, def);
             boolean permitted = player != null && player.hasPermissions(def.kind.opLevel);
-            entries.add(new Entry(def.id, def.kind, value, permitted && holdingSword));
+            boolean editable = permitted && holdingSword;
+            if (def.isNumeric()) {
+                entries.add(new Entry(def.id, def.kind, false,
+                        MechanicRegistry.getNumber(player, def), editable));
+            } else {
+                entries.add(new Entry(def.id, def.kind,
+                        MechanicRegistry.get(player, def), 0.0D, editable));
+            }
         }
         return entries;
     }
 
     /**
-     * 处理一次写入请求。
+     * 处理一次布尔写入请求。
      *
      * @return true 表示已生效（调用方随后回发快照）
      */
     public static boolean set(ServerPlayer player, String id, boolean value) {
-        if (player == null || player.level().isClientSide) {
-            return false;
-        }
-        MechanicRegistry.Def def = MechanicRegistry.byId(id);
+        MechanicRegistry.Def def = validate(player, id);
         if (def == null) {
-            ModLog.defense("MechanicService.set 被拒：未知开关", player, "id=" + id);
             return false;
         }
-        if (!player.hasPermissions(def.kind.opLevel)) {
-            ModLog.defense("MechanicService.set 被拒：权限不足", player,
-                    "id=" + id + " 需要=" + def.kind.opLevel + " 实际=" + permissionLevel(player));
+        if (def.isNumeric()) {
+            // 客户端把数值项当布尔发过来：当作类型不匹配丢弃，不要把 1/0 写进开关。
+            ModLog.defense("MechanicService.set 被拒：该项是数值项", player, "id=" + id);
             return false;
         }
-        // 与既有快捷键一致：必须手持星辉剑，避免把面板当成第二个后门。
-        if (!ModConstants.isHoldingSword(player)) {
-            ModLog.defense("MechanicService.set 被拒：未手持星辉剑", player, "id=" + id);
-            return false;
-        }
-        long now = System.currentTimeMillis();
-        Long last = LAST_WRITE_AT.get(player.getUUID());
-        if (last != null && now - last < MIN_INTERVAL_MS) {
-            return false;
-        }
-        LAST_WRITE_AT.put(player.getUUID(), now);
-
         boolean before = MechanicRegistry.get(player, def);
         MechanicRegistry.set(player, def, value);
         if (!def.isPlayerScoped()) {
@@ -106,40 +104,86 @@ public final class MechanicService {
     }
 
     /**
+     * 处理一次数值写入请求（面板滑杆 / 编辑器预设）。
+     *
+     * @return true 表示已生效（调用方随后回发快照）
+     */
+    public static boolean setNumber(ServerPlayer player, String id, double value) {
+        MechanicRegistry.Def def = validate(player, id);
+        if (def == null) {
+            return false;
+        }
+        if (!def.isNumeric()) {
+            ModLog.defense("MechanicService.setNumber 被拒：该项不是数值项", player, "id=" + id);
+            return false;
+        }
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
+            ModLog.defense("MechanicService.setNumber 被拒：非法数值", player, "id=" + id + " 值=" + value);
+            return false;
+        }
+        double before = MechanicRegistry.getNumber(player, def);
+        MechanicRegistry.setNumber(player, def, value);
+        ModLog.defense("MechanicService.setNumber[层=面板] 调整数值项", player,
+                "id=" + id + " " + before + " -> " + MechanicRegistry.getNumber(player, def)
+                        + " 区间=[" + def.numMin + "," + def.numMax + "]");
+        return true;
+    }
+
+    /**
      * 处理一次「删除存档项」请求：把该项的持久化记录删掉，并把本局值改回默认。
      *
      * @return true 表示已生效（调用方随后回发快照）
      */
     public static boolean reset(ServerPlayer player, String id) {
-        if (player == null || player.level().isClientSide) {
-            return false;
-        }
-        MechanicRegistry.Def def = MechanicRegistry.byId(id);
+        MechanicRegistry.Def def = validate(player, id);
         if (def == null) {
-            ModLog.defense("MechanicService.reset 被拒：未知开关", player, "id=" + id);
             return false;
         }
-        if (!player.hasPermissions(def.kind.opLevel)) {
-            ModLog.defense("MechanicService.reset 被拒：权限不足", player,
-                    "id=" + id + " 需要=" + def.kind.opLevel + " 实际=" + permissionLevel(player));
-            return false;
+        if (def.isNumeric()) {
+            double before = MechanicRegistry.getNumber(player, def);
+            double after = MechanicRegistry.resetNumber(player, def);
+            ModLog.defense("MechanicService.reset[层=面板] 删除存档项并回到默认", player,
+                    "id=" + id + " " + before + " -> " + after + " 作用域=" + def.kind);
+            return true;
         }
-        if (!ModConstants.isHoldingSword(player)) {
-            ModLog.defense("MechanicService.reset 被拒：未手持星辉剑", player, "id=" + id);
-            return false;
-        }
-        long now = System.currentTimeMillis();
-        Long last = LAST_WRITE_AT.get(player.getUUID());
-        if (last != null && now - last < MIN_INTERVAL_MS) {
-            return false;
-        }
-        LAST_WRITE_AT.put(player.getUUID(), now);
-
         boolean before = MechanicRegistry.get(player, def);
         boolean after = MechanicRegistry.reset(player, def);
         ModLog.defense("MechanicService.reset[层=面板] 删除存档项并回到默认", player,
                 "id=" + id + " " + before + " -> " + after + " 作用域=" + def.kind);
         return true;
+    }
+
+    /**
+     * 共同校验：存在、权限、持剑、限频。
+     *
+     * @return 校验通过返回声明；否则 null（日志已写）
+     */
+    private static MechanicRegistry.Def validate(ServerPlayer player, String id) {
+        if (player == null || player.level().isClientSide) {
+            return null;
+        }
+        MechanicRegistry.Def def = MechanicRegistry.byId(id);
+        if (def == null) {
+            ModLog.defense("MechanicService 被拒：未知开关", player, "id=" + id);
+            return null;
+        }
+        if (!player.hasPermissions(def.kind.opLevel)) {
+            ModLog.defense("MechanicService 被拒：权限不足", player,
+                    "id=" + id + " 需要=" + def.kind.opLevel + " 实际=" + permissionLevel(player));
+            return null;
+        }
+        // 与既有快捷键一致：必须手持星辉剑，避免把面板当成第二个后门。
+        if (!ModConstants.isHoldingSword(player)) {
+            ModLog.defense("MechanicService 被拒：未手持星辉剑", player, "id=" + id);
+            return null;
+        }
+        long now = System.currentTimeMillis();
+        Long last = LAST_WRITE_AT.get(player.getUUID());
+        if (last != null && now - last < MIN_INTERVAL_MS) {
+            return null;
+        }
+        LAST_WRITE_AT.put(player.getUUID(), now);
+        return def;
     }
 
     /** 玩家登出时清掉限频记录，避免 UUID 表只增不减。 */

@@ -1,5 +1,7 @@
 package cn.autoforged.star_sword_mod_1785589476.util;
 
+import cn.autoforged.star_sword_mod_1785589476.helper.AttackOptions;
+import cn.autoforged.star_sword_mod_1785589476.helper.AttackReadSide;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -220,22 +222,117 @@ public final class ReflectionHelper {
      * </ol>
      */
     public static boolean setHealthDirectly(LivingEntity target, float value) {
+        return setHealthDirectly(target, value, AttackOptions.WriteLayer.AUTO);
+    }
+
+    /**
+     * 按指定层写血量（{@link AttackOptions.WriteLayer}）。
+     *
+     * <p>为什么需要挑层：三层是"依次尝试"，只要上一层成功就轮不到下一层。于是
+     * ① 想温和写入（只调 {@code setHealth}，让模组的限伤/钩子生效）做不到；
+     * ② 想只写同步数据键也做不到。{@code SYNCED} / {@code SETHEALTH} 就是"只做这一层"。
+     */
+    public static boolean setHealthDirectly(LivingEntity target, float value,
+                                            AttackOptions.WriteLayer layer) {
+        AttackOptions.WriteLayer actual = layer == null ? AttackOptions.WriteLayer.AUTO : layer;
+        // getHealth 劫持开启时，下面的解析路径（HealthFieldResolver / healthDataAccessor）读到的
+        // 会是劫持后的 0，导致定位不到真正的血量存储。这里把"本模组自己发起的读"标成内部读，
+        // 劫持在内部读上下文中放行原值，直写才能写得到真实存储。
+        if (AttackReadSide.isInternal()) {
+            return setHealthDirectlyInternal(target, value, actual);
+        }
+        return AttackReadSide.internal(() -> setHealthDirectlyInternal(target, value, actual));
+    }
+
+    /**
+     * 依次尝试候选字段路径，返回第一个"写完确实生效"的。
+     *
+     * <p>「生效」的判据（三条任一成立即算成功）：
+     * <ol>
+     *   <li>写完后字段读回值 == 目标值，<b>并且</b> {@code getHealth()} == 目标值 —— 正常情况；</li>
+     *   <li>读回值 == 目标值，且目标值 {@code <= 0} 而 {@code getHealth() <= 0} ——
+     *       原版 / 模组把负数 clamp 成 0；</li>
+     *   <li>读回值 == 目标值，且两边都 {@code >= getMaxHealth()} —— 被最大生命夹住。</li>
+     * </ol>
+     *
+     * <p>反过来说：如果字段写进去了、{@code getHealth()} 却还是旧值，说明这个字段不是血量来源
+     * （镜像 / 缓存 / 渲染插值），继续试下一个候选——这正是"误判就不会致命"的关键。
+     *
+     * <p>此刻读 {@code getHealth()} 是安全的：调用链在 {@code AttackReadSide.internal(...)} 内，
+     * 攻击侧的读侧劫持不会生效，拿到的是真实读数。
+     */
+    private static HealthFieldResolver.FieldPath writeFirstEffective(LivingEntity target, float value) {
+        java.util.List<HealthFieldResolver.FieldPath> candidates = HealthFieldResolver.candidates(target);
+        for (HealthFieldResolver.FieldPath candidate : candidates) {
+            if (candidate == null || !candidate.write(target, value)) {
+                continue;
+            }
+            float readBack = candidate.read(target);
+            if (Float.isNaN(readBack) || Float.compare(readBack, value) != 0) {
+                // 没写进去（字段只读 / 类型不符 / 路径失效）
+                continue;
+            }
+            if (effective(target, value)) {
+                return candidate;
+            }
+            ModLog.attack("setHealthDirectly[层1/字段路径] 候选字段写入无效，试下一个", null, target,
+                    "字段=" + candidate.targetField() + " 写入=" + value + " health=" + target.getHealth());
+        }
+        return null;
+    }
+
+    /** 写入后 {@code getHealth()} 是否与目标值一致（含 clamp 到 0 / 被上限夹住两种等价情况）。 */
+    private static boolean effective(LivingEntity target, float value) {
+        float actual = target.getHealth();
+        if (Float.compare(actual, value) == 0) {
+            return true;
+        }
+        if (actual <= 0.0F && value <= 0.0F) {
+            return true;
+        }
+        float max = target.getMaxHealth();
+        return max > 0.0F && actual >= max && value >= max;
+    }
+
+    private static boolean setHealthDirectlyInternal(LivingEntity target, float value,
+                                                     AttackOptions.WriteLayer layer) {
         if (target == null) {
             ModLog.attack("setHealthDirectly 被拒：target 为 null", null, null, "value=" + value);
             return false;
         }
-        // 第 1 段：字段路径。
-        try {
-            HealthFieldResolver.FieldPath path = HealthFieldResolver.resolve(target);
-            if (path != null && path.write(target, value)) {
-                ModLog.attack("setHealthDirectly[层1/字段路径] 成功直写", null, target, "value=" + value);
+        // 只调 setHealth：让模组自己的限伤/钩子完整生效（"温和写入"）。
+        if (layer == AttackOptions.WriteLayer.SETHEALTH) {
+            try {
+                target.setHealth(value);
+                ModLog.attack("setHealthDirectly[只调 setHealth] 完成", null, target, "value=" + value);
                 return true;
+            } catch (Throwable t) {
+                ModLog.attack("setHealthDirectly[只调 setHealth] 抛异常", null, target,
+                        "value=" + value + " 异常=" + t);
+                return false;
             }
-            ModLog.attack("setHealthDirectly[层1/字段路径] 未命中（无字段路径），回退层2", null, target,
-                    "value=" + value + " path=" + (path == null ? "null" : "write返回false"));
-        } catch (Throwable t) {
-            ModLog.attack("setHealthDirectly[层1/字段路径] 抛异常，回退层2", null, target,
-                    "value=" + value + " 异常=" + t);
+        }
+        // 第 1 段：字段路径（仅 AUTO 且字节码开关打开时）。
+        if (layer == AttackOptions.WriteLayer.AUTO) {
+            try {
+                if (!AttackOptions.bytecodeHealth()) {
+                    ModLog.attack("setHealthDirectly[层1/字段路径] 跳过：字节码解析开关关闭，直接走同步数据键",
+                            null, target, "value=" + value);
+                } else {
+                    HealthFieldResolver.FieldPath winner = writeFirstEffective(target, value);
+                    if (winner != null) {
+                        HealthFieldResolver.remember(target.getClass(), winner);
+                        ModLog.attack("setHealthDirectly[层1/字段路径] 成功直写并校验生效", null, target,
+                                "value=" + value + " 字段=" + winner.targetField());
+                        return true;
+                    }
+                    ModLog.attack("setHealthDirectly[层1/字段路径] 无候选字段生效，回退层2", null, target,
+                            "value=" + value);
+                }
+            } catch (Throwable t) {
+                ModLog.attack("setHealthDirectly[层1/字段路径] 抛异常，回退层2", null, target,
+                        "value=" + value + " 异常=" + t);
+            }
         }
         // 第 2 段：同步数据键。
         try {
@@ -245,13 +342,16 @@ public final class ReflectionHelper {
                 ModLog.attack("setHealthDirectly[层2/同步数据键] 成功直写", null, target, "value=" + value);
                 return true;
             }
-            ModLog.attack("setHealthDirectly[层2/同步数据键] 无可用数据键，回退层3", null, target,
-                    "value=" + value);
+            ModLog.attack("setHealthDirectly[层2/同步数据键] 无可用数据键", null, target, "value=" + value);
         } catch (Throwable t) {
-            ModLog.attack("setHealthDirectly[层2/同步数据键] 抛异常，回退层3", null, target,
+            ModLog.attack("setHealthDirectly[层2/同步数据键] 抛异常", null, target,
                     "value=" + value + " 异常=" + t);
         }
-        // 第 3 段：setHealth 兜底。
+        // 只写同步键：拿不到键就算失败，不回退到 setHealth（否则"只写同步键"没有意义）。
+        if (layer == AttackOptions.WriteLayer.SYNCED) {
+            return false;
+        }
+        // 第 3 段：setHealth 兜底（仅 AUTO）。
         try {
             target.setHealth(value);
             ModLog.attack("setHealthDirectly[层3/setHealth兜底] 成功", null, target, "value=" + value);
@@ -322,23 +422,57 @@ public final class ReflectionHelper {
      * 递归规则与 {@link HealthFieldResolver} 的对象图扫描一致（非静态、非集合/Map/数组、非 Entity、
      * 深度受限），避免跟随实体引用或世界对象走出目标。
      */
-    public static boolean scanAndZeroFields(LivingEntity target) {
-        boolean modified = false;
-        // 大部分模组的血量存在 SynchedEntityData（可能是自定义数据键）而不是普通 Java 字段：
-        // 先按该实体实际使用的血量数据键归零，再做普通字段扫描，避免“只扫字段永远碰不到血量”。
-        modified |= setHealthDirectly(target, 0.0F);
+    /**
+     * 只清零「状态字段」，<b>不写血量</b>。
+     *
+     * <p>与 {@link #setHealthDirectly} 的分工（本次拆分的目的）：血量写多少、写不写，由
+     * {@code AttackHealthWriter} 按全局开关与配置值决定；本方法只负责把"复活/计时/动画/进度"
+     * 这类状态字段归零，<b>并且显式跳过血量字段本身</b>。
+     *
+     * <p>为什么必须跳过：血量在多数实体上就是一个普通 {@code float} 字段，此前的递归扫描会把它
+     * 一起清零——于是"只清字段、不动血量"根本无法成立。这里用 {@link HealthFieldResolver} 解析出的
+     * 血量字段做排除；解析不出时再按字段名 {@code health} 兜底排除。
+     */
+    public static boolean zeroStateFields(LivingEntity target) {
+        if (target == null) {
+            return false;
+        }
+        HealthFieldResolver.FieldPath path = null;
+        try {
+            path = HealthFieldResolver.resolve(target);
+        } catch (Throwable ignored) {
+        }
+        Field healthField = path == null ? null : path.targetField();
+        Object healthOwner = path == null ? null : path.resolveOwner(target);
         Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        modified |= zeroFieldsRecursive(target, 0, visited);
-        return modified;
+        return zeroFieldsRecursive(target, 0, visited, healthOwner, healthField);
     }
 
-    private static boolean zeroFieldsRecursive(Object obj, int depth, Set<Object> visited) {
+    /** 该字段是否就是血量字段（按解析结果，解析不出时按名字兜底）。 */
+    private static boolean isHealthField(Object owner, Field field, Object healthOwner, Field healthField) {
+        if (field.getName().equalsIgnoreCase("health")) {
+            return true;
+        }
+        if (healthField == null) {
+            return false;
+        }
+        boolean sameField = field.equals(healthField);
+        boolean sameOwner = healthOwner == null || owner == healthOwner;
+        return sameField && sameOwner;
+    }
+
+    private static boolean zeroFieldsRecursive(Object obj, int depth, Set<Object> visited,
+                                               Object healthOwner, Field healthField) {
         if (obj == null || depth > SCAN_MAX_DEPTH || !visited.add(obj)) {
             return false;
         }
         boolean modified = false;
         for (Field field : HealthFieldResolver.instanceFields(obj.getClass())) {
             try {
+                if (isHealthField(obj, field, healthOwner, healthField)) {
+                    // 血量字段交给 AttackHealthWriter 按配置值写，本方法不碰（本次拆分的核心）。
+                    continue;
+                }
                 Class<?> type = field.getType();
                 String name = field.getName().toLowerCase(Locale.ROOT);
                 boolean isKeyword = ZERO_KEYWORDS.stream().anyMatch(name::contains);
@@ -371,7 +505,7 @@ public final class ReflectionHelper {
                     Object nested = field.get(obj);
                     // 按运行期真实类型判断能否进入，避免字段声明为 Object 时误入 Level/实体等重对象。
                     if (nested != null && HealthFieldResolver.isStateContainer(nested.getClass())) {
-                        modified |= zeroFieldsRecursive(nested, depth + 1, visited);
+                        modified |= zeroFieldsRecursive(nested, depth + 1, visited, healthOwner, healthField);
                     }
                 }
             } catch (Throwable ignored) {

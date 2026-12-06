@@ -221,11 +221,20 @@ Mixin 0.8.5 的 `defaultRequire` 默认 **0**。`@At` 未命中时，`InjectionI
 ## 8. P2：逐钩子存活率（2.2.18）
 
 ### 为什么不走"字节码哈希巡检"
-`Instrumentation.retransformClasses` / JVMTI `RetransformClasses` 交给 transformer 的**永远是类加载时的
-initial 字节**，别人的 `redefineClasses` 不会反映进去。所以"抓当前字节再比对"永远等于基线 → 假绿灯
-（星-穹的 `MethodIntegrityGuard` 正是这个形态：登记表恒空、`verifyAll()` 恒返回空、每 100 tick 打"无异常"）。
+先说清准确语义（`java.lang.instrument.ClassFileTransformer` 的 javadoc）：重放的链首输入是**上次
+`defineClass` 的字节；若该类被 `redefineClasses` 过，则取最后一次重定义的字节**，再叠加不可重变换
+transformer 的旧输出。于是两种覆盖要分开看：
 
-唯一可靠且不需要 native 的信号是**行为**：注入还在，方法就会被调用、计数就涨；被整体替换，计数立刻停。
+- 对手用 `redefineClasses` 安装自己的版本 → **基线被改写**，输入哈希会变，字节指纹**能**抓到；
+- 对手用 `retransformClasses` + 自己的 transformer 在链上改写方法体 → 基线不变，输入哈希恒等于
+  基线，字节指纹**抓不到**。
+
+早先这里写的"别人的 `redefineClasses` 不会反映进去、所以字节指纹永远等于基线"是错的：那句话只对
+第二种覆盖成立。把字节指纹当唯一手段才会出假绿灯（星-穹的 `MethodIntegrityGuard` 正是这个形态：
+登记表恒空、`verifyAll()` 恒返回空、每 100 tick 打"无异常"）。
+
+唯一**通用**且不需要 native 的信号是**行为**：注入还在，方法就会被调用、计数就涨；被整体替换，计数立刻停。
+
 
 ### 改法
 `helper/HookLiveness`：

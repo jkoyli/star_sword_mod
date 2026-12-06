@@ -62,6 +62,15 @@ public final class AgentHooks {
     /** True once the agent reported a successful load; gates the stall-based state machine. */
     private static volatile boolean agentAttached;
 
+    /**
+     * agent 上报的运行模式（{@code GuardTransformer.Mode} 的名字）；空串 = 附加了但没上报。
+     *
+     * <p>没有这个字段，"附加了"与"真的在注入"分不开：{@code probe} / {@code guard} 模式下
+     * transformer 会跑、日志会打，但一个防御方法都不改，{@code hookCallCount()} 因此永远不增长。
+     * 只看计数就会在 3 秒后把这两种模式误判成 DEGRADED 并向全服广播"防御已降级"。
+     */
+    private static volatile String agentMode = "";
+
     /** Called by the agent right after it finishes initialising (reflective call). */
     public static void reportAttached() {
         agentAttached = true;
@@ -70,6 +79,36 @@ public final class AgentHooks {
 
     public static boolean agentAttached() {
         return agentAttached;
+    }
+
+    /**
+     * 由 agent 在 {@link #reportAttached()} 之后紧跟一次上报当前模式（反射调用，跨类加载器）。
+     *
+     * @param mode {@code BRIDGE} / {@code PROBE} / {@code GUARD}
+     */
+    public static void reportMode(String mode) {
+        String normalized = mode == null ? "" : mode.trim().toUpperCase(java.util.Locale.ROOT);
+        agentMode = normalized;
+        if (!"BRIDGE".equals(normalized)) {
+            ModLog.log(ModLog.AGENT, "agent 模式=" + normalized
+                    + "：本次运行不注入方法层，钩子计数不会增长（不是故障）");
+        }
+    }
+
+    /** agent 上报的模式名；空串表示没上报（老版本 agent）。 */
+    public static String agentMode() {
+        return agentMode;
+    }
+
+    /**
+     * agent 是否真的在注入方法层（只有 {@code bridge} 会写字节码）。
+     *
+     * <p>老版本 agent 不上报模式时返回 {@code true}：保持原有的"停滞即降级"判据，
+     * 不能因为字段缺失就把一条真实的覆盖事件当成"观测模式"忽略掉。
+     */
+    public static boolean methodLayerInjects() {
+        String mode = agentMode;
+        return mode.isEmpty() || "BRIDGE".equals(mode);
     }
 
     /** 由 agent 在检测到“钩子计数停滞”时调用（反射调用，跨类加载器）。 */
@@ -140,10 +179,13 @@ public final class AgentHooks {
     /**
      * Monotonic counter of {@code getHealth} hook invocations.
      *
-     * <p>The agent's watchdog polls this reflectively: JVMTI always hands a retransform the
-     * <em>initial</em> define-time bytes, so byte comparison cannot tell whether somebody
-     * redefined the class after us. A stalled counter can: our injected call is demonstrably
-     * no longer running, which means the method body was replaced by someone else.
+     * <p>The agent's watchdog polls this reflectively. Byte comparison is not sufficient, but the
+     * reason is narrower than "retransform always starts from the original define-time bytes":
+     * a retransform starts from the last {@code defineClass} <em>or</em> the last
+     * {@code redefineClasses} (see {@code ClassFileTransformer}), so an opponent that uses
+     * {@code redefineClasses} does move the baseline and is detectable by hash, while an opponent
+     * that overwrites on the transformer chain is not. A stalled counter catches both: our
+     * injected call is demonstrably no longer running, whatever replaced it.
      */
     public static long hookCallCount() {
         return HOOK_CALLS.get();
@@ -155,6 +197,11 @@ public final class AgentHooks {
             return false;
         }
         if (!(self instanceof Player player)) {
+            return false;
+        }
+        // 权威归属门控：客户端上的远端玩家不归本进程管（服务端广播“受保护”也不能让客户端的
+        // getHealth 覆盖别人的读数）。旧实现只看“有没有权威记录”，LAN 同 JVM 下会被客户端污染触发。
+        if (!PlayerDefense.isAuthorityLocal(player)) {
             return false;
         }
         if (FORCE_PROTECTED) {
@@ -294,6 +341,17 @@ public final class AgentHooks {
         return agentInjections.contains(key);
     }
 
+    /**
+     * agent 声明的注入条数；还没上报时返回 {@code -1}。
+     *
+     * <p>给 {@code /starsword scope} 的覆盖率表做<b>漂移检测</b>：那张表是 mod 侧手写的（它无法
+     * 引用 agent 侧的 {@code Rules}，两者不在同一个类加载器里），所以规则表增删后它不会自动变长。
+     * 把两个数字并排打出来，比"表永远显示全绿"要诚实。
+     */
+    public static int declaredInjectionCount() {
+        return declaredInjections;
+    }
+
     /** 一行对账摘要：声明 / 已应用 / 方法不存在 / 已剔除。 */
     public static String describeInjectionState() {
         if (declaredInjections < 0) {
@@ -385,6 +443,10 @@ public final class AgentHooks {
         if (!(self instanceof Player player)) {
             return false;
         }
+        // 权威归属门控：客户端上的远端玩家不归本进程管，受伤/死亡/掉落/移除一律回原版。
+        if (!PlayerDefense.isAuthorityLocal(player)) {
+            return false;
+        }
         try {
             if (!FORCE_PROTECTED && !SwordGuard.isProtected(player)) {
                 return false;
@@ -427,22 +489,53 @@ public final class AgentHooks {
             if (!(self instanceof LivingEntity entity)) {
                 return 0.0F;
             }
+            float result;
             if (!PlayerDefense.isRawReadProbe() && shouldOverrideGetHealth(self)) {
-                return overriddenGetHealth(self);
+                result = overriddenGetHealth(self);
+            } else {
+                // 没有意见（或正在做取值探测）：按原版语义直接读血量同步项。
+                // 走字段直读，不经过 getHealth 自身，因此不递归；也不依赖方法体里还有什么。
+                // 但读出来的值仍可能被外部写成算式结果（负数 / NaN），必须过读取裁决，
+                // 否则这里会把负血原样交给调用方，让 `<= 0` 判死。
+                float raw = PlayerDefense.rawSyncedHealth(entity);
+                if (Float.isNaN(raw) && !(entity instanceof Player p && !PlayerDefense.isAuthorityLocal(p))) {
+                    return 0.0F;
+                }
+                if (entity instanceof Player p && !PlayerDefense.isAuthorityLocal(p)) {
+                    // 客户端的远端玩家：只做显示性修正（非法读数回退），不使用本地权威表裁决。
+                    result = displayOnlyHealth(p, raw);
+                } else {
+                    result = cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthAuthority
+                            .renderRead(entity, raw);
+                }
             }
-            // 没有意见（或正在做取值探测）：按原版语义直接读血量同步项。
-            // 走字段直读，不经过 getHealth 自身，因此不递归；也不依赖方法体里还有什么。
-            // 但读出来的值仍可能被外部写成算式结果（负数 / NaN），必须过读取裁决，
-            // 否则这里会把负血原样交给调用方，让 `<= 0` 判死。
-            float raw = PlayerDefense.rawSyncedHealth(entity);
-            if (Float.isNaN(raw)) {
-                return 0.0F;
-            }
-            return cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthAuthority
-                    .renderRead(entity, raw);
+            // 攻击侧读侧劫持（全局开关，默认关）：只换返回值，不碰任何存储。
+            // 受保护玩家与"本模组内部读"由 AttackReadSide 自己排除。
+            return cn.autoforged.star_sword_mod_1785589476.helper.AttackReadSide.apply(entity, result);
         } catch (Throwable throwable) {
             return 0.0F;
         }
+    }
+
+    /**
+     * 客户端上“远端玩家”的显示性血量读数：合法值原样，非法值回退最大血量。
+     *
+     * <p>与 {@link #overriddenGetHealth} / {@code HealthAuthority.renderRead} 的区别：这里<b>不查本地
+     * 权威表</b>——远端玩家在客户端没有本进程的权威值，查表只可能读到被污染或别人的记录。
+     */
+    private static float displayOnlyHealth(Player player, float raw) {
+        if (!Float.isNaN(raw) && !Float.isInfinite(raw) && raw >= 0.0F) {
+            return raw;
+        }
+        try {
+            float max = player.getMaxHealth();
+            if (!Float.isNaN(max) && !Float.isInfinite(max) && max > 0.0F) {
+                return max;
+            }
+        } catch (Throwable ignored) {
+            // fall through
+        }
+        return 0.0F;
     }
 
     /**
@@ -497,6 +590,9 @@ public final class AgentHooks {
         if (!(self instanceof Player player)) {
             return false;
         }
+        if (!PlayerDefense.isAuthorityLocal(player)) {
+            return false;
+        }
         if (FORCE_PROTECTED) {
             return hit(player, "isDeadOrDying/tickDeath");
         }
@@ -512,6 +608,9 @@ public final class AgentHooks {
         if (!(self instanceof Player player)) {
             return false;
         }
+        if (!PlayerDefense.isAuthorityLocal(player)) {
+            return false;
+        }
         if (FORCE_PROTECTED) {
             return hit(player, "die");
         }
@@ -525,6 +624,9 @@ public final class AgentHooks {
     /** {@code dropAllDeathLoot(DamageSource)}: never let a protected player's inventory spill. */
     public static boolean shouldCancelDeathLoot(Object self) {
         if (!(self instanceof Player player)) {
+            return false;
+        }
+        if (!PlayerDefense.isAuthorityLocal(player)) {
             return false;
         }
         if (FORCE_PROTECTED) {
@@ -689,8 +791,12 @@ public final class AgentHooks {
     /**
      * {@code LivingEntity.addAdditionalSaveData(tag)}: overwrite what is about to be written
      * to disk, so a bad state can never be persisted (and without asking any getter).
+     *
+     * <p><b>注入点必须是 TAIL（方法体执行完之后）。</b>旧实现注入在 HEAD，名为 beforeSave：那时 tag
+     * 还是空的，读到的 Health 恒为 0，日志因此出现误导性的「写入=0.0 -> 20.0」（真正生效的是随后原版
+     * 自己按 getHealth 写入的值）。改为 TAIL 后语义与 Mixin 的 {@code @At("TAIL")} 一致。
      */
-    public static void beforeSave(Object self, Object tag) {
+    public static void afterSave(Object self, Object tag) {
         if (!(self instanceof LivingEntity living) || !(tag instanceof CompoundTag compound)) {
             return;
         }
@@ -698,12 +804,21 @@ public final class AgentHooks {
             compound.putFloat("Health", FORCED_HEALTH);
             compound.putShort("DeathTime", (short) 0);
             ModLog.healthThrottled("AgentHooks.save:" + player.getUUID(), ModLog.TICK_INTERVAL,
-                    "AgentHooks[层=agent 存档前] 强制保护模式下覆盖写入血量", player,
+                    "AgentHooks[层=agent 存档后] 强制保护模式下覆盖写入血量", player,
                     "Health=" + FORCED_HEALTH);
             return;
         }
         // 与 Mixin 侧共用同一份判定（权威记录 → 覆盖；含负数校验，不经过任何 getter）。
         PlayerDefense.afterVanillaSave(living, compound);
+    }
+
+    /**
+     * @deprecated 旧 ABI（HEAD 注入时代）：保留方法名只为兼容未重新注入的旧字节码，新注入用
+     * {@link #afterSave(Object, Object)}。
+     */
+    @Deprecated
+    public static void beforeSave(Object self, Object tag) {
+        afterSave(self, tag);
     }
 
     /**

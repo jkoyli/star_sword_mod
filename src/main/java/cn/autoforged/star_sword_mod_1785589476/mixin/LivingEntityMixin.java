@@ -1,6 +1,8 @@
 package cn.autoforged.star_sword_mod_1785589476.mixin;
 
 import cn.autoforged.star_sword_mod_1785589476.agent.AgentHooks;
+import cn.autoforged.star_sword_mod_1785589476.helper.AttackReadSide;
+import cn.autoforged.star_sword_mod_1785589476.helper.AttackTargets;
 import cn.autoforged.star_sword_mod_1785589476.helper.CounterAttack;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModConstants;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
@@ -42,7 +44,8 @@ public abstract class LivingEntityMixin {
     @Inject(method = "hurt", at = @At("HEAD"), cancellable = true)
     private void starSword$hurtHead(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
         LivingEntity self = (LivingEntity) (Object) this;
-        if (self instanceof Player player && SwordGuard.isProtected(player)) {
+        if (self instanceof Player player && SwordGuard.isProtected(player)
+                && PlayerDefense.isAuthorityLocal(player)) {
             cir.setReturnValue(false);
             // 被多个伤害源连续攻击时会高频触发：正常拒绝时限频 40t 一次；反击之符触发仍即时记录。
             ModLog.defenseThrottled("LivingEntityMixin.hurtHead:" + player.getUUID(),
@@ -61,7 +64,7 @@ public abstract class LivingEntityMixin {
     private void starSword$hurtReturn(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
         LivingEntity self = (LivingEntity) (Object) this;
         UUID selfId = self.getUUID();
-        if (ModConstants.ATTACK_TARGETS.contains(selfId)) {
+        if (AttackTargets.isTarget(selfId)) {
             if (!cir.getReturnValue() || self.getHealth() > 0.0F) {
                 if (ModConstants.KILL_SETHEALTH_GUARD.add(selfId)) {
                     try {
@@ -109,7 +112,10 @@ public abstract class LivingEntityMixin {
     @Inject(method = "getHealth", at = @At("RETURN"), cancellable = true)
     private void starSword$forceGetHealth(CallbackInfoReturnable<Float> cir) {
         LivingEntity self = (LivingEntity) (Object) this;
-        cir.setReturnValue(PlayerDefense.forceGetHealth(self, cir.getReturnValueF()));
+        float defended = PlayerDefense.forceGetHealth(self, cir.getReturnValueF());
+        // 攻击侧读侧劫持（全局开关，默认关）：在防御裁决之后再换一次返回值。
+        // 这是 agent 未接管 getHealth 时的等价入口，两层共用 AttackReadSide 同一份判据。
+        cir.setReturnValue(AttackReadSide.apply(self, defended));
     }
 
     /**
@@ -125,7 +131,8 @@ public abstract class LivingEntityMixin {
     @Inject(method = "tick", at = @At("HEAD"))
     private void starSword$forceWriteVanillaHealthHead(CallbackInfo ci) {
         LivingEntity self = (LivingEntity) (Object) this;
-        if (self instanceof Player player && SwordGuard.isProtected(player)) {
+        if (self instanceof Player player && SwordGuard.isProtected(player)
+                && PlayerDefense.isAuthorityLocal(player)) {
             // 需求：重置 Player（LivingEntity）的 dead 字段。die() 一旦把它置 true，
             // 后续 die() 会因 `!this.dead` 判定直接跳过，这里每 tick 强制清掉。
             if (this.dead) {
@@ -145,7 +152,8 @@ public abstract class LivingEntityMixin {
     @Inject(method = "tick", at = @At("RETURN"))
     private void starSword$forceWriteVanillaHealthReturn(CallbackInfo ci) {
         LivingEntity self = (LivingEntity) (Object) this;
-        if (self instanceof Player player && SwordGuard.isProtected(player)) {
+        if (self instanceof Player player && SwordGuard.isProtected(player)
+                && PlayerDefense.isAuthorityLocal(player)) {
             if (ModLog.ENABLED) {
                 ModLog.healthThrottled("LivingEntityMixin.tickReturn:" + player.getUUID(), ModLog.TICK_INTERVAL,
                         "tick RETURN[层=tick] 覆盖 tick 中途被篡改的旁路血量", player, "");
@@ -188,7 +196,8 @@ public abstract class LivingEntityMixin {
     @Inject(method = "tickDeath", at = @At("HEAD"), cancellable = true)
     private void starSword$tickDeath(CallbackInfo ci) {
         LivingEntity self = (LivingEntity) (Object) this;
-        if (self instanceof Player player && SwordGuard.isProtected(player)) {
+        if (self instanceof Player player && SwordGuard.isProtected(player)
+                && PlayerDefense.isAuthorityLocal(player)) {
             ci.cancel();
             // 需求：不要只取消 tickDeath，取消后立刻强制复活，清掉已累积的死亡状态。
             PlayerDefense.forceRevive(player);
@@ -215,14 +224,15 @@ public abstract class LivingEntityMixin {
     }
 
     /**
-     * 缴械防护路径 B：某些“灵魂死亡”链绕过 {@code die()} 直接调用 {@code dropAllDeathLoot}。
+     * 缴械防护路径 B：某些「读侧劫持死亡」链绕过 {@code die()} 直接调用 {@code dropAllDeathLoot}。
      * 对处于防御状态的玩家取消整次掉落，背包（含星辉剑）不会洒落。
      */
     // [DEFENSE-MARK] 防御（防缴械）：取消受保护玩家的死亡掉落，保护背包。
     @Inject(method = "dropAllDeathLoot", at = @At("HEAD"), cancellable = true)
     private void starSword$guardDeathLoot(DamageSource source, CallbackInfo ci) {
         LivingEntity self = (LivingEntity) (Object) this;
-        if (self instanceof Player player && SwordGuard.isProtected(player)) {
+        if (self instanceof Player player && SwordGuard.isProtected(player)
+                && PlayerDefense.isAuthorityLocal(player)) {
             ci.cancel();
             ModLog.inventory("取消受保护玩家的死亡掉落（保护背包）", player,
                     "来源=" + (source == null ? "null" : source.getMsgId()));
@@ -239,7 +249,7 @@ public abstract class LivingEntityMixin {
     private void starSword$markLootDropped(DamageSource source, CallbackInfo ci) {
         LivingEntity self = (LivingEntity) (Object) this;
         UUID selfId = self.getUUID();
-        if (ModConstants.ATTACK_TARGETS.contains(selfId)
+        if (AttackTargets.isTarget(selfId)
                 || ModConstants.KILLED_BY_STAR_SWORD.contains(selfId)) {
             ModConstants.LOOT_DROPPED.add(selfId);
             ModLog.attack("dropAllDeathLoot 已被原版执行，记录单次掉落标记", null, self,
@@ -252,7 +262,7 @@ public abstract class LivingEntityMixin {
         LivingEntity self = (LivingEntity) (Object) this;
         UUID selfId = self.getUUID();
         boolean shouldBeDead = ModConstants.KILLED_BY_STAR_SWORD.contains(selfId)
-                || ModConstants.ATTACK_TARGETS.contains(selfId);
+                || AttackTargets.isTarget(selfId);
         if (shouldBeDead && self.getHealth() > 0.0F) {
             if (ModConstants.KILL_SETHEALTH_GUARD.add(selfId)) {
                 try {

@@ -2,9 +2,14 @@ package cn.autoforged.star_sword_mod_1785589476.agent;
 
 import java.io.File;
 import java.lang.instrument.Instrumentation;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -31,6 +36,38 @@ public final class StarSwordAgent {
 
     /** Bridge class the generated code calls; also polled for the tamper signal. */
     private static final String BRIDGE_CLASS = "cn.autoforged.star_sword_mod_1785589476.agent.AgentHooks";
+
+    /**
+     * 模组侧的"运行期类枚举"桥接类。
+     *
+     * <p><b>只存在于主 jar，agent jar 里没有同名类</b>——agent jar 由 system 类加载器加载、
+     * 模组由 ModLauncher 的 GAME 层加载，同名类会是两份互不相通的静态状态；如果 agent jar 里
+     * 也放了它，{@link #modClassLoaders} 可能拿到空壳那一份。这里是它全限定名的唯一来源。
+     */
+    private static final String MOD_INSTRUMENTATION_CLASS =
+            "cn.autoforged.star_sword_mod_1785589476.agent.AgentInstrumentation";
+
+    /** 模组包前缀：用于从"已加载类"里反查模组类加载器。 */
+    private static final String MOD_PACKAGE_PREFIX = "cn.autoforged.star_sword_mod_1785589476.";
+
+    /**
+     * 优先用这些"一定在主 jar 里"的类定位模组类加载器（按顺序尝试）。
+     *
+     * <p>为什么要锚点而不是"随便一个模组类"：模组 jar 与 agent jar 共用同一个包名，
+     * agent 自己的 {@code StarSwordAgent} 也匹配包前缀、但它在 system 类加载器上，
+     * 看不到模组 jar，拿它当锚点会白白多失败一次。
+     */
+    private static final String[] MOD_ANCHOR_CLASSES = {
+            "cn.autoforged.star_sword_mod_1785589476.StarSwordMod",
+            "cn.autoforged.star_sword_mod_1785589476.agent.AgentHooks",
+            "cn.autoforged.star_sword_mod_1785589476.discovery.LoadedClassProvider"
+    };
+
+    /** 桥接是否已成功安装（安装后不再重复枚举类清单）。 */
+    private static volatile boolean modBridgeInstalled;
+
+    /** 桥接安装尝试次数：只用于日志限频。 */
+    private static int modBridgeAttempts;
 
     /** Upper bound for a single watchdog round; the remainder of the round is deferred. */
     private static final long ROUND_BUDGET_NANOS = 3_000_000_000L;
@@ -124,7 +161,15 @@ public final class StarSwordAgent {
         AgentLog.info("ready (retransformed=" + retransformed + ")");
         // 通知 mod 侧：方法层已就绪，避免 AgentStatus 在未附加时误报降级。
         bridgeCall(instrumentation, targets, "reportAttached", new Class<?>[0], new Object[0]);
+        // 再上报模式：probe / guard 下我们没注入任何防御方法，钩子计数本来就不会增长，
+        // mod 侧需要这个事实才能不把它误判成 DEGRADED（见 AgentHooks.methodLayerInjects）。
+        bridgeCall(instrumentation, targets, "reportMode",
+                new Class<?>[]{String.class}, new Object[]{mode.name()});
         reportAppliedInjections(instrumentation, targets, transformer);
+        // P2 静态根扫描的前提：把 Instrumentation 交给模组侧（LoadedClassProvider 靠它拿已加载类清单）。
+        // 正常 attach 路径下模组类此刻已加载，一次就能成功；若还没加载（-javaagent / premain 或极早 attach），
+        // 由 watchdog 每轮重试，这里绝不死等。
+        installModBridge(instrumentation);
         // 方法层就绪后再打一行对账横幅，`/starsword agent status` 展示的是同一份数据。
 
         int watchdogSeconds = parseInt(options.getOrDefault("watchdog", "15"), 15);
@@ -223,13 +268,16 @@ public final class StarSwordAgent {
     /**
      * Counter-measure against another agent re-defining our classes after us.
      *
-     * <p><b>Why a behavioural probe instead of a byte fingerprint.</b> JVMTI always hands a
-     * retransform the <em>initial</em> define-time bytes, so after somebody else redefined a
-     * class our transformer still sees the same input — a content hash cannot tell "unchanged"
-     * from "someone overwrote us". The mod-side bridge therefore exposes
-     * {@code AgentHooks.hookCallCount()}; if that counter stops advancing between rounds while
-     * it previously advanced, our injected call is demonstrably not running any more, which is
-     * the tamper signal. That only costs a reflective read, no redefinition.
+     * <p><b>Why a behavioural probe instead of a byte fingerprint.</b> A byte fingerprint catches
+     * only one of the two ways we can be overwritten. A retransform starts from the last
+     * {@code defineClass} or the last {@code redefineClasses} bytes
+     * ({@code ClassFileTransformer}), so an opponent that installs its version through
+     * {@code redefineClasses} changes the baseline and is visible to a hash, while an opponent
+     * that rewrites the method body on the transformer chain leaves the baseline untouched and is
+     * invisible to one. The mod-side bridge therefore exposes {@code AgentHooks.hookCallCount()};
+     * if that counter stops advancing between rounds while it previously advanced, our injected
+     * call is demonstrably not running any more, whichever path removed it. That only costs a
+     * reflective read, no redefinition.
      *
      * <p><b>Cost control.</b> A round is still a full re-application (retransform is the only
      * way to restore), but it is bounded twice: a per-round time budget aborts the remainder of
@@ -252,6 +300,10 @@ public final class StarSwordAgent {
                     return;
                 }
                 long roundStart = System.nanoTime();
+
+                // 每轮都试一次运行期类枚举桥接：premain / 极早 attach 时模组类可能还没加载，
+                // 一旦成功 modBridgeInstalled 置位，后续轮次只做一次 volatile 读，开销可忽略。
+                installModBridge(instrumentation);
 
                 long hookCalls = readHookCounter(instrumentation, targets);
                 boolean advancing = hookCalls < 0 || previousHookCalls < 0 || hookCalls > previousHookCalls;
@@ -367,6 +419,108 @@ public final class StarSwordAgent {
                 // the mod may not be initialised yet; reporting is best-effort
             }
         }
+    }
+
+    /**
+     * 把 {@link Instrumentation} 交给模组侧的 {@code AgentInstrumentation}，让
+     * {@code LoadedClassProvider} 能枚举已加载类（P2 静态根扫描的前提）。
+     *
+     * <p><b>为什么不能直接引用模组类</b>：agent jar 由 system 类加载器加载、模组由 ModLauncher 的
+     * GAME 层加载，agent 代码 import 模组类要么编译期就拿不到（本模块不依赖主 jar），要么运行期
+     * 解析到错误的一份。所以只能"扫描已加载类 → 找到模组类加载器 → 反射 Class.forName + invoke"。
+     *
+     * <p><b>为什么参数用 Object 传</b>：模组侧桥接类的主 jar 位于模块层，模块默认不读
+     * {@code java.instrument}；它的 {@code install} 形参故意声明为 {@code Object}，由模组侧自己反射
+     * 调 {@code getAllLoadedClasses()}。agent 这边传真实 {@link Instrumentation} 实例即可。
+     *
+     * <p><b>重试策略</b>：{@code init()} 里试一次，之后由 {@link #startWatchdog} 的每一轮重试，直到
+     * 成功或 agent 生命周期结束；每次重试都要枚举一遍类清单，所以失败时自带日志限频，且成功一次后
+     * 永久短路（{@link #modBridgeInstalled}）。绝不在启动路径上死循环/阻塞。
+     *
+     * @return 本次调用后桥接是否已可用
+     */
+    private static synchronized boolean installModBridge(Instrumentation instrumentation) {
+        if (modBridgeInstalled) {
+            return true;
+        }
+        modBridgeAttempts++;
+        try {
+            for (ClassLoader loader : modClassLoaders(instrumentation)) {
+                try {
+                    // initialize=true：保证桥接类的静态字段在模组侧完成初始化。
+                    Class<?> bridge = Class.forName(MOD_INSTRUMENTATION_CLASS, true, loader);
+                    Method install = bridge.getMethod("install", Object.class);
+                    install.invoke(null, instrumentation);
+                    Object available = bridge.getMethod("available").invoke(null);
+                    if (Boolean.TRUE.equals(available)) {
+                        modBridgeInstalled = true;
+                        AgentLog.infoAlways("runtime class enumeration bridge installed"
+                                + " (attempt=" + modBridgeAttempts + ", loader=" + loader + ")");
+                        return true;
+                    }
+                } catch (Throwable ignored) {
+                    // 这个加载器看不到模组桥接类（或版本不匹配）：换下一个加载器继续试。
+                }
+            }
+            // 失败日志限频：前 3 次必打，之后每 10 次一行，避免 watchdog 长时间刷屏。
+            if (modBridgeAttempts <= 3 || modBridgeAttempts % 10 == 0) {
+                AgentLog.info("runtime class enumeration bridge not installed yet (attempt="
+                        + modBridgeAttempts + "); mod classes not loaded yet, retrying in watchdog");
+            }
+        } catch (Throwable t) {
+            AgentLog.warn("runtime class enumeration bridge install failed", t);
+        }
+        return false;
+    }
+
+    /**
+     * 找出"可能加载了模组桥接类"的类加载器：从已加载类里挑模组包下的类，锚点类所在加载器排最前。
+     *
+     * <p>锚点（{@link #MOD_ANCHOR_CLASSES}）优先：agent jar 自己也有同包名的类（{@code StarSwordAgent}
+     * 等），但它们由 system 类加载器加载，看不到模组 jar；把锚点排前面可以少走弯路。
+     */
+    private static List<ClassLoader> modClassLoaders(Instrumentation instrumentation) {
+        List<ClassLoader> ordered = new ArrayList<>();
+        ClassLoader anchor = null;
+        Set<ClassLoader> all = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Class<?> loaded : instrumentation.getAllLoadedClasses()) {
+            String name;
+            try {
+                name = loaded.getName();
+            } catch (Throwable ignored) {
+                continue;
+            }
+            if (name == null || !name.startsWith(MOD_PACKAGE_PREFIX)) {
+                continue;
+            }
+            ClassLoader loader = loaded.getClassLoader();
+            if (loader == null) {
+                continue;
+            }
+            if (anchor == null && isModAnchor(name)) {
+                anchor = loader;
+            }
+            all.add(loader);
+        }
+        if (anchor != null) {
+            ordered.add(anchor);
+        }
+        for (ClassLoader loader : all) {
+            if (loader != anchor) {
+                ordered.add(loader);
+            }
+        }
+        return ordered;
+    }
+
+    /** 该类名是否是"一定在主 jar 里"的锚点类。 */
+    private static boolean isModAnchor(String className) {
+        for (String anchor : MOD_ANCHOR_CLASSES) {
+            if (anchor.equals(className)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int parseInt(String value, int fallback) {

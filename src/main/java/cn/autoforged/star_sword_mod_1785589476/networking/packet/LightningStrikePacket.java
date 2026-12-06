@@ -2,6 +2,7 @@ package cn.autoforged.star_sword_mod_1785589476.networking.packet;
 
 import cn.autoforged.star_sword_mod_1785589476.helper.ModConstants;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
+import cn.autoforged.star_sword_mod_1785589476.helper.RayValidation;
 import cn.autoforged.star_sword_mod_1785589476.helper.StarSwordAttack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
@@ -17,23 +18,20 @@ import java.util.function.Supplier;
 public class LightningStrikePacket {
 
     private final BlockPos pos;
-    private final boolean isShift;
     private final int entityId;
 
-    public LightningStrikePacket(BlockPos pos, boolean isShift, int entityId) {
+    public LightningStrikePacket(BlockPos pos, int entityId) {
         this.pos = pos;
-        this.isShift = isShift;
         this.entityId = entityId;
     }
 
     public static void encode(LightningStrikePacket msg, FriendlyByteBuf buf) {
         buf.writeBlockPos(msg.pos);
-        buf.writeBoolean(msg.isShift);
         buf.writeVarInt(msg.entityId);
     }
 
     public static LightningStrikePacket decode(FriendlyByteBuf buf) {
-        return new LightningStrikePacket(buf.readBlockPos(), buf.readBoolean(), buf.readVarInt());
+        return new LightningStrikePacket(buf.readBlockPos(), buf.readVarInt());
     }
 
     public static void handle(LightningStrikePacket msg, Supplier<NetworkEvent.Context> ctx) {
@@ -64,7 +62,14 @@ public class LightningStrikePacket {
                         "entityId=" + msg.entityId + " pos=" + msg.pos);
                 return;
             }
-            StarSwordAttack.ray(level, player, target, msg.isShift);
+            // 服务端校验：客户端报的 entityId 不可信 —— 自己量距离、自己判视线。
+            // Shift 也不再从包里读，直接读玩家当前状态（见下方 player.isShiftKeyDown()）。
+            if (!RayValidation.accept(player, target)) {
+                ModLog.attack("LightningStrikePacket 命中被拒（服务端校验未通过）", player, target,
+                        "entityId=" + msg.entityId);
+                return;
+            }
+            StarSwordAttack.ray(level, player, target, player.isShiftKeyDown());
         });
         ctx.get().setPacketHandled(true);
     }

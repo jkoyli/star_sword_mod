@@ -59,6 +59,14 @@ public final class MechanicGlobalState extends SavedData {
             }
             this.values.putBoolean(def.id, def.globalGetter.getAsBoolean());
         }
+        // 清掉历史残留：早期版本把「攻击侧开关」存成全服项，现在它们已改为按玩家，
+        // 留在 values 里既不会再生效、也会让存档里出现幽灵键。
+        for (String id : new java.util.ArrayList<>(this.values.getAllKeys())) {
+            MechanicRegistry.Def def = MechanicRegistry.byId(id);
+            if (def == null || def.isPlayerScoped()) {
+                this.values.remove(id);
+            }
+        }
         tag.put("values", this.values.copy());
         return tag;
     }

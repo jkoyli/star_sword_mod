@@ -58,17 +58,41 @@ public final class MechanicEditorMain {
      *
      * <p>用途：只有截图能回答「为什么窗口里是空的」。用法：
      * {@code java -jar ... --uitest [输出路径]}，默认写 {@code build/editor-uitest.png}。
+     * 额外支持 {@code --uitest-size WxH}（例如 {@code 640x1200}）：窗口默认 640x640，
+     * 内容一多就滚到折线下，截不到「攻击开关」后面的数值行。
      */
     private static void uiTest() {
         Path out = java.nio.file.Paths.get("build", "editor-uitest.png").toAbsolutePath();
+        int width = -1;
+        int height = -1;
         if (uiTestArgs != null) {
-            for (String arg : uiTestArgs) {
-                if (arg != null && !arg.startsWith("--")) {
+            for (int i = 0; i < uiTestArgs.length; i++) {
+                String arg = uiTestArgs[i];
+                if (arg == null) {
+                    continue;
+                }
+                if ("--uitest-size".equals(arg) && i + 1 < uiTestArgs.length) {
+                    String[] parts = uiTestArgs[i + 1].split("x");
+                    if (parts.length == 2) {
+                        try {
+                            width = Integer.parseInt(parts[0].trim());
+                            height = Integer.parseInt(parts[1].trim());
+                        } catch (NumberFormatException ignored) {
+                            // 尺寸写错就按窗口默认大小截图。
+                        }
+                    }
+                    // 跳过尺寸参数本身，别把它当成输出路径。
+                    i++;
+                    continue;
+                }
+                if (!arg.startsWith("--")) {
                     out = java.nio.file.Paths.get(arg).toAbsolutePath();
                     break;
                 }
             }
         }
+        final int wantedWidth = width;
+        final int wantedHeight = height;
         final Path target = out;
         try {
             final javax.swing.JFrame[] holder = new javax.swing.JFrame[1];
@@ -76,6 +100,9 @@ public final class MechanicEditorMain {
                 installLookAndFeel();
                 EditorFrame frame = new EditorFrame(resolveRoot(new String[0]));
                 frame.setVisible(true);
+                if (wantedWidth > 0 && wantedHeight > 0) {
+                    frame.setSize(wantedWidth, wantedHeight);
+                }
                 frame.toFront();
                 holder[0] = frame;
             });

@@ -42,8 +42,10 @@ public final class CommandPanelData {
         }
 
         public void encode(FriendlyByteBuf buf) {
-            buf.writeUtf(this.name);
-            buf.writeUtf(this.source);
+            // 编码与解码必须使用同一组上限：旧实现 encode 用无界 writeUtf、decode 用 readUtf(64/128)，
+            // 名字一旦超过上限，接收端 readUtf 直接抛 DecoderException → netty 线程断线。
+            buf.writeUtf(this.name, 128);
+            buf.writeUtf(this.source, 64);
             buf.writeVarInt(this.children.size());
             for (Node child : this.children) {
                 child.encode(buf);
@@ -51,10 +53,20 @@ public final class CommandPanelData {
         }
 
         public static Node decode(FriendlyByteBuf buf) {
-            Node node = new Node(buf.readUtf(64), buf.readUtf(128));
+            return decode(buf, 0);
+        }
+
+        private static Node decode(FriendlyByteBuf buf, int depth) {
+            Node node = new Node(buf.readUtf(128), buf.readUtf(64));
+            if (depth >= MAX_TREE_DEPTH) {
+                // 与 encode 的深度上限一致：更深的内容本来就不会被发送，这里直接不读子节点。
+                return node;
+            }
             int count = buf.readVarInt();
-            for (int i = 0; i < count; i++) {
-                node.children.add(decode(buf));
+            // 不信任包体长度：夹取到编码侧的总节点上限，避免恶意包让客户端分配超大列表。
+            int accepted = Math.max(0, Math.min(count, MAX_TREE_NODES));
+            for (int i = 0; i < accepted; i++) {
+                node.children.add(decode(buf, depth + 1));
             }
             return node;
         }

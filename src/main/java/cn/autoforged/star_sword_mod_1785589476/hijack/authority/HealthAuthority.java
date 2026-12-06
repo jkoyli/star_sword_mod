@@ -78,6 +78,38 @@ public final class HealthAuthority {
     }
 
     /**
+     * 按<b>实体所在端</b>判断权威性：服务端读服务端权威表，客户端读客户端显示缓存。
+     *
+     * <p>与 {@link #isAuthoritative(UUID)}（服务端专用）的区别只在“查哪张表”。所有持有实体的调用点
+     * 都应使用这个重载，避免 LAN 主机上客户端写入被服务端读到（见
+     * {@link AuthorityHealthStore#asClientMap()} 的注释）。
+     */
+    public static boolean isAuthoritative(LivingEntity self) {
+        if (self == null) {
+            return false;
+        }
+        try {
+            UUID id = self.getUUID();
+            if (id == null || PlayerDefense.isRetired(id)) {
+                return false;
+            }
+            Float value = storeOf(self).get(id);
+            return value != null && !Float.isNaN(value) && !Float.isInfinite(value) && value > 0.0F;
+        } catch (Throwable throwable) {
+            return false;
+        }
+    }
+
+    /** 该实体所在端对应的权威表；读不到端信息时退回服务端表（保守选择）。 */
+    private static java.util.Map<UUID, Float> storeOf(LivingEntity self) {
+        try {
+            return AuthorityHealthStore.view(self.level().isClientSide);
+        } catch (Throwable throwable) {
+            return AuthorityHealthStore.asMap();
+        }
+    }
+
+    /**
      * 权威血量：有锁定值用锁定值，否则用原版数据项；两者都不可用时返回 {@code NaN}。
      *
      * <p>刻意不调用 {@link LivingEntity#getHealth()}（可能已被替换），只在数据项也读不到时，
@@ -88,8 +120,8 @@ public final class HealthAuthority {
             return Float.NaN;
         }
         try {
-            if (isAuthoritative(self.getUUID())) {
-                Float locked = AuthorityHealthStore.get(self.getUUID());
+            if (isAuthoritative(self)) {
+                Float locked = storeOf(self).get(self.getUUID());
                 if (locked != null) {
                     return locked;
                 }
@@ -113,8 +145,8 @@ public final class HealthAuthority {
             if (self == null) {
                 return base;
             }
-            if (isAuthoritative(self.getUUID())) {
-                Float locked = AuthorityHealthStore.get(self.getUUID());
+            if (isAuthoritative(self)) {
+                Float locked = storeOf(self).get(self.getUUID());
                 if (locked != null) {
                     return locked;
                 }
@@ -155,8 +187,8 @@ public final class HealthAuthority {
             if (self == null) {
                 return incoming;
             }
-            Float locked = isAuthoritative(self.getUUID())
-                    ? AuthorityHealthStore.get(self.getUUID())
+            Float locked = isAuthoritative(self)
+                    ? storeOf(self).get(self.getUUID())
                     : null;
             return cn.autoforged.star_sword_mod_1785589476.helper.HealthWritePolicy
                     .resolve(incoming, locked, currentStored(self), maxHealthOf(self));
@@ -197,8 +229,8 @@ public final class HealthAuthority {
         }
         boolean stored = false;
         try {
-            AuthorityHealthStore.set(self.getUUID(), value);
-            stored = AuthorityHealthStore.has(self.getUUID());
+            storeOf(self).put(self.getUUID(), value);
+            stored = storeOf(self).containsKey(self.getUUID());
         } catch (Throwable ignored) {
             // 继续尝试直写
         }

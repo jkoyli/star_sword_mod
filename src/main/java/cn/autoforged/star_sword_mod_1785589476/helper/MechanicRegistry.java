@@ -1,12 +1,15 @@
 package cn.autoforged.star_sword_mod_1785589476.helper;
 
+import cn.autoforged.star_sword_mod_1785589476.sever.SeverOptions;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -19,23 +22,66 @@ import java.util.function.Consumer;
  * 与符咒右键切换共用同一批副作用；玩家的开关状态写 {@link MechanicPlayerState}（NBT），
  * 全服项由 {@link MechanicService} 记进世界存档。
  *
+ * <h2>父子集（2.3.11）</h2>
+ * <p>每个声明都带 {@link Def#group 分组}、可选的 {@link Def#parent 父项} 与
+ * 可选的 {@link Def#exclusive 互斥组}：
+ * <ul>
+ *   <li><b>父子是"集"不是"与"</b>：父开关表达"这一组能力整体可用"，子开关表达"只让这一项生效"。
+ *       父关掉时子仍可单独打开并生效——闸门判定统一写成 {@code 父 || 子}，
+ *       所以父子之间不会互相压制；</li>
+ *   <li><b>互斥</b>：同一 {@code exclusive} 组里的开关同时只能开一个，由 {@link #set} 在写入时
+ *       自动把同组其它项置为关（机制保留给以后需要"单选"的组）。当前 remove 的
+ *       <b>三档互斥</b>不需要它——{@code attack_remove_depth} 本身就是
+ *       {@link RemoveDepth} 的三选一（0 普通remove / 1 hardRemove / 2 清列表），
+ *       任意时刻只能是其中一档。</li>
+ * </ul>
+ *
  * <p>之所以要一层注册表，是因为要展示「当前是开还是关」必须有一份服务端权威快照；
- * 五个开关散在三个包里、其中两个没有回同步，没有统一入口就没法一次性发给面板。
+ * 这些开关散在多个包里、其中两个没有回同步，没有统一入口就没法一次性发给面板。
  */
 public final class MechanicRegistry {
+
+    // ===================== 分组键（面板/编辑器的分页标签） =====================
+
+    /** 防御：缴械/移除模式/符咒/禁生/写入语义。 */
+    public static final String GROUP_DEFENSE = "defense";
+    /** 攻击：伤害类型/死亡锁/拾取/范围半径/溅射。 */
+    public static final String GROUP_ATTACK = "attack";
+    /** 清场：移除/硬摘除/掉落物/经验球/移除深度/收尾。 */
+    public static final String GROUP_CLEAR = "clear";
+    /** 血量：直写/字节码/影子字段/读侧劫持。 */
+    public static final String GROUP_HEALTH = "health";
+    /** 清零：反射清零/无差别清扫。 */
+    public static final String GROUP_ZEROING = "zeroing";
+    /** 校验：射线距离/视线。 */
+    public static final String GROUP_RAY = "ray";
+
+    /** 分组顺序。 */
+    public static final List<String> GROUP_ORDER = List.of(
+            GROUP_DEFENSE, GROUP_ATTACK, GROUP_CLEAR, GROUP_HEALTH, GROUP_ZEROING, GROUP_RAY);
+
+    /** 互斥组名：remove 三项只能选一个。 */
+    private static final String EXCLUSIVE_REMOVE = "remove";
 
     /** 开关类型：决定存哪儿、谁能改。 */
     public enum Kind {
         /** 按玩家存储（玩家 NBT 或按 UUID 的内存表），持剑即可切换。 */
         BOOL_PLAYER(0),
         /** 全服共享（静态字段），需要 op2。 */
-        BOOL_GLOBAL(2);
+        BOOL_GLOBAL(2),
+        /** 按玩家的数值项（玩家 NBT 的 DoubleTag），持剑即可调；与布尔项同一套鉴权。 */
+        NUM_PLAYER(0);
 
         /** 修改该项所需的最低权限等级。 */
         public final int opLevel;
 
         Kind(int opLevel) {
             this.opLevel = opLevel;
+        }
+
+        /** 是否是数值项（面板/编辑器据此决定画滑杆还是开关）。 */
+        public boolean isNumeric() {
+            return this == NUM_PLAYER;
         }
     }
 
@@ -48,31 +94,72 @@ public final class MechanicRegistry {
         public final BooleanSupplier globalGetter;
         public final Consumer<Boolean> globalSetter;
 
+        // ===== 数值项专用（布尔项忽略这些字段） =====
+        public final double defaultNumber;
+        public final double numMin;
+        public final double numMax;
+        public final double numStep;
+
+        // ===== 层级 =====
+        /** 分组键（见 {@code GROUP_*}）。 */
+        public final String group;
+        /** 父项 id；{@code null} 表示这一组的顶层项。 */
+        public final String parent;
+        /** 互斥组名；同组内同时只能有一个为开。 */
+        public final String exclusive;
+
         Def(String id, Kind kind, boolean defaultValue,
-            BooleanSupplier globalGetter, Consumer<Boolean> globalSetter) {
+            BooleanSupplier globalGetter, Consumer<Boolean> globalSetter,
+            double defaultNumber, double numMin, double numMax, double numStep,
+            String group, String parent, String exclusive) {
             this.id = id;
             this.kind = kind;
             this.defaultValue = defaultValue;
             this.globalGetter = globalGetter;
             this.globalSetter = globalSetter;
+            this.defaultNumber = defaultNumber;
+            this.numMin = numMin;
+            this.numMax = numMax;
+            this.numStep = numStep;
+            this.group = group == null ? GROUP_ATTACK : group;
+            this.parent = parent;
+            this.exclusive = exclusive;
         }
 
         public boolean isPlayerScoped() {
-            return this.kind == Kind.BOOL_PLAYER;
+            return this.kind == Kind.BOOL_PLAYER || this.kind == Kind.NUM_PLAYER;
+        }
+
+        public boolean isNumeric() {
+            return this.kind.isNumeric();
+        }
+
+        /**
+         * 数值项是不是"自由输入"型：区间 ≥ 1024 的（血量/上限这类）用文本输入而不是滑杆——
+         * 0..2048 的滑杆每像素好几滴血，根本调不准。
+         */
+        public boolean isTextInput() {
+            return isNumeric() && this.numMax >= 1024.0D;
+        }
+
+        /** 是否是某一组的顶层项（面板上不缩进）。 */
+        public boolean isTopLevel() {
+            return this.parent == null;
         }
     }
 
     private static final Map<String, Def> DEFS = new LinkedHashMap<>();
 
     static {
+        // ===================== 防御 =====================
+
         // 玩家级：四项都写玩家 NBT；快捷键（Shift+Z / Shift+C）已取消，只能从面板切换。
-        player("anti_disarm", false);
-        player("remove_mode", false);
-        player("counterattack", ModConstants.COUNTERATTACK_DEFAULT_ENABLED);
-        player("reflection", false);
+        player("anti_disarm", GROUP_DEFENSE, null, false);
+        player("counterattack", GROUP_DEFENSE, null, ModConstants.COUNTERATTACK_DEFAULT_ENABLED);
+        player("reflection", GROUP_DEFENSE, null, false);
 
         // 全服级：对应「禁生之符」右键。它是全局静态字段，所以必须限权。
-        global("spawn_prevention", false,
+        global("spawn_prevention", GROUP_DEFENSE, null, false,
                 () -> ModConstants.PREVENT_SPAWN_ENABLED,
                 value -> {
                     ModConstants.PREVENT_SPAWN_ENABLED = value;
@@ -82,39 +169,163 @@ public final class MechanicRegistry {
                 });
 
         // 全服级：防御的血量「写入语义」策略（宽松 / 严格）。
-        // 默认值取启动时的 -Dstar_sword.health.lockStrict；切换后立即影响 resolve 的裁决。
-        global("health_lock_strict", HealthWritePolicy.isStrict(),
+        global("health_lock_strict", GROUP_DEFENSE, null, HealthWritePolicy.isStrict(),
                 HealthWritePolicy::isStrict,
                 HealthWritePolicy::setStrict);
 
-        // 攻击侧三项（{@link AttackOptions} 的闸门）。它们影响的是「星辉剑打出去的那一下」，
-        // 服务端全局生效（攻击判定在服务端跑），所以同样是全服项、需要 op2。
-        // 默认值取 AttackOptions 的启动口径（deathLock / itemAttraction 默认开）。
-        global("attack_all_damage_types", AttackOptions.allDamageTypes(),
-                AttackOptions::allDamageTypes,
-                AttackOptions::setAllDamageTypes);
-        global("attack_death_lock", AttackOptions.deathLock(),
-                AttackOptions::deathLock,
-                AttackOptions::setDeathLock);
-        global("attack_item_attraction", AttackOptions.itemAttraction(),
-                AttackOptions::itemAttraction,
-                AttackOptions::setItemAttraction);
+        // ===================== 攻击（基础手感） =====================
+
+        // 剑本身的攻击力（物品 ATTACK_DAMAGE）：按玩家可调，用输入框打字。
+        number("attack_blade_damage", GROUP_ATTACK, null, AttackOptions.bladeDamage(null),
+                AttackOptions.BLADE_DAMAGE_MIN, AttackOptions.BLADE_DAMAGE_MAX, AttackOptions.BLADE_DAMAGE_STEP);
+
+        // 星辉伤害：总开关 + 数值（0 = 满额，1..2048 = 固定伤害）。关掉它就只剩 set 写入。
+        player("attack_star_damage", GROUP_ATTACK, null, AttackOptions.starDamageEnabled(null));
+        number("attack_star_damage_value", GROUP_ATTACK, "attack_star_damage",
+                AttackOptions.starDamageValue(null),
+                AttackOptions.STAR_DAMAGE_MIN, AttackOptions.STAR_DAMAGE_MAX, AttackOptions.STAR_DAMAGE_STEP);
+        player("attack_all_damage_types", GROUP_ATTACK, null, AttackOptions.allDamageTypes(null));
+        player("attack_death_lock", GROUP_ATTACK, null, AttackOptions.deathLock(null));
+        player("attack_item_attraction", GROUP_ATTACK, null, AttackOptions.itemAttraction(null));
+        number("attack_area_radius", GROUP_ATTACK, null, AttackOptions.areaRadius(null),
+                AttackOptions.AREA_RADIUS_MIN, AttackOptions.AREA_RADIUS_MAX, AttackOptions.AREA_RADIUS_STEP);
+        number("attack_projectile_splash", GROUP_ATTACK, null, AttackOptions.projectileSplash(null),
+                AttackOptions.PROJECTILE_SPLASH_MIN, AttackOptions.PROJECTILE_SPLASH_MAX,
+                AttackOptions.PROJECTILE_SPLASH_STEP);
+
+        // ===================== 清场（remove 三项互斥） =====================
+
+        // 父：清场要不要真的移除生物。子：硬摘除（父关时子单独开也生效）。
+        player("attack_clear_remove", GROUP_CLEAR, null, AttackOptions.clearRemove(null));
+        // 断根（RootSever）：目标本体被外置在静态容器里时，直接从容器底层摘掉通往它的引用。
+        // 总闸默认关；关掉 = 不扫描、不写内存。子项：模式 / 断根后是否移除实体 / 是否只对存活目标动手。
+        player("attack_root_sever", GROUP_CLEAR, null, SeverOptions.enabled(null));
+        number("attack_root_sever_mode", GROUP_CLEAR, "attack_root_sever", SeverOptions.mode(null).code,
+                0.0D, 1.0D, 1.0D);
+        player("attack_root_sever_remove_entity", GROUP_CLEAR, "attack_root_sever",
+                SeverOptions.removeEntity(null));
+        player("attack_root_sever_only_when_survives", GROUP_CLEAR, "attack_root_sever",
+                SeverOptions.onlyWhenSurvives(null));
+        player("attack_clear_items", GROUP_CLEAR, "attack_clear_remove", AttackOptions.clearItems(null));
+        player("attack_clear_xp", GROUP_CLEAR, "attack_clear_remove", AttackOptions.clearXp(null));
+        // 移除深度三档：0=普通 remove / 1=hardRemove / 2=清列表（含义与风险见 helper/RemoveDepth）。
+        number("attack_remove_depth", GROUP_CLEAR, "attack_clear_remove", AttackOptions.removeDepth(null).code(),
+                RemoveDepth.minCode(), RemoveDepth.maxCode(), 1.0D);
+        // 移除收尾补齐：HARD/LIST 两档不调 remove()，需手工补 stopRiding / 乘客下车 / invalidateCaps。
+        // （该项是全局静态开关，所以登记为全服级、需要 op2。）
+        global("attack_remove_finish_hooks", GROUP_CLEAR, "attack_clear_remove",
+                AttackOptions.removeFinishHooks(),
+                AttackOptions::removeFinishHooks,
+                AttackOptions::setRemoveFinishHooks);
+
+        // ===================== 血量直写 / 读取 =====================
+
+        // 当前血量：开关 + 数值（数值可在面板里直接输入）。
+        player("attack_set_health", GROUP_HEALTH, null, AttackOptions.setHealthEnabled(null));
+        number("attack_set_health_value", GROUP_HEALTH, "attack_set_health",
+                AttackOptions.setHealthValue(null),
+                AttackOptions.HEALTH_VALUE_MIN, AttackOptions.HEALTH_VALUE_MAX, 1.0D);
+        // 血量上限：独立开关 + 独立数值（与当前血量互不影响）。
+        player("attack_max_health", GROUP_HEALTH, null, AttackOptions.maxHealthEnabled(null));
+        number("attack_max_health_value", GROUP_HEALTH, "attack_max_health",
+                AttackOptions.maxHealthValue(null),
+                AttackOptions.MAX_HEALTH_MIN, AttackOptions.MAX_HEALTH_MAX, 1.0D);
+        // 字节码解析血量字段：写血量的第 1 层（父关时仍可单独开，届时由影子写入触发写入）。
+        global("attack_bytecode_health", GROUP_HEALTH, "attack_set_health", AttackOptions.bytecodeHealth(),
+                AttackOptions::bytecodeHealth,
+                AttackOptions::setBytecodeHealth);
+        // 影子字段一并写入：只写"与血量同步"的字段，替代无差别清扫。
+        global("attack_shadow_write", GROUP_HEALTH, "attack_set_health", AttackOptions.shadowWrite(),
+                AttackOptions::shadowWrite,
+                AttackOptions::setShadowWrite);
+        // 写血量用哪一层（自动 / 只写同步键 / 只调 setHealth）：父项关掉时也可单独调。
+        number("attack_write_layer", GROUP_HEALTH, "attack_set_health",
+                AttackOptions.writeLayer(null).code, 0.0D, 2.0D, 1.0D);
+        global("attack_get_health", GROUP_HEALTH, null, AttackOptions.getHealthEnabled(),
+                AttackOptions::getHealthEnabled,
+                AttackOptions::setGetHealthEnabled);
+
+        // ===================== 反射清零 =====================
+
+        global("attack_reflection_zeroing", GROUP_ZEROING, null, AttackOptions.reflectionZeroing(),
+                AttackOptions::reflectionZeroing,
+                AttackOptions::setReflectionZeroing);
+        // 无差别清扫是子项：父关时单独打开仍会执行"清同步数据 + 清状态字段"。
+        global("attack_blind_zeroing", GROUP_ZEROING, "attack_reflection_zeroing", AttackOptions.blindZeroing(),
+                AttackOptions::blindZeroing,
+                AttackOptions::setBlindZeroing);
+
+        // ===================== 射线校验 =====================
+
+        // 清零链做哪几步（写血+清通道 / 只写血 / 只清通道）。
+        number("attack_zeroing_mode", GROUP_ZEROING, "attack_reflection_zeroing",
+                AttackOptions.zeroingMode(null).code, 0.0D, 2.0D, 1.0D);
+        global("attack_ray_distance_check", GROUP_RAY, null, AttackOptions.rayDistanceCheck(),
+                AttackOptions::rayDistanceCheck,
+                AttackOptions::setRayDistanceCheck);
+        global("attack_ray_los_check", GROUP_RAY, "attack_ray_distance_check", AttackOptions.rayLosCheck(),
+                AttackOptions::rayLosCheck,
+                AttackOptions::setRayLosCheck);
     }
 
     private MechanicRegistry() {
     }
 
-    private static void player(String id, boolean def) {
-        DEFS.put(id, new Def(id, Kind.BOOL_PLAYER, def, null, null));
+    private static void player(String id, String group, String parent, boolean def) {
+        player(id, group, parent, def, null);
     }
 
-    private static void global(String id, boolean def,
+    private static void player(String id, String group, String parent, boolean def, String exclusive) {
+        DEFS.put(id, new Def(id, Kind.BOOL_PLAYER, def, null, null,
+                0.0D, 0.0D, 0.0D, 0.0D, group, parent, exclusive));
+    }
+
+    private static void global(String id, String group, String parent, boolean def,
                                BooleanSupplier getter, Consumer<Boolean> setter) {
-        DEFS.put(id, new Def(id, Kind.BOOL_GLOBAL, def, getter, setter));
+        DEFS.put(id, new Def(id, Kind.BOOL_GLOBAL, def, getter, setter,
+                0.0D, 0.0D, 0.0D, 0.0D, group, parent, null));
+    }
+
+    private static void number(String id, String group, String parent,
+                               double def, double min, double max, double step) {
+        DEFS.put(id, new Def(id, Kind.NUM_PLAYER, false, null, null,
+                def, min, max, step, group, parent, null));
     }
 
     public static List<Def> all() {
         return new ArrayList<>(DEFS.values());
+    }
+
+    /** 某一组里的项（保持声明顺序：父在前、子在后）。 */
+    public static List<Def> ofGroup(String group) {
+        List<Def> out = new ArrayList<>();
+        for (Def def : DEFS.values()) {
+            if (def.group.equals(group)) {
+                out.add(def);
+            }
+        }
+        return out;
+    }
+
+    /** 按分组顺序返回所有分组键（只含真实存在的组）。 */
+    public static List<String> groups() {
+        Set<String> present = new LinkedHashSet<>();
+        for (Def def : DEFS.values()) {
+            present.add(def.group);
+        }
+        List<String> out = new ArrayList<>();
+        for (String group : GROUP_ORDER) {
+            if (present.contains(group)) {
+                out.add(group);
+            }
+        }
+        // 兜底：不在 GROUP_ORDER 里的组（以后新增忘了登记）也照样显示，不丢项。
+        for (String group : present) {
+            if (!out.contains(group)) {
+                out.add(group);
+            }
+        }
+        return out;
     }
 
     public static Def byId(String id) {
@@ -123,9 +334,9 @@ public final class MechanicRegistry {
 
     // ===================== 读 =====================
 
-    /** 读取开关当前值；玩家级委托既有状态，全服级读静态字段。 */
+    /** 读取开关当前值；玩家级委托既有状态，全服级读静态字段。数值项请用 {@link #getNumber}。 */
     public static boolean get(Player player, Def def) {
-        if (def == null) {
+        if (def == null || def.isNumeric()) {
             return false;
         }
         if (!def.isPlayerScoped()) {
@@ -137,16 +348,69 @@ public final class MechanicRegistry {
         return MechanicPlayerState.get(player, def.id);
     }
 
+    /** 读取数值项当前值；缺失/nulls 一律回落到该声明的默认值。 */
+    public static double getNumber(Player player, Def def) {
+        if (def == null || !def.isNumeric()) {
+            return 0.0D;
+        }
+        if (player == null) {
+            return def.defaultNumber;
+        }
+        double value = MechanicPlayerState.getNumber(player, def.id);
+        return Double.isNaN(value) ? def.defaultNumber : clamp(value, def.numMin, def.numMax);
+    }
+
+    /** 写入数值项（钳到该声明的合法区间）。 */
+    public static void setNumber(Player player, Def def, double value) {
+        if (def == null || !def.isNumeric() || player == null) {
+            return;
+        }
+        MechanicPlayerState.setNumber(player, def.id, clamp(value, def.numMin, def.numMax));
+    }
+
+    /** 删除数值项的存档记录并回落到默认值，返回删除后的实际值。 */
+    public static double resetNumber(Player player, Def def) {
+        if (def == null || !def.isNumeric()) {
+            return 0.0D;
+        }
+        if (player != null) {
+            MechanicPlayerState.clearNumber(player, def.id);
+        }
+        return def.defaultNumber;
+    }
+
+    private static double clamp(double value, double min, double max) {
+        if (Double.isNaN(value)) {
+            return min;
+        }
+        return Math.max(min, Math.min(max, value));
+    }
+
     // ===================== 写 =====================
 
     /**
      * 写入开关。玩家级与既有 toggle 入口保持一致（同样的 NBT 键 / 内存表 / 日志），
      * 只是从「取反」变成「设成指定值」，避免界面与服务端不同步时点一次得到相反结果。
+     *
+     * <p>互斥组：打开某一项时，同组的其它项会被自动置为关（例如 remove 三档），
+     * 这样"同时开着两种移除档位"这种自相矛盾的状态不可能出现。
      */
     public static void set(Player player, Def def, boolean value) {
-        if (def == null) {
+        if (def == null || def.isNumeric()) {
             return;
         }
+        if (value && def.exclusive != null) {
+            for (Def other : new ArrayList<>(DEFS.values())) {
+                if (other != def && def.exclusive.equals(other.exclusive) && !other.isNumeric()) {
+                    writeOne(player, other, false);
+                }
+            }
+        }
+        writeOne(player, def, value);
+    }
+
+    /** 真正落一项的值（不含互斥处理，避免互斥递归）。 */
+    private static void writeOne(Player player, Def def, boolean value) {
         if (!def.isPlayerScoped()) {
             if (def.globalSetter != null) {
                 def.globalSetter.accept(value);
@@ -167,7 +431,7 @@ public final class MechanicRegistry {
             }
             return;
         }
-        // 其余玩家级开关（移除模式 / 反击 / 反射）统一走 NBT 持久化。
+        // 其余玩家级开关（移除模式 / 反击 / 反射 / 攻击侧）统一走 NBT 持久化。
         MechanicPlayerState.set(player, def.id, value);
     }
 
@@ -177,7 +441,7 @@ public final class MechanicRegistry {
      * @return 删除后的实际值（即该声明的 {@link Def#defaultValue}）
      */
     public static boolean reset(Player player, Def def) {
-        if (def == null) {
+        if (def == null || def.isNumeric()) {
             return false;
         }
         if (def.isPlayerScoped()) {

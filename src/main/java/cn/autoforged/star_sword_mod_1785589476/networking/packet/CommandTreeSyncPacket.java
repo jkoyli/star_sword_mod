@@ -29,8 +29,10 @@ public class CommandTreeSyncPacket {
 
     public static CommandTreeSyncPacket decode(FriendlyByteBuf buf) {
         int count = buf.readVarInt();
-        List<CommandPanelData.Node> roots = new ArrayList<>();
-        for (int i = 0; i < count; i++) {
+        // 编码侧上限是 MAX_TREE_NODES（根命令远少于此）；这里夹取，避免恶意/错版包触发超大分配。
+        int accepted = Math.max(0, Math.min(count, CommandPanelData.MAX_TREE_NODES));
+        List<CommandPanelData.Node> roots = new ArrayList<>(accepted);
+        for (int i = 0; i < accepted; i++) {
             roots.add(CommandPanelData.Node.decode(buf));
         }
         return new CommandTreeSyncPacket(roots);

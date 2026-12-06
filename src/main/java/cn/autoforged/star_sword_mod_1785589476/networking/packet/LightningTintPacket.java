@@ -42,11 +42,18 @@ public class LightningTintPacket {
     public static LightningTintPacket decode(FriendlyByteBuf buf) {
         LightningKind kind = LightningKind.byId(buf.readVarInt());
         int count = buf.readVarInt();
-        // 防御性钳制：不信任包体里的长度，超出上限只取前 MAX 条并停手，避免畸形包把客户端拖进长循环。
+        // 防御性钳制：不信任包体里的长度，超出上限只取前 MAX 条。
         int accepted = Math.max(0, Math.min(count, LightningTint.MAX_IDS_PER_PACKET));
+        // 但**仍要把包里的 id 全部读完**：旧实现只读 accepted 条就返回，剩余字节留在缓冲区里，
+        // 一旦两端上限不同（或包被篡改）就会让同一连接上的后续解码错位。
+        int hardCap = 65536;
+        int toRead = Math.max(0, Math.min(count, hardCap));
         int[] ids = new int[accepted];
-        for (int i = 0; i < accepted; i++) {
-            ids[i] = buf.readVarInt();
+        for (int i = 0; i < toRead; i++) {
+            int id = buf.readVarInt();
+            if (i < accepted) {
+                ids[i] = id;
+            }
         }
         return new LightningTintPacket(ids, kind);
     }

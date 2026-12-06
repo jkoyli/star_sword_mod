@@ -149,20 +149,36 @@ public final class MechanicStateWriter {
         sb.append("  \"presets_pushed_at\": ").append(presetsPushedAt).append(",\n");
         sb.append("  \"last_error\": \"").append(escape(lastError)).append("\",\n");
         sb.append("  \"values\": {");
-        Map<String, Boolean> values = new LinkedHashMap<>();
+        Map<String, Object> values = new LinkedHashMap<>();
         for (MechanicRegistry.Def def : MechanicRegistry.all()) {
-            values.put(def.id, ClientMechanicState.value(def.id));
+            if (def.isNumeric()) {
+                values.put(def.id, ClientMechanicState.number(def.id));
+            } else {
+                values.put(def.id, ClientMechanicState.value(def.id));
+            }
         }
         boolean first = true;
-        for (Map.Entry<String, Boolean> entry : values.entrySet()) {
+        for (Map.Entry<String, Object> entry : values.entrySet()) {
             if (!first) {
                 sb.append(',');
             }
             first = false;
-            sb.append("\n    \"").append(escape(entry.getKey())).append("\": ").append(entry.getValue());
+            // 数值项写成 JSON 数字（编辑器/预设文件用同一种读法），开关写成 true/false。
+            String rendered = entry.getValue() instanceof Number n
+                    ? trimNumber(n.doubleValue())
+                    : String.valueOf(entry.getValue());
+            sb.append("\n    \"").append(escape(entry.getKey())).append("\": ").append(rendered);
         }
         sb.append("\n  }\n}\n");
         return sb.toString();
+    }
+
+    /** 整数值不写成 {@code 128.0}，让状态文件与预设文件里的数字长得一样。 */
+    private static String trimNumber(double value) {
+        if (value == Math.rint(value) && Math.abs(value) < 1.0E9D) {
+            return String.valueOf((long) value);
+        }
+        return String.valueOf(value);
     }
 
     private static String modVersion() {

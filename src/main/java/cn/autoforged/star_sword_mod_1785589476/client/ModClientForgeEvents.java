@@ -6,6 +6,7 @@ import cn.autoforged.star_sword_mod_1785589476.client.gui.MechanicPanelScreen;
 import cn.autoforged.star_sword_mod_1785589476.client.render.BlackHoleCard;
 import cn.autoforged.star_sword_mod_1785589476.client.ClientMechanicPresets;
 import cn.autoforged.star_sword_mod_1785589476.helper.EntityIntegrityProbe;
+import cn.autoforged.star_sword_mod_1785589476.helper.MechanicRegistry;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModConstants;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
 import cn.autoforged.star_sword_mod_1785589476.helper.ProtectedState;
@@ -18,11 +19,7 @@ import cn.autoforged.star_sword_mod_1785589476.item.ModItems;
 import cn.autoforged.star_sword_mod_1785589476.networking.ModMessages;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
-import net.minecraft.client.gui.screens.PauseScreen;
-import net.minecraft.client.gui.screens.TitleScreen;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.KeyboardInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.resources.ResourceLocation;
@@ -41,6 +38,7 @@ import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.InputEvent;
 import net.minecraftforge.client.event.RenderTooltipEvent;
 import net.minecraftforge.client.event.RenderGuiOverlayEvent;
@@ -193,7 +191,7 @@ public class ModClientForgeEvents {
             // 保证方向 B 的本地玩家身份在客户端 tick 之前也已标记。
             ProtectedState.setClientLocalPlayer(player.getUUID());
         }
-        // 只处理死亡界面；其它界面正常打开，由 forceClientScreenRecovery 每 tick 关闭非白名单界面。
+        // 只处理死亡界面；其它界面正常打开，不受本模组拦截（forceClientScreenRecovery 也只关死亡界面）。
         if (player != null && SwordGuard.isProtected(player)
                 && event.getNewScreen() instanceof DeathScreen) {
             // 只改事件本身，让 setScreen 继续走完并把 this.screen 置为 null。
@@ -309,7 +307,7 @@ public class ModClientForgeEvents {
         if (!(entityHit.getEntity() instanceof net.minecraft.world.entity.LivingEntity target) || target == player) {
             return;
         }
-        ModMessages.sendLightningPacket(target.blockPosition(), player.isShiftKeyDown(), target.getId());
+        ModMessages.sendLightningPacket(target.blockPosition(), target.getId());
     }
 
     // ===================== 防缴械客户端 =====================
@@ -386,43 +384,25 @@ public class ModClientForgeEvents {
         safeCloseScreen(mc, true);
     }
 
-    // ===================== 启动拦截：机制面板 =====================
-
-    /** 本进程是否已经弹过启动面板（只弹一次，避免从世界退回标题界面时又被拦）。 */
-    private static boolean startupPanelShown = false;
+    // ===================== 启动期心跳（不再拦截标题界面） =====================
 
     /**
-     * 启动期拦截：标题界面出现的第一时间，用机制面板把它顶掉，玩家点「启动游戏」才继续。
+     * 标题界面/主菜单阶段：只写一次心跳，让独立编辑器知道「游戏已启动、模组已加载」，
+     * 从而把它和「根本没启动 / 模组没装」区分开。
      *
-     * <p>为什么是这个时机：MC 的窗口与 Screen 系统在进入标题界面前就已就绪，这是「能画出界面」
-     * 的最早点；再早（mod 构造期 / premain）根本没有窗口，不可能显示 GUI。
-     * 面板自身在启动模式下不允许 Esc 关闭，关屏时重新打开 {@code TitleScreen}，所以主菜单不会被跳过。
-     *
-     * <p>可用 {@code -Dstar_sword.mech.startupPanel=false} 关掉这个拦截。
+     * <p><b>这里不再弹任何界面</b>：2.3.9 及以前会用机制面板顶掉标题界面、点「启动游戏」才放行，
+     * 现在取消了——配置改由启动前的独立编辑器（{@code start-editor.bat}）或游戏内 `M` 面板完成。
+     * 进世界之后的 tick 由 {@link #onClientTick} 继续写心跳。
      */
     @SubscribeEvent
-    public static void onClientTickStartupGate(TickEvent.ClientTickEvent event) {
+    public static void onClientTickTitleHeartbeat(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) {
-            // 标题界面/主菜单：仍然写一次心跳，让独立编辑器知道「游戏已启动、模组已加载」，
-            // 从而把它和「根本没启动/模组没装」区分开。进世界后由 onClientTick 继续写。
             MechanicStateWriter.tick(mc);
         }
-        if (startupPanelShown || !startupPanelEnabled()) {
-            return;
-        }
-        if (mc.screen instanceof TitleScreen) {
-            startupPanelShown = true;
-            mc.setScreen(new MechanicPanelScreen(true));
-        }
-    }
-
-    private static boolean startupPanelEnabled() {
-        String raw = System.getProperty("star_sword.mech.startupPanel", "true");
-        return !("0".equals(raw) || "false".equalsIgnoreCase(raw) || "off".equalsIgnoreCase(raw));
     }
 
     /** 把启动面板里调好的预设下发一次；服务端会按持剑/op/限频复核，失败就保持服务端原值。 */
@@ -435,7 +415,17 @@ public class ModClientForgeEvents {
             return;
         }
         for (var entry : ClientMechanicPresets.takePending().entrySet()) {
-            ModMessages.sendMechanicSet(entry.getKey(), entry.getValue());
+            // 按注册表里的类型分派：数值项走 setNumber，开关走 set。
+            MechanicRegistry.Def def = MechanicRegistry.byId(entry.getKey());
+            if (def != null && def.isNumeric()) {
+                double number = entry.getValue() instanceof Number n
+                        ? n.doubleValue() : ClientMechanicPresets.getNumber(entry.getKey());
+                ModMessages.sendMechanicSetNumber(entry.getKey(), number);
+            } else {
+                boolean value = entry.getValue() instanceof Boolean b
+                        ? b : ClientMechanicPresets.get(entry.getKey());
+                ModMessages.sendMechanicSet(entry.getKey(), value);
+            }
         }
         ModMessages.sendMechanicSnapshotRequest();
         MechanicStateWriter.notePresetsPushed();
@@ -499,6 +489,22 @@ public class ModClientForgeEvents {
         // 若 END 本身就是 0/1，说明我们自己的恢复没生效。
         if (diagSample) {
             ModLog.defense("clientStateEND   " + controlState(mc), mc.player);
+        }
+    }
+
+    /**
+     * 退出服务器/断开连接：清掉客户端权威显示缓存。
+     *
+     * <p>按端隔离后客户端的血量缓存只服务本端显示；跨世界/换服必须清空，否则同一 UUID 会带着
+     * 上一个世界的权威值进入下一局（与旧实现“同 UUID 一张表”的残留问题等价）。
+     */
+    @SubscribeEvent
+    public static void onClientLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        try {
+            cn.autoforged.star_sword_mod_1785589476.hijack.authority.AuthorityHealthStore
+                    .asClientMap().clear();
+        } catch (Throwable ignored) {
+            // 清理失败不影响断开流程
         }
     }
 
@@ -639,33 +645,19 @@ public class ModClientForgeEvents {
     }
 
     /**
-     * 客户端界面强制恢复（本轮新增）：受保护玩家每 tick 关闭死亡界面与非白名单界面。
+     * 客户端界面强制恢复：受保护玩家每 tick 只关闭<b>死亡界面</b>。
      *
-     * <p>白名单保留：命令面板、容器界面、聊天、暂停界面；死亡界面与其它界面一律关闭，
-     * 防止死亡流程残留的界面卡住控制权。只对受保护玩家生效。
+     * <p>历史：这里曾经维护"白名单"（命令面板/机制面板/容器/聊天/暂停），白名单之外的界面每 tick
+     * 一律关闭——结果把<b>其它模组的 GUI</b>（以及任何新界面）也一起关掉了（"除了背包和 Esc 都打不开"）。
+     * 现在只拦截死亡界面：死亡流程残留的 DeathScreen 会卡住控制权，必须关；其它界面一律不碰。
+     * 只对受保护玩家生效。
      */
-    // [DEFENSE-MARK] 防御：每 tick 关闭死亡界面与非白名单界面。
+    // [DEFENSE-MARK] 防御：每 tick 只关闭死亡界面（其它界面不再拦截）。
     private static void forceClientScreenRecovery(Minecraft mc) {
         if (mc.player == null || !SwordGuard.isProtected(mc.player)) {
             return;
         }
-        Screen screen = mc.screen;
-        if (screen == null) {
-            return;
-        }
-        // 死亡界面直接关闭。
-        if (screen instanceof DeathScreen) {
-            safeCloseScreen(mc);
-            return;
-        }
-        // 非白名单界面强制关闭。机制面板是本轮新增的界面，必须在这里登记，
-        // 否则受保护玩家一打开就会被每 tick 关掉。
-        boolean allow = screen instanceof CommandPanelScreen
-                || screen instanceof MechanicPanelScreen
-                || screen instanceof AbstractContainerScreen
-                || screen instanceof ChatScreen
-                || screen instanceof PauseScreen;
-        if (!allow) {
+        if (mc.screen instanceof DeathScreen) {
             safeCloseScreen(mc);
         }
     }

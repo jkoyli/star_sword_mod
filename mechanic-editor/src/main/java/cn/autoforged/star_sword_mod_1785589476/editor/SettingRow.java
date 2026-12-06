@@ -7,6 +7,8 @@ import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JSpinner;
+import javax.swing.SpinnerNumberModel;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Container;
@@ -14,7 +16,10 @@ import java.awt.Dimension;
 import java.awt.Font;
 
 /**
- * 一行开关：左侧勾选框，右侧两行文字（名字 + 人话说明），整行悬停都显示详细说明。
+ * 一行开关：左侧控件，右侧两行文字（名字 + 人话说明），整行悬停都显示详细说明。
+ *
+ * <p>控件按类型分叉：开关是勾选框，数值项（范围半径/投射物溅射）是数字框
+ * （{@link JSpinner}，区间与步长来自 {@link SettingsCatalog.Def}）。
  *
  * <p>照搬自 stardome-editor 的 {@code FieldRow} 的三条经验（美术部分不要）：
  * <ul>
@@ -28,19 +33,32 @@ final class SettingRow extends JPanel {
 
     private final SettingsCatalog.Def def;
     private final JCheckBox box;
+    private final JSpinner spinner;
 
-    SettingRow(SettingsCatalog.Def def, boolean selected) {
+    SettingRow(SettingsCatalog.Def def, Object value) {
         this.def = def;
         setLayout(new BorderLayout(8, 0));
         setOpaque(false);
         setAlignmentX(Component.LEFT_ALIGNMENT);
-        setBorder(BorderFactory.createEmptyBorder(4, 6, 4, 6));
+        // 子项缩进：父项关掉时子项仍然可以单独勾选（父子是"集"，不是"与"）。
+        int indent = def.parent == null ? 6 : 6 + 16;
+        setBorder(BorderFactory.createEmptyBorder(4, indent, 4, 6));
 
-        box = new JCheckBox();
-        box.setOpaque(false);
-        box.setSelected(selected);
-        box.setFont(box.getFont().deriveFont(Font.PLAIN, 12f));
-        add(box, BorderLayout.WEST);
+        if (def.numeric) {
+            this.box = null;
+            this.spinner = new JSpinner(new SpinnerNumberModel(
+                    SettingsFile.asDouble(value, def.numDefault), def.numMin, def.numMax, def.numStep));
+            this.spinner.setEditor(new JSpinner.NumberEditor(this.spinner, "0.##"));
+            this.spinner.setPreferredSize(new Dimension(64, 22));
+            add(this.spinner, BorderLayout.WEST);
+        } else {
+            this.spinner = null;
+            this.box = new JCheckBox();
+            this.box.setOpaque(false);
+            this.box.setSelected(SettingsFile.asBoolean(value, def.defaultValue));
+            this.box.setFont(this.box.getFont().deriveFont(Font.PLAIN, 12f));
+            add(this.box, BorderLayout.WEST);
+        }
 
         JPanel text = new JPanel();
         text.setOpaque(false);
@@ -88,18 +106,41 @@ final class SettingRow extends JPanel {
         return def;
     }
 
-    boolean isSelected() {
+    /** 当前值：开关是 Boolean，数值项是 Double。 */
+    Object value() {
+        if (def.numeric) {
+            Object raw = spinner.getValue();
+            return raw instanceof Number n ? (Object) n.doubleValue() : (Object) def.numDefault;
+        }
         return box.isSelected();
     }
 
+    /** 回填值（读文件 / 切换实例时用）。 */
+    void setValue(Object value) {
+        if (def.numeric) {
+            spinner.setValue(SettingsFile.asDouble(value, def.numDefault));
+        } else {
+            box.setSelected(SettingsFile.asBoolean(value, def.defaultValue));
+        }
+    }
+
+    boolean isSelected() {
+        return SettingsFile.asBoolean(value(), def.defaultValue);
+    }
+
     void setSelected(boolean value) {
-        box.setSelected(value);
+        setValue(value);
     }
 
     /** 全服项在编辑器里也允许先调（真正的 op 校验在进服后由服务端做）。 */
     @Override
     public void setEnabled(boolean enabled) {
         super.setEnabled(enabled);
-        box.setEnabled(enabled);
+        if (box != null) {
+            box.setEnabled(enabled);
+        }
+        if (spinner != null) {
+            spinner.setEnabled(enabled);
+        }
     }
 }

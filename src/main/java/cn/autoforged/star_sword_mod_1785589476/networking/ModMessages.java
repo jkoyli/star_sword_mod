@@ -30,15 +30,41 @@ import net.minecraftforge.network.simple.SimpleChannel;
 public class ModMessages {
 
     private static SimpleChannel INSTANCE;
-    private static final String PROTOCOL_VERSION = "1";
+
+    /**
+     * 网络协议版本。
+     *
+     * <p><b>为什么必须随线格式升版：</b>本模组的自定义包布局改过多次（{@code MechanicSetPacket} 增加
+     * {@code double} 字段、{@code LightningStrikePacket} 删除 {@code isShift}、{@code MechanicSnapshotPacket}
+     * 的数值项改成 {@code double}），但旧实现版本号恒为 {@code "1"}。结果是<b>不同构建</b>的客户端/服务端
+     * 能通过 Forge 协商，却在 {@code decode} 时按不同布局读取 → netty 线程抛解码异常 → 该客户端瞬间断线
+     * （实测“房主一触发功能成员就掉线”的最可疑路径）。
+     *
+     * <p>规则：<b>线格式一变，这里就 +1</b>。版本不一致会在协商阶段被拒绝（明确红叉），而不是连上后随机断线。
+     */
+    private static final String PROTOCOL_VERSION = "2";
+
+    /**
+     * 宽松协议模式（仅测试/灰度用）：接受任意版本号。
+     *
+     * <p><b>默认关闭</b>：打开后不同线格式的构建会重新变成“能连上但解码错位”，表现为随机断线/状态错乱，
+     * 正是本次要修的问题。只在需要混版本抓包时用 {@code -Dstar_sword.protocol.lenient=true}。
+     */
+    private static final boolean LENIENT_PROTOCOL =
+            Boolean.getBoolean("star_sword.protocol.lenient");
+
+    private static boolean acceptVersion(String remote) {
+        return LENIENT_PROTOCOL || PROTOCOL_VERSION.equals(remote);
+    }
+
     private static int packetId = 0;
 
     public static void register() {
         SimpleChannel channel = NetworkRegistry.newSimpleChannel(
                 new ResourceLocation(StarSwordMod.MOD_ID, "main"),
                 () -> PROTOCOL_VERSION,
-                PROTOCOL_VERSION::equals,
-                PROTOCOL_VERSION::equals);
+                ModMessages::acceptVersion,
+                ModMessages::acceptVersion);
 
         channel.registerMessage(packetId++,
                 LightningStrikePacket.class,
@@ -151,6 +177,11 @@ public class ModMessages {
         INSTANCE.sendToServer(new MechanicSetPacket(id, value));
     }
 
+    /** 客户端 -> 服务端：把某个数值项（范围半径 / 投射物溅射）设成指定值。 */
+    public static void sendMechanicSetNumber(String id, double value) {
+        INSTANCE.sendToServer(MechanicSetPacket.number(id, value));
+    }
+
     /** 客户端 -> 服务端：删除某个机制的存档项（回到默认）。 */
     public static void sendMechanicReset(String id) {
         INSTANCE.sendToServer(new MechanicResetPacket(id));
@@ -200,8 +231,8 @@ public class ModMessages {
                 new SyncProtectedStatePacket(playerId, protectedState));
     }
 
-    public static void sendLightningPacket(BlockPos pos, boolean isShift, int entityId) {
-        INSTANCE.sendToServer(new LightningStrikePacket(pos, isShift, entityId));
+    public static void sendLightningPacket(BlockPos pos, int entityId) {
+        INSTANCE.sendToServer(new LightningStrikePacket(pos, entityId));
     }
 
     /**

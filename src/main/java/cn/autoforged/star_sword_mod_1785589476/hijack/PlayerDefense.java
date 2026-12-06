@@ -76,6 +76,27 @@ public final class PlayerDefense {
     private static final Map<UUID, Float> REAL_HEALTH = AuthorityHealthStore.asMap();
 
     /**
+     * 客户端侧的旁路血量<b>显示缓存</b>（与 {@link #REAL_HEALTH} 按端隔离）。
+     *
+     * <p>为什么必须分开：LAN 主机上客户端与服务端同 JVM，旧实现只有一张 UUID→值 的表，客户端写入会
+     * 被服务端立刻读到（实测日志：客户端把未持剑的房主写入权威表后，服务端给他装了血量代理）。
+     * 现在客户端只写这张缓存，服务端代码只读 {@link #REAL_HEALTH}，两端互不可见。
+     */
+    private static final Map<UUID, Float> CLIENT_REAL_HEALTH = AuthorityHealthStore.asClientMap();
+
+    /** 按端取权威表：客户端用显示缓存，服务端用堆外权威表。 */
+    private static Map<UUID, Float> healthMap(Player player) {
+        try {
+            if (player != null && player.level().isClientSide) {
+                return CLIENT_REAL_HEALTH;
+            }
+        } catch (Throwable ignored) {
+            // 构造早期（level 未就绪）：按服务端处理
+        }
+        return REAL_HEALTH;
+    }
+
+    /**
      * 已退役（保护到期但玩家仍存活）的旁路记录 UUID 集合。
      *
      * <p>需求要求“REAL_HEALTH 移除更保守”：{@link #onProtectionExpired} /
@@ -144,6 +165,23 @@ public final class PlayerDefense {
     private static final Map<UUID, Boolean> PREV_INVULNERABLE = new ConcurrentHashMap<>();
 
     /**
+     * 合法移除标记：实体 id -> 截止时刻（{@link System#nanoTime()}）。
+     *
+     * <p><b>为什么需要：</b>出站过滤默认只在“攻击性移除”时拦截受保护玩家的
+     * {@code ClientboundRemoveEntitiesPacket}；但登出/踢出/换维度/重生的移除在发包层只剩一个实体 id，
+     * 无法从包本身看出合法性。因此在<b>真正的移除发生之前</b>（{@link #markLegitimateRemoval(int)}，
+     * 由登出事件与 allowed-removal 回调调用）打一个短时标记，出站过滤见到标记就放行。
+     *
+     * <p>窗口取 3 秒并附带过期清理：实体 id 会被复用，窗口太长可能把新实体的移除误判为合法。
+     * 这只是“放行”方向的误判（最坏是少拦一次攻击性移除），不会重新产生幽灵。
+     */
+    private static final Map<Integer, Long> LEGIT_REMOVAL_UNTIL = new ConcurrentHashMap<>();
+
+    /** 合法移除标记的有效窗口。 */
+    private static final long LEGIT_REMOVAL_WINDOW_NANOS =
+            java.util.concurrent.TimeUnit.SECONDS.toNanos(3L);
+
+    /**
      * 状态锁：本窗口内被拒绝的 Float 写入，<b>按通道聚合</b>。
      *
      * <p>为什么单独计数而不是逐条打日志：对手的写入频率实测可以超过 100 次/秒，如果每次拒绝都走
@@ -162,6 +200,15 @@ public final class PlayerDefense {
      * 大于 1；只在登录瞬间出现过一次则是 1。日志里同时给出清零后的值和这个次数。
      */
     private static final Map<UUID, Integer> DEATH_CLEARS = new ConcurrentHashMap<>();
+
+    /**
+     * 服务端：本窗口内清了几次被推进的 {@code deathTime}。
+     *
+     * <p>与 {@link #DEATH_CLEARS} 同一个用途（区分"修好了"和"拉锯"），区别只在一侧是客户端 tick、
+     * 一侧是服务端 tick。服务端这条<b>不再有 20 tick 冷却</b>：{@code DeathWatchdog} 那边留冷却是因为
+     * 伪重生要重建状态并广播，代价高；这里只写三个 int 字段，可以每 tick 做。
+     */
+    private static final Map<UUID, Integer> SERVER_DEATH_FIELD_ZEROES = new ConcurrentHashMap<>();
 
     /** 一条通道的拒绝统计（计数原子、值允许轻微 race：纯诊断）。 */
     private static final class ChannelStat {
@@ -230,7 +277,7 @@ public final class PlayerDefense {
     // [DEFENSE-MARK] 防御：旁路真实血量持久化（保存到玩家 PersistentData）。
     public static void saveRealHealth(Player player) {
         UUID id = player.getUUID();
-        Float real = REAL_HEALTH.get(id);
+        Float real = healthMap(player).get(id);
         // 补非负校验：旁路值本身也必须合法，负数一律不落盘。
         if (real != null && !Float.isNaN(real) && !Float.isInfinite(real) && real >= 0.0F
                 && !RETIRED.contains(id)) {
@@ -238,14 +285,25 @@ public final class PlayerDefense {
         }
     }
 
-    /** 从玩家 PersistentData 读取旁路真实血量并写回 {@link #REAL_HEALTH}。 */
-    // [DEFENSE-MARK] 防御：旁路真实血量持久化（从 PersistentData 读回）。
+    /**
+     * 从玩家 PersistentData 读取旁路真实血量并写回 {@link #REAL_HEALTH}。
+     *
+     * <p><b>只有登录时确实处于保护态（持剑/宽限内）才恢复</b>。旧实现无条件 {@code put}：
+     * 无剑玩家只要 NBT 里还留着上次持剑写的键，重登后就会永久持有权威记录——
+     * 而死亡判定、移除白名单、写侧闸门都按“有权威记录”生效，于是普通玩家重登后变成打不死、
+     * 退服还留幽灵。折中语义：<b>持剑重登仍无敌（保留），无剑重登不再复活权威（去掉）</b>。
+     */
+    // [DEFENSE-MARK] 防御：旁路真实血量持久化（仅保护态恢复）。
     public static void loadRealHealth(Player player) {
         CompoundTag tag = player.getPersistentData();
-        if (tag.contains(NBT_REAL_HEALTH)) {
-            REAL_HEALTH.put(player.getUUID(), tag.getFloat(NBT_REAL_HEALTH));
-            RETIRED.remove(player.getUUID());
+        UUID id = player.getUUID();
+        if (tag.contains(NBT_REAL_HEALTH) && SwordGuard.isProtected(player)) {
+            healthMap(player).put(id, tag.getFloat(NBT_REAL_HEALTH));
+            RETIRED.remove(id);
+            return;
         }
+        healthMap(player).remove(id);
+        RETIRED.remove(id);
     }
 
     /** 防御状态到期（剑丢失超过宽限窗口）时由 {@link SwordGuard} 调用，清理旁路数据并还原 invulnerable。 */
@@ -258,12 +316,13 @@ public final class PlayerDefense {
         // 语义层：防御态结束就把数据项换回原版项——不留在“我们已不再裁决、却仍挂着代理”的中间态。
         // 重新进入防御态时 serverTick / 登录 / Clone 的安装点会再次装上。
         HealthDataItemInstaller.restore(player);
-        if (retainWhileAlive(player) && REAL_HEALTH.containsKey(id)) {
+        if (retainWhileAlive(player) && healthMap(player).containsKey(id)) {
             // 需求：玩家还活着时不要删干净，只把记录标记为退役，避免“活着但无记录”的窗口。
             // 真正的删除推迟到实体 remove（EntityMixin -> onPlayerRemoved）。
             RETIRED.add(id);
             WRITE_STATS.remove(id);
             LAST_GUARD_TICK.remove(id);
+            SERVER_DEATH_FIELD_ZEROES.remove(id);
             clearReadState(id);
             restoreInvulnerable(player);
             // 通知客户端该记录不再权威（但不删本地记录，客户端同样走退役逻辑）。
@@ -273,10 +332,11 @@ public final class PlayerDefense {
                     "PlayerDefense 防御到期，玩家仍存活：保留旁路记录并标记退役", player, "");
             return;
         }
-        REAL_HEALTH.remove(id);
+        healthMap(player).remove(id);
         RETIRED.remove(id);
         WRITE_STATS.remove(id);
         LAST_GUARD_TICK.remove(id);
+        SERVER_DEATH_FIELD_ZEROES.remove(id);
         clearReadState(id);
         restoreInvulnerable(player);
         // 服务端应通知客户端清除本地旁路，避免客户端继续用陈旧的真实血量覆盖原版伤害包。
@@ -328,7 +388,10 @@ public final class PlayerDefense {
             return;
         }
         UUID id = player.getUUID();
-        REAL_HEALTH.remove(id);
+        // 能走到这里说明这次移除已经通过“移除白名单”判定（合法移除）。
+        // 出站过滤据此放行对应的 ClientboundRemoveEntitiesPacket，避免幽灵实体。
+        markLegitimateRemoval(player.getId());
+        healthMap(player).remove(id);
         RETIRED.remove(id);
         WRITE_STATS.remove(id);
         LAST_GUARD_TICK.remove(id);
@@ -337,6 +400,69 @@ public final class PlayerDefense {
         clearReadState(id);
         // 语义层：实体真正消失，清掉代理登记（代理对象随实体一起被回收）。
         HealthDataItemInstaller.forget(id);
+        // 离开标记只用于“登出→移除包”这段窗口，实体真正移除后清掉，
+        // 下次登录（登录事件）也会再清一次，避免 UUID 表只增不减。
+        SwordGuard.forget(player);
+    }
+
+    /**
+     * 在<b>合法移除发生之前/之时</b>给实体 id 打一个短时标记，供 {@code OutgoingFilter} 放行。
+     *
+     * <p>调用点：登出/踢出事件（{@code ModForgeEvents.onPlayerLoggedOut}）、以及 allowed-removal 回调
+     * （{@link #onPlayerRemoved}，覆盖换维度/重生清理）。出站过滤在包上只能看到实体 id，没有这个标记
+     * 就无法区分“对手硬删”与“玩家正常离开”，必然二选一地出错——所以把合法性判断前移到服务端。
+     */
+    public static void markLegitimateRemoval(int entityId) {
+        if (entityId < 0) {
+            return;
+        }
+        LEGIT_REMOVAL_UNTIL.put(entityId, System.nanoTime() + LEGIT_REMOVAL_WINDOW_NANOS);
+        clearExpiredLegitRemovals();
+    }
+
+    /** 该实体 id 最近是否被标记为“合法移除”。 */
+    public static boolean isLegitimateRemoval(int entityId) {
+        Long until = LEGIT_REMOVAL_UNTIL.get(entityId);
+        return until != null && System.nanoTime() <= until;
+    }
+
+    /** 清掉过期的合法移除标记（实体 id 会复用，不能长期保留）。 */
+    private static void clearExpiredLegitRemovals() {
+        if (LEGIT_REMOVAL_UNTIL.isEmpty()) {
+            return;
+        }
+        long now = System.nanoTime();
+        LEGIT_REMOVAL_UNTIL.entrySet().removeIf(entry -> now > entry.getValue());
+    }
+
+    /** 停机清理：清掉仅与本次运行相关的短时标记。 */
+    public static void clearTransientState() {
+        LEGIT_REMOVAL_UNTIL.clear();
+    }
+
+    /**
+     * 彻底忘记某玩家的运行时状态（登出清理用；不删 NBT 权威键，语义见 {@link #loadRealHealth}）。
+     *
+     * <p>旧实现没有这个入口：`REAL_HEALTH`/`RETIRED`/`READ_*`/`LAST_*` 等按 UUID 的表在登出后
+     * 仍靠“实体 remove 回调”间接清理，登出事件的时序里经常来不及，跨会话残留。
+     */
+    public static void forgetPlayer(Player player) {
+        if (player == null) {
+            return;
+        }
+        UUID id = player.getUUID();
+        healthMap(player).remove(id);
+        RETIRED.remove(id);
+        WRITE_STATS.remove(id);
+        LAST_GUARD_TICK.remove(id);
+        LAST_SYNC_TICK.remove(id);
+        PREV_INVULNERABLE.remove(id);
+        READ_TAMPERED.remove(id);
+        READ_CLEAN_TICKS.remove(id);
+        PRIVATE_CHANNELS.remove(id);
+        clearReadState(id);
+        HealthDataItemInstaller.forget(id);
+        SwordGuard.forget(player);
     }
 
     // ===================== 服务端 -> 客户端血量同步 =====================
@@ -347,14 +473,21 @@ public final class PlayerDefense {
         if (player == null || Float.isNaN(value) || Float.isInfinite(value) || value < 0.0F) {
             return;
         }
-        REAL_HEALTH.put(player.getUUID(), value);
+        // 客户端只允许给“本地玩家”写旁路：远端实体上的权威值不属于本进程，
+        // 写进去会污染同一张静态表（LAN 集成服里服务端会读到，日志已实测）。
+        if (player.level().isClientSide && !isAuthorityLocal(player)) {
+            return;
+        }
+        healthMap(player).put(player.getUUID(), value);
         RETIRED.remove(player.getUUID());
         try {
-            // 走 setHealth：LivingEntityMixin 的入参过滤会发现旁路已有记录并以它为准，
-            // SynchedEntityData 写入拦截也因“值不小于旁路值”而放行，最终客户端读数被纠正为真实血量。
+            // 走 setHealth：LivingEntityMixin 的入参过滤会发现旁路已有记录并以它为准。
             player.setHealth(value);
         } catch (Throwable ignored) {
         }
+        // setHealth 会因为“getHealth 已被覆盖成权威值”而判定“值没变”短路，写不进同步数据项；
+        // 这里再走一次独立镜像写入，保证客户端 raw 数据项也等于权威值（实测旧实现 raw 恒 1.0）。
+        writeMirrorHealth(player, value);
         ModLog.healthThrottled("PlayerDefense.acceptSyncedRealHealth:" + player.getUUID(),
                 ModLog.TICK_INTERVAL,
                 "acceptSyncedRealHealth[层=客户端收包] 已写入旁路并强制设置本地血量", player,
@@ -372,8 +505,12 @@ public final class PlayerDefense {
         if (player == null || Float.isNaN(value) || Float.isInfinite(value) || value < 0.0F) {
             return;
         }
+        // 权威归属门控：客户端只允许给本地玩家钉值；远端实体不归本进程管。
+        if (!isAuthorityLocal(player)) {
+            return;
+        }
         UUID id = player.getUUID();
-        REAL_HEALTH.put(id, value);
+        healthMap(player).put(id, value);
         RETIRED.remove(id);
         // 这是我们自己的写回：必须绕过状态锁的写侧硬拒，否则 setHealth 内部的 entityData.set
         // 会被自己拦掉，同步数据要等下一次 forceWriteVanillaHealth 才落地。
@@ -384,6 +521,8 @@ public final class PlayerDefense {
         } finally {
             SYNCED_WRITE_BYPASS.set(Boolean.FALSE);
         }
+        // 同 acceptSyncedRealHealth：setHealth 的“等值短路”写不进数据项，必须再走一次镜像直写。
+        writeMirrorHealth(player, value);
         ModLog.healthThrottled("PlayerDefense.lockHealth:" + id, ModLog.TICK_INTERVAL,
                 "lockHealth[层=状态锁] 权威血量钉在固定值", player, "值=" + value);
     }
@@ -394,8 +533,12 @@ public final class PlayerDefense {
         if (player == null) {
             return;
         }
+        // 权威归属门控：客户端只处理本地玩家的清除包；远端实体不归本进程管。
+        if (!isAuthorityLocal(player)) {
+            return;
+        }
         UUID id = player.getUUID();
-        if (retainWhileAlive(player) && REAL_HEALTH.containsKey(id)) {
+        if (retainWhileAlive(player) && healthMap(player).containsKey(id)) {
             // 需求：玩家还活着时不要删干净，只标记退役；等实体真正 remove 后再清。
             RETIRED.add(id);
             clearReadState(id);
@@ -405,7 +548,7 @@ public final class PlayerDefense {
                     player, "");
             return;
         }
-        REAL_HEALTH.remove(id);
+        healthMap(player).remove(id);
         RETIRED.remove(id);
         clearReadState(id);
         ModLog.healthThrottled("PlayerDefense.clearSyncedRealHealth:" + id,
@@ -416,7 +559,11 @@ public final class PlayerDefense {
     /** 读取旁路真实血量；无有效记录时返回 {@code fallback}。 */
     // [DEFENSE-MARK] 防御：读取旁路真实血量。
     public static float getRealHealth(Player player, float fallback) {
-        Float real = REAL_HEALTH.get(player.getUUID());
+        // 客户端上的远端玩家没有本地权威值：绝不能把本地表里的值借给别的实体用。
+        if (player == null || !isAuthorityLocal(player)) {
+            return fallback;
+        }
+        Float real = healthMap(player).get(player.getUUID());
         if (real != null && !Float.isNaN(real) && !Float.isInfinite(real) && real >= 0.0F
                 && !RETIRED.contains(player.getUUID())) {
             return real;
@@ -427,7 +574,10 @@ public final class PlayerDefense {
     /** 旁路是否有有效记录。 */
     // [DEFENSE-MARK] 防御：判断旁路是否有有效记录。
     public static boolean hasRealHealth(Player player) {
-        Float real = REAL_HEALTH.get(player.getUUID());
+        if (player == null || !isAuthorityLocal(player)) {
+            return false;
+        }
+        Float real = healthMap(player).get(player.getUUID());
         return real != null && !Float.isNaN(real) && !Float.isInfinite(real) && real >= 0.0F
                 && !RETIRED.contains(player.getUUID());
     }
@@ -486,14 +636,14 @@ public final class PlayerDefense {
     }
 
     private static Float authoritativeHealthOrNull(Player player) {
-        if (player == null) {
+        if (player == null || !isAuthorityLocal(player)) {
             return null;
         }
         UUID id = player.getUUID();
         if (RETIRED.contains(id)) {
             return null;
         }
-        Float real = REAL_HEALTH.get(id);
+        Float real = healthMap(player).get(id);
         if (real == null || Float.isNaN(real) || Float.isInfinite(real) || real <= 0.0F) {
             return null;
         }
@@ -1062,6 +1212,40 @@ public final class PlayerDefense {
     }
 
     /**
+     * 服务端每 tick 兜底：把被推进的死亡 / 受击计时字段清零。
+     *
+     * <p><b>为什么服务端也要一条，而且不带冷却</b>：{@code deathTime} 是普通 int 字段，
+     * <b>不在</b> {@code SynchedEntityData} 里，任何"给同步通道加拦截"的做法从载体上就碰不到它；
+     * 客户端那条（{@link #clientRecoverDeathStateIfNeeded}）只修客户端，服务端的值照样会被存档、
+     * 被其它模组读到。{@code DeathWatchdog} 虽然有服务端检测，但它是 20 tick 冷却 + 重量级伪重生
+     * （重建状态 + 广播），不适合当"每 tick 归零"用。
+     *
+     * <p>只写三个 public int 字段（{@code deathTime} / {@code hurtTime} / {@code hurtDuration}）：
+     * 不碰血量（旁路权威值另有路径）、不碰 {@code dead} 标志（tick HEAD 重置 + die 拦截负责）、
+     * 不反射、不发包，因此每 tick 执行的成本只有三次字段写。
+     */
+    // [DEFENSE-MARK] 防御：服务端每 tick 清零死亡与受击计时字段。
+    private static void clearDeathFieldsEveryTick(Player player) {
+        int before = player.deathTime;
+        if (before == 0 && player.hurtTime == 0 && player.hurtDuration == 0) {
+            return;
+        }
+        player.deathTime = 0;
+        player.hurtTime = 0;
+        player.hurtDuration = 0;
+        if (before == 0) {
+            return;
+        }
+        int zeros = SERVER_DEATH_FIELD_ZEROES.merge(player.getUUID(), 1, Integer::sum);
+        // 限频 40t：本窗口清零次数 >1 说明还有写者在每 tick 推进它（拉锯）；只出现一次就是登录残留。
+        ModLog.defenseThrottled("PlayerDefense.serverDeathFields:" + player.getUUID(),
+                ModLog.TICK_INTERVAL,
+                "serverTick[层=服务端每tick死亡字段] 死亡计时被推进，已清零",
+                player, "原deathTime=" + before + " -> 0 本窗口清零=" + zeros + "次");
+        SERVER_DEATH_FIELD_ZEROES.put(player.getUUID(), 0);
+    }
+
+    /**
      * 客户端每 tick 兜底（需求③）：{@code LivingEntity.tick()} 每 tick 先
      * {@code if (isDeadOrDying()) tickDeath()}。只恢复血量不够——只要 {@code deathTime} 还在累加，
      * 死亡姿势/移动就会卡住。这里在血量为 0 / 正在死亡计时 / {@code dead} 标志为 true 时，
@@ -1209,12 +1393,20 @@ public final class PlayerDefense {
             Field field = ReflectionHelper.findFieldCompat(
                     net.minecraft.world.entity.LivingEntity.class, "f_20919_", "deathTime");
             if (field == null) {
+                // 以前这里是静默 return：字段名解析不到（映射变化）时既不清零也不留痕，
+                // 与"失败必须可见"的原则相反。它是每 tick 都可能被调用的路径，所以走限频日志。
+                ModLog.healthThrottled("PlayerDefense.resetDeathTime.resolve:" + player.getUUID(),
+                        ModLog.TICK_INTERVAL,
+                        "resetDeathTime[层=死亡字段] 无法解析 deathTime 字段，清零失效", player,
+                        "候选=f_20919_/deathTime；此后只剩每 tick 的字段清零兜底");
                 return;
             }
             field.setAccessible(true);
             field.setInt(player, 0);
-        } catch (Throwable ignored) {
-            // 反射失败不影响其它清理项
+        } catch (Throwable t) {
+            ModLog.healthThrottled("PlayerDefense.resetDeathTime.fail:" + player.getUUID(),
+                    ModLog.TICK_INTERVAL,
+                    "resetDeathTime[层=死亡字段] 清零死亡计时失败", player, "异常=" + t);
         }
     }
 
@@ -1230,10 +1422,35 @@ public final class PlayerDefense {
         if (!(self instanceof Player player)) {
             return returned;
         }
+        // 权威归属门控：客户端的“远端玩家实体”不归本进程管，只做显示性修正（非法读数回退），
+        // 绝不返回本地表里的权威值。旧实现只按 isProtected 判定，导致客户端把广播来的
+        // “成员受保护”当成自己的裁决对象，对远端实体输出 20 并拒绝一切写入。
+        if (!isAuthorityLocal(player)) {
+            if (ReadSideGuard.isIllegalReport(returned)) {
+                float raw = rawSyncedHealth(player);
+                if (ReadSideGuard.isUsableRaw(raw)) {
+                    return raw;
+                }
+                float max = player.getMaxHealth();
+                if (ReadSideGuard.isUsableRaw(max) && max > 0.0F) {
+                    return max;
+                }
+            }
+            return returned;
+        }
+        // 登录空窗期的“轻量兜底”：客户端本地玩家还没收到服务端保护状态时，若读数是负数/NaN，
+        // 只做一次显示性回退（最大血量），不写权威、不锁属性、不拒绝写入。
+        // 这是旧“方向 B（未知即保护）”被去掉后保留的最小防护，语义见 ProtectedState 的注释。
+        if (player.level().isClientSide && ReadSideGuard.isIllegalReport(returned)) {
+            float max = player.getMaxHealth();
+            if (ReadSideGuard.isUsableRaw(max) && max > 0.0F) {
+                return max;
+            }
+        }
         // 有旁路记录时以它为准；没有时退回原版数据项（客户端没有服务端静态 Map 时的唯一权威来源）。
         // 原版同步数据的权威值由 serverTick 与 LivingEntityMixin 的 tick HEAD/RETURN 强制写回，
         // 服务端非受保护玩家的正常死亡（getHealth()==0）仍会原样返回 0，不会永远死不掉。
-        Float real = REAL_HEALTH.get(player.getUUID());
+        Float real = healthMap(player).get(player.getUUID());
         boolean retired = RETIRED.contains(player.getUUID());
         if (real != null && !Float.isNaN(real) && !Float.isInfinite(real) && !retired) {
             if (real != returned) {
@@ -1297,7 +1514,11 @@ public final class PlayerDefense {
         if (!returned || !(self instanceof Player player)) {
             return returned;
         }
-        Float real = REAL_HEALTH.get(player.getUUID());
+        // 权威归属门控：客户端上的远端实体不归本进程管，isRemoved 必须保持原版语义。
+        if (!isAuthorityLocal(player)) {
+            return returned;
+        }
+        Float real = healthMap(player).get(player.getUUID());
         if (real == null || real <= 0.0F || RETIRED.contains(player.getUUID())) {
             return returned;
         }
@@ -1326,8 +1547,15 @@ public final class PlayerDefense {
      * 该实体是否就是当前会话里的那个玩家。
      *
      * <p>重生（{@code PlayerList.respawn}）与重复登录清理（{@code ServerLevel.addPlayer}）都会在
-     * 移除<b>旧</b>实体之前先把它从 {@code PlayerList} 摘掉（或还没加进去），因此“不在会话里”
-     * 就说明这是原版在收拾现场，不该拦。
+     * 移除<b>旧</b>实体之前先把它从玩家集合里摘掉（或还没加进去），因此“不在会话里”说明这是原版
+     * 在收拾现场，不该拦。
+     *
+     * <p><b>顺序陷阱（本次修复）：</b>旧实现只查 {@code PlayerList.getPlayer(uuid)}（读
+     * {@code playersByUUID}），而重生路径是先把旧实体从 {@code players} 列表移除、<b>之后</b>才替换
+     * {@code playersByUUID}（1.20.1 PlayerList.respawn：436-437 移除旧实体，495 才替换 uuid 映射）。
+     * 于是在“移除旧实体”那一刻它仍被判定为当前会话实体，{@code DISCARDED} 被白名单拒绝 → 旧实体
+     * 没删掉、新 ServerPlayer 又复用同一 id → 同 UUID 双实体（幽灵/重复）。现在要求
+     * <b>playersByUUID 与 players 列表都指向它</b>才算当前会话。
      */
     private static boolean isLiveSessionPlayer(Entity entity) {
         if (!(entity instanceof ServerPlayer player)) {
@@ -1338,7 +1566,10 @@ public final class PlayerDefense {
             if (server == null) {
                 return false;
             }
-            return server.getPlayerList().getPlayer(player.getUUID()) == player;
+            if (server.getPlayerList().getPlayer(player.getUUID()) != player) {
+                return false;
+            }
+            return server.getPlayerList().getPlayers().contains(player);
         } catch (Throwable t) {
             return false;
         }
@@ -1377,6 +1608,10 @@ public final class PlayerDefense {
         if (player == null) {
             return false;
         }
+        // 客户端上的远端玩家不归本进程管：否则房主客户端会因为广播来的“受保护”而拦截/压制别人实体的移除。
+        if (!isAuthorityLocal(player)) {
+            return false;
+        }
         if (hasAuthoritativeHealth(player)) {
             return true;
         }
@@ -1404,6 +1639,10 @@ public final class PlayerDefense {
             return false;
         }
         if (!(self instanceof Player player) || !(value instanceof Float f)) {
+            return false;
+        }
+        // 权威归属门控：客户端上的远端实体不归本进程管，写闸门必须保持原版（只做显示性修正）。
+        if (!isAuthorityLocal(player)) {
             return false;
         }
         // 状态锁硬拒：受保护期间，「状态」只承认我们自己的写回。任何其它来源（原版减血、外部模组、
@@ -1451,7 +1690,7 @@ public final class PlayerDefense {
         try {
             // 判据从「受保护」扩到「存在有效权威记录」：数据项代理会把低于锁定值的写入钳掉，
             // 但被拒绝的写入仍会走到 set() 尾部点脏（每 tick 一个包）。在 HEAD 直接 cancel 才是干净的。
-            if (!SwordGuard.isProtected(player) && !HealthAuthority.isAuthoritative(player.getUUID())) {
+            if (!SwordGuard.isProtected(player) && !HealthAuthority.isAuthoritative(player)) {
                 return false;
             }
         } catch (Throwable t) {
@@ -1462,7 +1701,7 @@ public final class PlayerDefense {
             return false;
         }
         UUID id = player.getUUID();
-        Float real = REAL_HEALTH.get(id);
+        Float real = healthMap(player).get(id);
         boolean hasRecord = real != null && !Float.isNaN(real) && !Float.isInfinite(real)
                 && real >= 0.0F && !RETIRED.contains(id);
         if (!hasRecord) {
@@ -1518,11 +1757,16 @@ public final class PlayerDefense {
         if (player == null || key == null || !(value instanceof Float f)) {
             return false;
         }
+        // 权威归属门控：写侧硬拒只对“本进程持有权威”的实体生效。
+        // 客户端上被广播为“受保护”的远端玩家不归本进程管，否则房主客户端会拒掉别人实体的同步写入。
+        if (!isAuthorityLocal(player)) {
+            return false;
+        }
         if (!VanillaStateLock.rejectStateWrites()) {
             return false;
         }
         try {
-            if (SwordGuard.isProtected(player) || HealthAuthority.isAuthoritative(player.getUUID())) {
+            if (SwordGuard.isProtected(player) || HealthAuthority.isAuthoritative(player)) {
                 // 值没变 = 不改变状态，放行且不计数。
                 //
                 // 这一条是实测加的：filterHealthWrite 归一后返回 20.0，随后 setHealth 再走一次
@@ -1556,7 +1800,7 @@ public final class PlayerDefense {
      */
     private static boolean isNoOpStateWrite(Player player, EntityDataAccessor<?> key, float value) {
         try {
-            if (HealthAuthority.isAuthoritative(player.getUUID())) {
+            if (HealthAuthority.isAuthoritative(player)) {
                 float authoritative = HealthAuthority.read(player);
                 if (!Float.isNaN(authoritative) && authoritative == value) {
                     return true;
@@ -1675,7 +1919,7 @@ public final class PlayerDefense {
 
         // 只写 REAL_HEALTH：旁路记录存在时无条件以它为准，其它模组传入的减血/增血/非法值都被替换。
         UUID id = player.getUUID();
-        Float real = REAL_HEALTH.get(id);
+        Float real = healthMap(player).get(id);
         boolean hasRecord = real != null && !Float.isNaN(real) && !Float.isInfinite(real)
                 && real >= 0.0F && !RETIRED.contains(id);
         if (!hasRecord) {
@@ -1796,6 +2040,11 @@ public final class PlayerDefense {
      */
     // [DEFENSE-MARK] 防御：每 tick 恢复旁路血量、写回同步数据、还原 removalReason。
     public static void serverTick(Player player) {
+        // 服务端专属入口：StarSwordItem.inventoryTick 在两端都会跑，客户端侧必须走
+        // “仅本地玩家 + 显示性修正”的路径，绝不能在这里执行服务端权威恢复。
+        if (player == null || player.level().isClientSide) {
+            return;
+        }
         UUID id = player.getUUID();
 
         if (!SwordGuard.isProtected(player)) {
@@ -1812,12 +2061,15 @@ public final class PlayerDefense {
 
         // 重新进入防御状态：若记录曾因保护到期被标记退役，这里恢复其权威性。
         RETIRED.remove(id);
+        // 服务端每 tick 清零死亡字段：DeathWatchdog 那边有 20 tick 冷却（伪重生要重建状态并广播），
+        // 但"deathTime 被外部写成 300/32767"这种状态不该在冷却窗口里一直挂着。
+        clearDeathFieldsEveryTick(player);
         // 需求：旁路真实血量每 tick 恢复到 20，并同步写回原版血量同步数据。
         // 不再读取原版血量/同步数据（raw）——其它模组正是通过字段或 entityData.set(...) 改血，
         // 读进来只会污染旁路存储；也不再用 getMaxHealth()（可能被其它模组改小），固定目标 20。
         // REAL_HEALTH 是唯一权威来源。
         float stored = BYPASS_HEALTH;
-        REAL_HEALTH.put(id, stored);
+        healthMap(player).put(id, stored);
 
         // 每个 tick 强制写回原版同步数据（DATA_HEALTH_ID），覆盖其它模组对本模组玩家的改血。
         forceWriteVanillaHealth(player);
@@ -1889,12 +2141,42 @@ public final class PlayerDefense {
      *
      * <p>旁路没有记录时不动作（客户端等未建立旁路的一侧保持原版行为）。
      */
+    /** [DEFENSE-MARK] 防御：强制把权威血量写进同步数据项（含底层字段，绕过等值短路）。 */
+    public static void writeMirrorHealth(Player player, float value) {
+        if (player == null || Float.isNaN(value) || Float.isInfinite(value) || value < 0.0F) {
+            return;
+        }
+        if (!isAuthorityLocal(player)) {
+            return;
+        }
+        EntityDataAccessor<Float> key = ReflectionHelper.healthDataAccessor();
+        if (key == null) {
+            ModLog.health("writeMirrorHealth[层=镜像直写] 原版血量数据键解析失败，镜像写入失效",
+                    player, "值=" + value);
+            return;
+        }
+        SYNCED_WRITE_BYPASS.set(Boolean.TRUE);
+        try {
+            // force=true：绕过 SynchedEntityData 的等值短路（代理项 getValue() 与底层字段可能不一致）。
+            player.getEntityData().set(key, value, true);
+        } catch (Throwable t) {
+            ModLog.health("writeMirrorHealth[层=镜像直写] 写同步数据抛出异常", player,
+                    "写入=" + value + " 异常=" + t);
+        } finally {
+            SYNCED_WRITE_BYPASS.set(Boolean.FALSE);
+        }
+    }
+
     // [DEFENSE-MARK] 防御：强制把旁路血量写回原版 DATA_HEALTH_ID 同步数据项。
     public static void forceWriteVanillaHealth(Player player) {
         UUID id = player.getUUID();
+        // 权威归属门控：客户端上被广播为“受保护”的远端实体不归本进程管，不写它的同步数据。
+        if (!isAuthorityLocal(player)) {
+            return;
+        }
         // 语义层：确保血量数据项已被换成代理项（读/写/发包三处收口），再写才算真正权威。
         HealthDataItemInstaller.ensureInstalled(player);
-        Float real = REAL_HEALTH.get(id);
+        Float real = healthMap(player).get(id);
         if (real == null || Float.isNaN(real) || Float.isInfinite(real) || RETIRED.contains(id)) {
             // 未建立旁路 / 记录已退役（保护到期）：这一层不动作，属正常放行。
             ModLog.healthThrottled("PlayerDefense.forceWriteVanillaHealth.noBypass:" + id,
@@ -1903,26 +2185,11 @@ public final class PlayerDefense {
                     "旁路=" + real);
             return;
         }
-        EntityDataAccessor<Float> key = ReflectionHelper.healthDataAccessor();
-        if (key == null) {
-            // 静默失败点：写不回去，客户端/原版读数不会被纠正，必须能被看见。
-            ModLog.health("forceWriteVanillaHealth[层=tick 强制写回] 原版血量数据键解析失败，写回失效", player,
-                    "旁路=" + real);
-            return;
-        }
         // 需求：把旁路血量（每 tick 恢复的 20）原样同步到原版同步数据，不再按 getMaxHealth 二次截断
         // （其它模组可能把 maxHealth 改小，截断会让原版血量读不到 20）。仅做非负兜底。
         float synced = Math.max(0.0F, real);
-        // 这次写入就是要把同步数据改回旁路真实血量，必须跳过 SynchedEntityData.set 的“减血拦截”。
-        SYNCED_WRITE_BYPASS.set(Boolean.TRUE);
-        try {
-            player.getEntityData().set(key, synced);
-        } catch (Throwable t) {
-            ModLog.health("forceWriteVanillaHealth[层=tick 强制写回] 写同步数据抛出异常", player,
-                    "写入=" + synced + " 异常=" + t);
-        } finally {
-            SYNCED_WRITE_BYPASS.set(Boolean.FALSE);
-        }
+        // 走独立镜像写入：setHealth 与 entityData.set 都因“等值”短路，写不进底层字段（见方法注释）。
+        writeMirrorHealth(player, synced);
     }
 
     // ===================== removalReason 字段 =====================

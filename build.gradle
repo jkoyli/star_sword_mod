@@ -157,6 +157,76 @@ legacyForge {
             // A11:右键 128 格远距离拾取,默认开。
             systemProperty 'star_sword.attack.itemAttraction',
                     (project.findProperty('ssItemAttract') ?: 'true').toString()
+            // 清场(Shift+右键)四项:移除本体 / 硬摘除 / 清掉落物 / 清经验球。
+            // 硬摘除与"移除模式"(remove_mode)是"与"关系,两者都开才绕过 Entity.remove。
+            systemProperty 'star_sword.attack.clearRemove',
+                    (project.findProperty('ssClearRemove') ?: 'true').toString()
+            systemProperty 'star_sword.attack.clearHardRemove',
+                    (project.findProperty('ssClearHardRemove') ?: 'true').toString()
+            systemProperty 'star_sword.attack.clearItems',
+                    (project.findProperty('ssClearItems') ?: 'true').toString()
+            // 经验球清理是新能力,默认关(不动已掉落经验)。
+            systemProperty 'star_sword.attack.clearXp',
+                    (project.findProperty('ssClearXp') ?: 'false').toString()
+            // 左键清零链总闸:写血量 + 清同步数据 + 清状态字段。默认开,只作用于左键那条链。
+            systemProperty 'star_sword.attack.leftClickZeroing',
+                    (project.findProperty('ssLeftZero') ?: 'true').toString()
+            // 全局 setHealth 直写开关。默认开;关掉后只剩伤害管道,不再直接改任何血量。
+            systemProperty 'star_sword.attack.setHealth',
+                    (project.findProperty('ssSetHealth') ?: 'true').toString()
+            // setHealth 直写用的值(自由改值):0=判死, 1=留一点血, 20=反向回血。默认 0。
+            systemProperty 'star_sword.attack.setHealthValue',
+                    (project.findProperty('ssSetHealthValue') ?: '0').toString()
+            // getHealth 读侧劫持:默认关。打开后非防御态实体的 getHealth() 恒为 0(不改存储)。
+            systemProperty 'star_sword.attack.getHealth',
+                    (project.findProperty('ssGetHealth') ?: 'false').toString()
+            // 反射清零唯一开关:清同步数据 + 清状态字段这套能力本身。默认开,关掉=该能力不存在。
+            systemProperty 'star_sword.attack.reflectionZeroing',
+                    (project.findProperty('ssReflectionZero') ?: 'true').toString()
+            // 移除深度三档:vanilla(普通 remove) / hard(绕开 remove 调存储方法,默认) / list(直接清内部集合)。
+            systemProperty 'star_sword.attack.removeDepth',
+                    (project.findProperty('ssRemoveDepth') ?: 'hard').toString()
+            // HARD/LIST 两档的收尾补齐:stopRiding + 乘客下车 + invalidateCaps。默认开。
+            systemProperty 'star_sword.attack.removeFinishHooks',
+                    (project.findProperty('ssRemoveFinishHooks') ?: 'true').toString()
+            // 服务端射线校验:客户端报的 entityId 不可信,服务端自己量距离/判视线。默认都开。
+            systemProperty 'star_sword.attack.rayDistanceCheck',
+                    (project.findProperty('ssRayDistanceCheck') ?: 'true').toString()
+            systemProperty 'star_sword.attack.rayLosCheck',
+                    (project.findProperty('ssRayLosCheck') ?: 'true').toString()
+            systemProperty 'star_sword.attack.rayMaxDistance',
+                    (project.findProperty('ssRayMaxDistance') ?: '80').toString()
+            // 反射清零的两个子机制:无差别清扫(按值扫同步数据/字段) 与 字节码解析血量字段(写血量第1层)。
+            systemProperty 'star_sword.attack.blindZeroing',
+                    (project.findProperty('ssBlindZeroing') ?: 'true').toString()
+            systemProperty 'star_sword.attack.bytecodeHealth',
+                    (project.findProperty('ssBytecodeHealth') ?: 'true').toString()
+            // 影子字段一并写入:只写与血量同步的字段(常量同值/皮尔逊>=0.98),替代无差别清扫。默认关。
+            systemProperty 'star_sword.attack.shadowWrite',
+                    (project.findProperty('ssShadowWrite') ?: 'false').toString()
+            // 字节码来源策略:any(默认) / anchor / context / system。见 util/BytecodeSource。
+            systemProperty 'star_sword.attack.bytecodeSource',
+                    (project.findProperty('ssBytecodeSource') ?: 'any').toString()
+            // 血量发现器(discovery 包):默认全关。见 discovery/DiscoveryOptions。
+            systemProperty 'star_sword.discovery.enabled',
+                    (project.findProperty('ssDiscovery') ?: 'false').toString()
+            systemProperty 'star_sword.discovery.diff',
+                    (project.findProperty('ssDiscoveryDiff') ?: 'false').toString()
+            systemProperty 'star_sword.discovery.staticRoots',
+                    (project.findProperty('ssDiscoveryStatic') ?: 'false').toString()
+            systemProperty 'star_sword.discovery.writeBack',
+                    (project.findProperty('ssDiscoveryWriteBack') ?: 'false').toString()
+            systemProperty 'star_sword.discovery.maxCandidates',
+                    (project.findProperty('ssDiscoveryMaxCandidates') ?: '8').toString()
+            systemProperty 'star_sword.discovery.staticDepth',
+                    (project.findProperty('ssDiscoveryDepth') ?: '3').toString()
+            systemProperty 'star_sword.discovery.maxElements',
+                    (project.findProperty('ssDiscoveryElements') ?: '64').toString()
+            // 静态根扫描范围:默认跟随目标实体所属 mod 的包;额外包用逗号白名单补充。
+            systemProperty 'star_sword.discovery.followEntityPackage',
+                    (project.findProperty('ssDiscoveryFollowEntityPackage') ?: 'true').toString()
+            systemProperty 'star_sword.discovery.scanPackages',
+                    (project.findProperty('ssDiscoveryScanPackages') ?: '').toString()
         }
     }
 

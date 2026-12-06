@@ -1,0 +1,466 @@
+﻿# 攻击侧交接文档（star_sword_mod，2.3.18）
+
+> 交给下一个会话：这是**攻击侧**（主动改血量 / 读侧劫持 / 移除 / 血量发现器）的现状说明。
+> 防御侧另有 `docs/defense-worklog.md`，两边共享同一批文件，改动前请先读本文件的 §7。
+> 本文所有结论都来自读代码 + 编译验证；**没有跑过游戏**，运行期行为需实机确认。
+
+---
+
+## 0. 元信息
+
+| 项 | 值 |
+|---|---|
+| 版本 | `gradle.properties` 的 `mod_version`（交接时 2.3.23；2.3.21 起含"剑攻击对齐 rootclass"修复，2.3.23 起含"换字段后清旧容器 + 断根后清理窗口"） |
+| 产物 | `build/libs/star_sword_mod-<version>.jar` |
+| 构建 | 见 §8（**必须** JDK 17 + offline pins init 脚本） |
+
+---
+
+## 1. 文件地图
+
+### 1.1 入口层（谁触发攻击）
+
+| 文件 | 职责 |
+|---|---|
+| `helper/StarSwordAttack.java` | **唯一的攻击路由**：`ray`（左键）、`projectileImpact`（投射物）、`area`（Shift+右键清场）、`throwProjectile` |
+| `event/ModForgeEvents.java` | Forge 事件：`onAttackEntity`（转调 `ray`）、`onServerTick`（死亡锁/延迟补刀/发现器复核）、`onServerStopped`（清理）、玩家生命周期 |
+| `item/StarSwordItem.java` | 物品属性（无限攻击力）、右键入口、每 tick 防御子系统兜底 |
+| `networking/packet/LightningStrikePacket.java` | 客户端射线命中包（**服务端会自己校验距离/视线，不信任客户端**） |
+
+### 1.2 内核层（怎么写死一个目标）
+
+| 文件 | 职责 |
+|---|---|
+| `helper/KillHelper.java` | 攻击主流程：`executeFullAttack` / `executeFullAttackWithHealthZero` / `executeReflectionKill` / `applyAllDamageTypes` / 延迟补刀 / **死亡锁**（`lockTarget` + `enforceDeathLocks`） |
+| `helper/AttackHealthWriter.java` | **写血量的唯一出口**：`write`（按 `WriteLayer` 选层）、`applyMaxHealth`、`zeroMaxHealth` |
+| `util/ReflectionHelper.java` | 三层直写：`setHealthDirectly(target, value, layer)`：字段路径 → 同步数据键 → `setHealth`；候选逐个试写并校验 |
+| `util/HealthFieldResolver.java` | 字段路径解析：ASM 读 `getHealth()` 的 GETFIELD 序列 + 对象图兜底，**多候选**（`candidates()`）+ 两级负缓存 + 声明者缓存 + 字节码来源分级（`BytecodeSource`） |
+| `helper/ZeroingChain.java` | 反射清零链：写血量 → 清同步数据 → 清状态字段，按 `ZeroingMode` 拆分 |
+| `util/ShadowFieldSampler` / `ShadowFieldDetector` | 影子字段：采样 + 常量同值/皮尔逊判定，写血时一并写（防"改了又变回去"） |
+
+### 1.3 移除层
+
+| 文件 | 职责 |
+|---|---|
+| `helper/EntityRemover.java` | `hardRemove`（绕开 `remove()`，调存储对象方法）+ `clearFromLists`（不调方法，直接清内部集合）+ 收尾补齐（`stopRiding`/乘客/`invalidateCaps`） |
+| `helper/RemoveDepth.java` | 三档：`VANILLA(0)` / `HARD(1)` / `LIST(2)` |
+| `helper/StorageListSweeper.java` | 列表级清除执行体（按身份匹配，不认字段名） |
+| `helper/LootHelper.java` | 主动掉落（`dropAllDeathLoot` 反射调用 + 单次保证） |
+
+### 1.4 读侧 / 通道
+
+| 文件 | 职责 |
+|---|---|
+| `helper/AttackReadSide.java` | `getHealth()` 读侧劫持入口：开关 / 内部读豁免 / 受保护玩家豁免 |
+| `helper/ModifyHpDamageChannel.java` | `DATA_MODIFY_HP_DAMAGE_ID` 通道：命中累加，`min(真实读数, maxHealth×(1−累计))` |
+| `helper/AttackTargets.java` | 攻击窗口登记，**引用计数**（嵌套调用不会互相抹除） |
+| `helper/KillLockProfile.java` | 死亡锁重放档位：伤害口径 / 是否清零 / 是否移除 + 档位 |
+| `helper/AttackOptions.java` | **攻击侧开关总表**（按玩家 + 全局），含 `WriteLayer`、`ZeroingMode` 枚举 |
+
+### 1.5 发现器（P1–P4，新增子系统）
+
+| 文件 | 职责 |
+|---|---|
+| `discovery/ValueHandle.java` | 任意持有者 + float 字段的读写句柄（**根不限于实体**） |
+| `discovery/HealthCandidate.java` | 候选：`Kind`（存储/计算/派生）+ `Polarity`（health/damage）+ score + evidence |
+| `discovery/FieldSnapshot` / `HealthDiffer` / `DiscoveryReport` | **P1 差分**：伤害前后全字段快照 → 打分 → 报告；含 3 tick 派生复核队列 |
+| `discovery/ObjectGraphWalker` / `StaticRootWalker` / `LoadedClassProvider` | **P2 静态根**：实体引用图 BFS + 模组包静态 Map/List 展开；扫描包 = 本模组包 + **目标实体所属 mod 的包** + CSV 白名单 |
+| `discovery/FieldUsageAnalyzer` / `PolarityClassifier` | **P3 极性**：ASM 扫读写点/常量比较/死亡流程 → 判 health 型 vs damage 型 |
+| `discovery/DiscoveryWriter.java` | **P4 写回**：聚合并按极性写入，三重安全阀（归属过滤 / 候选上限 / 写后复读） |
+| `discovery/DiscoveryOptions.java` | 发现器开关（独立于 `AttackOptions`） |
+| `agent/AgentInstrumentation.java` + `agent/…/StarSwordAgent` | 运行期类枚举桥接（`Instrumentation` 从 agent 推给模组，失败自动降级） |
+
+### 1.6 断根层（`sever/`，2026-12-04 新增，来自外部研究工具 harness-agent-sever）
+
+> 定位：**"本体外置"目标（杀不死）的通用移除**——从所有已加载类的静态字段出发做对象图 BFS，
+> 找"能到达目标的容器"，再用 Unsafe 直接改容器底层存储把"通向目标的引用链"摘掉。
+> 详细设计/验证见 `_research/06-工具与代码/harness-agent-sever/` 与
+> `_research/03-实验记录/2026-12-04-断根工具最终版跑通.md`。
+
+| 文件 | 职责 |
+|---|---|
+| `sever/SeverOptions.java` | **断根开关表**（按玩家 + 全局默认；纯 JDK，可离线断言）。面板/编辑器只需读写这里的 getter/setter |
+| `sever/SeverScan.java` | 静态根枚举 + 对象图 BFS + 两轮命中（纯 JDK） |
+| `sever/SeverSurgery.java` | 容器手术：压缩摘除 / 静态字段换同类型空容器 / 数组重建（纯 JDK，不改方法体、不改字节码） |
+| `sever/SeverReflect.java` / `sever/SeverStorage.java` | Unsafe 字段读写 + `ArrayList.elementData/size` 底层访问（纯 JDK） |
+| `sever/SeverLog.java` | 纯 JDK 日志接口（运行期注入 `ModLog`，离线注入捕获实现） |
+| `sever/SeverEngine.java` | 模组侧门面：开关裁决 → 从 `LoadedClassProvider` 取已加载类 → 扫描/手术 → 可选实体移除 → 冷却/限频 → 日志 |
+
+接入点（共享文件只加"接线的一行"）：`KillHelper.executeFullAttack`（左键/投射物/清场的内层攻击后）、
+`KillHelper.executeReflectionKill`、`KillHelper.enforceLockedTarget`（死亡锁每 tick 重放前，有冷却）、
+`ModForgeEvents.onServerStopped`（清冷却表）；另有调试入口（op/控制台，仍受 `SeverOptions` 总闸裁决）：
+- `/starsword root <target>`：对指定实体跑一次断根 + 实体移除（验收 L3 用）；
+- `/starsword rootclass <类名或唯一子串>`：按"持有类"清所有静态容器（`severclass` 兜底）。
+  用于 Flashfur 这类"根在静态 final 列表、但目标实体不可达"的场景，
+  例：`/starsword rootclass MetapotentFlashfurLevel`；找不到唯一类时会打印候选全限定名。
+  类名 token 解析已按"全限定名 → 简单名精确 → 排除生成类后唯一子串"分层（lambda/`__Xxx` 生成桥类
+  不会再让选择失败）；也可给 `-Dstar_sword.sever.fallbackClassTokens=...` 让 `find` 无命中时自动走这条路。
+  **清容器后会继续移除代理实体**（元素引用 + 同包孤儿扫描，开关 `removeOrphanEntities` 默认开），
+  并清理 BOSS 血条、调用持有类 `clearDirectory` 清落盘（`clearHolderPersistence` 默认开）；
+  否则只会"渲染消失、碰撞箱/血条还在、重进静止透明实体"。
+  逆向依据：`_research/未归档/2026-12-04-Metapotent Flashfur-remove防御提炼.md`。
+
+**验证状态（2026-12-04）**：
+- `.\gradlew.bat compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle` 通过；
+  `jar` 产物内含 **23** 个 `sever/` 条目（含 `SeverSinkContainers` 黑洞容器）；
+- 离线自测 `tools/SeverSelfTest.java` 全 PASS（受保护集合、List/Map/数组手术、大 Map 跳过、
+  共享 controller 第二轮回补、无 agent 降级、开关表默认值/读写）；
+- **实机验收已做（2026-12-04 22:37–22:41，专用测试服）**：`/starsword root` 后实体真正移除，
+  **区块卸载→重载、整服 stop→start 均不再出现**；证据见
+  `_research/04-证据/logs/2026-12-04-断根L3-真移除验收.md`；
+- ⚠ 实体移除判定不能只看 `@e` / `execute if entity`：那只证明 L1 `EntityLookup` 被摘。
+  必须连 **L3 `EntitySection.remove`** 一起做（`EntityRemover` HARD 已实现），
+  并用"区块卸载→重载 + 整服重启"验收；`isRemoved()` 因 agent BODY 注入不可信。
+  外部 harness-agent sever 仍是 L1/L2（假移除），只作研究参考。
+- **2026-12-04 23:28/23:40 客户端实机**：立方兽 `/starsword root` → L3 移除成功、无残影；
+  Flashfur `rootclass` token 已修（`replaced=1`），但"清列表"只让渲染消失，碰撞箱/血条/粒子仍在
+  → 已按逆向结论补"直调 final `remove(RemovalReason)` + 移除代理实体 + BOSS 血条 + 清落盘"
+  （见 §5 S7），待用新 jar 复测。
+- **2026-12-05 00:04–00:07 专用服回归**（final remove + `EntityRemover.hardRemove` 组合）：
+  立方兽 `finalRemove=true`、`EntitySection` 摘除；区块卸载→重载、整服 stop→start 后均不出现。
+- **2026-12-06 16:54–16:57 客户端实机（两个子代理交叉分析）**：
+  - 服务端断根延迟已修好：28 次攻击 → 28 个目标全部移除，**69ms–1.08s**（中位 113ms），
+    不再有 21s 案例；`finalRemove=true` 56 次、`false` 0 次；
+  - 客户端**无卡顿**（`Can't keep up`=0、Watchdog=0、40-tick 心跳稳定 2s）；
+  - **剩余问题（未修，见 §5 S9）**：目标 Boss 在无限复制（67s 内 2393 个不同 UUID，峰值 ~59/s），
+    断根速度 ~1/s，且清完 2–5ms 内就出现新个体 → 看起来"没生效"，实际是"删不完"；
+  - 两处诊断日志已加（`RootSever 跳过：断根总闸关闭`、`已发送 ClientboundRemoveEntitiesPacket`），
+    方便下一轮确认"总闸是否真的开着"和"客户端是否收到移除包"。
+- **2026-12-06 17:3x 修复（`star_sword_mod-2.3.21`，已实机验证部分生效）**：剑攻击与 `/starsword rootclass`
+  语义对齐——BFS 命中后补清持有类（整表+落盘）、`autoHolderFallback` 增加"命名约定 + 缓存由 rootclass 写入"、
+  不可杀目标冷却期走"缓存持有类快速兜底"；详见同目录 S9 证据文档 §7。实机结果：Monolith 三条路都能清，
+  Flashfur 仍"清完又出现"（见下一条）。
+- **2026-12-06 18:20 修复（`star_sword_mod-2.3.23`，未实机复测）**：17:3x 的"剑攻击对齐 rootclass"实机后
+  Monolith 已能清，但 Flashfur 仍"删一只补一只 / 命令要两次"。日志复盘定位到：
+  **`SeverSurgery` 只把静态字段换成新空容器、没清旧容器**，旧列表仍被 tick/渲染引用
+  （`severclass REPLACED ... size=0` 与服务器线程 `Metapotent Flashfur` 构造日志同时出现）。
+  2.3.23 修：① 换字段后**旧容器就地清空**（`oldSizeAfter=0`）；② 新增**断根后清理窗口**
+  （`PURGE_WINDOW_TICKS=60`，`ModForgeEvents.onServerTickStart` → `SeverEngine.tickPostSeverPurge`
+  每 tick 再清持有类/同包孤儿）。详见 `_research/04-证据/logs/2026-12-06-S9-复制风暴-字节码定位.md` §8。
+
+---
+
+## 2. 调用链
+
+### 2.1 左键（唯一入口 `StarSwordAttack.ray`）
+
+```
+ModForgeEvents.onAttackEntity ─┐
+LightningStrikePacket.handle ──┴→ StarSwordAttack.ray(level, player, target, shift)
+        ├ 彩雷特效（shift 时补雷鸣）
+        ├ shift → KillHelper.executeFullAttackWithHealthZero(target, player, level)
+        │           └ 非玩家 → scheduleDelayedKill
+        └ 否则  → KillHelper.executeFullAttack(target, player, level)
+```
+
+`executeFullAttack(target, player, level, allowZeroing)` 内部顺序：
+1. `B1_PROCESSING` 递归防护
+2. `lockTarget` + `setLockProfile`（记录本次档位）
+3. `AttackTargets.enter`
+4. **P1 发现器**：`diffEnabled` 时先快照
+5. `target.hurt(star_sword_absolute, MAX)`（+ 新的 `applyStarDamage` 口径）
+6. `ModifyHpDamageChannel.addHit`（`getHealth` 开关）
+7. 反射清零（`zeroingRequested` → `ZeroingChain.apply` + `applyMaxHealth`）
+8. A2：`applyAllDamageTypes`（按玩家开关）
+9. 禁生标记
+10. **P1 后处理**：差分 → 报告 → `recheck(3 tick)`
+11. `finally`：`AttackTargets.exit` / 解除 B1
+
+### 2.2 Shift+右键清场（`StarSwordAttack.area`）
+
+```
+attractItemsInRadius（A11，可关）
+→ 逐实体彩雷
+→ 逐实体：玩家只打不摘；生物 → executeFullAttackWithHealthZero(..., allowZeroing=false)
+→ 移除：只有两个开关
+         clearRemove（摘不摘＝总闸）
+         removeDepth（怎么摘）：VANILLA / HARD / LIST
+         ⚠ 旧的「移除模式 Shift+C」与「硬摘除 clearHardRemove」已并入 removeDepth
+→ 收尾 clearGroundDrops（掉落物 / 经验球，各自开关）
+```
+
+### 2.3 反射之符（`executeReflectionKill`）
+
+写血量两次 → 星辉伤害 → `ZeroingChain.zeroChannels` → 延迟补刀 → 胜负判定后强制掉落。
+**不含**虚空伤害（已全部移除，仅 A2 的 30 种里保留一条）。
+
+### 2.4 死亡锁（每 tick）
+
+```
+onServerTickStart → KillHelper.enforceDeathLocks(server)
+   每 tick：TTL-1 → 归属玩家的 deathLock 开关复核 → enforceLockedTarget
+       enforceLockedTarget：按 KillLockProfile 重放
+         星辉伤害（恒定）
+         + applyAllDamageTypes（仅当档位记录过 且 玩家此刻仍开）
+         + setHealth 直写（受 A14 开关）
+         + 反射清零（仅当档位记录过）
+         + 移除（仅当档位记录"会移除"且玩家此刻仍开 clearRemove）
+```
+
+### 2.5 发现器写回（P4）
+
+`AttackHealthWriter.write` 在写之前先试 `DiscoveryWriter.tryWrite`：
+命中并写成功 → 直接返回；未命中 → 走常规三层。
+
+### 2.6 断根（`SeverEngine.trySever`，默认关）
+
+```
+executeFullAttack / executeReflectionKill 的 finally 之后
+enforceLockedTarget 的"移除"步骤之前
+        └→ SeverEngine.trySever(target, player, level, reason)
+              ├ SeverOptions.enabled(playerId)?（默认 false，关掉 = 能力不存在）
+              ├ onlyWhenSurvives && target 已死/已移除 → 跳过
+              ├ 冷却（同目标 cooldownTicks 内不重复扫，防死亡锁每 tick 重扫）
+              ├ LoadedClassProvider.loadedClasses()（没有 agent 能力 → 限频日志 + 跳过）
+              ├ SeverScan.scan(target, classes, limits, log)（同步，硬预算 scanBudgetMs）
+              ├ mode=FIND → 只打命中日志；mode=SEVER → SeverSurgery.sever(...)
+              └ removeEntity && 手术数>0 → EntityRemover.hardRemove(target, level)
+                    = L1 EntityLookup + L2 EntityTickList + **L3 EntitySection.remove** + removalReason + 通知客户端
+```
+
+⚠ **"假移除"陷阱**：只摘 `EntityLookup`/`EntityTickList` 会让 `@e`/`execute if entity` 看不见、
+tick 停止，但实体仍在 L3 `EntitySection → ClassInstanceMultiMap` 里，区块卸载再加载会重建
+（立方兽实测：每次攻击位置出现静止残影）。真正的删除必须做 `EntitySection.remove(entity)`，
+验收标准是"区块卸载→重载 + 整服重启后不出现"，不是 `@e` 看不见。
+
+⚠ 断根是**同步跑在服务端线程**的重手段：真实整合包里一次扫描可达数百毫秒到 1 秒（`scanBudgetMs` 默认 1000），
+开启后每次命中都会造成一次服务端卡顿；因此**默认关闭**，且同一目标有 200 tick 冷却。
+
+---
+
+## 3. 开关总表
+
+### 3.1 攻击（`star_sword.attack.*`；面板 id 见 `MechanicRegistry`）
+
+| 属性 | 面板 id | 默认 | 作用 |
+|---|---|---|---|
+| `setHealth` | `attack_set_health` | 开 | 直写当前血量的总闸 |
+| `setHealthValue` | `attack_set_health_value` | 0 | 直写值（自由改值） |
+| `writeLayer` | `attack_write_layer` | AUTO | `AUTO` 三层 / `SYNCED` 只写同步键 / `SETHEALTH` 只调 setHealth |
+| `bytecodeHealth` | `attack_bytecode_health` | 开 | 层1 字节码字段路径开关 |
+| `maxHealth` / `maxHealthValue` | `attack_max_health(_value)` | 关 / 20 | 改写目标血量上限（不可逆） |
+| `starDamage` / `starDamageValue` | `attack_star_damage(_value)` | 开 | 星辉伤害口径 |
+| `bladeDamage` | `attack_blade_damage` | — | 剑身基础伤害 |
+| `allDamageTypes` | `attack_all_damage_types` | 关 | A2 30 种伤害轮打 |
+| `deathLock` | `attack_death_lock` | 开 | 死亡锁 |
+| `itemAttraction` | `attack_item_attraction` | 开 | 远距离拾取 |
+| `areaRadius` | `attack_area_radius` | 128 | 清场半径 |
+| `projectileSplash` | `attack_projectile_splash` | 6 | 投射物溅射 |
+| `clearRemove` | `attack_clear_remove` | 开 | 清场是否移除生物（**移除总闸**） |
+| `clearHardRemove` | **无面板项** | 开 | ⚠ **已废弃的死开关**：`AttackOptions` 里还留着 getter/setter，但攻击路径已无读者（旧语义并入 `removeDepth`），不要误以为它还能关掉硬摘除 |
+| `clearItems` / `clearXp` | `attack_clear_items` / `attack_clear_xp` | 开 / 关 | 清场收尾清掉落物 / 经验球 |
+| `removeDepth` | `attack_remove_depth` | HARD | 三档：普通 remove / hardRemove / 清列表 |
+| `removeFinishHooks` | `attack_remove_finish_hooks` | 开 | HARD/LIST 补 `stopRiding`/乘客/`invalidateCaps` |
+| `getHealth` | `attack_get_health` | 关 | 读侧劫持（走 `DATA_MODIFY_HP_DAMAGE_ID` 通道） |
+| `reflectionZeroing` | `attack_reflection_zeroing` | 开 | 反射清零唯一开关（总闸） |
+| `blindZeroing` | `attack_blind_zeroing` | 开 | 无差别清扫子闸（扫同步数据/字段） |
+| `zeroingMode` | `attack_zeroing_mode` | BOTH | `BOTH` / `WRITE_ONLY` / `CHANNELS_ONLY` |
+| `shadowWrite` | `attack_shadow_write` | 关 | 影子字段一并写入 |
+| `rayDistanceCheck` / `rayLosCheck` | `attack_ray_distance_check` / `attack_ray_los_check` | 开 / 开 | 服务端射线校验 |
+| `rayMaxDistance` | — | 80 | 射线距离上限（仅 `-D`） |
+
+### 3.2 发现器（`star_sword.discovery.*`，**都不在攻击表里**）
+
+| 属性 | 默认 | 作用 |
+|---|---|---|
+| `enabled` | 关 | 总闸 |
+| `diff` | 关 | P1 差分 |
+| `staticRoots` | 关 | P2 静态根 + 实体引用图 |
+| `writeBack` | 关 | P4 写回 |
+| `maxCandidates` | 8 | 候选上限 |
+| `staticDepth` | 3 | BFS 深度 |
+| `maxElements` | 64 | 容器元素上限 |
+| `followEntityPackage` | **开** | 静态根是否跟随目标实体所属包 |
+| `scanPackages` | 空 | CSV 额外白名单 |
+
+### 3.3 断根（`SeverOptions`，`star_sword.sever.*`；**不在攻击表里**）
+
+| 属性 | 类型 | 默认 | 作用 |
+|---|---|---|---|
+| `enabled` | 按玩家 bool | 关 | **总闸**：关掉 = 断根能力完全不存在（不扫描、不写内存） |
+| `mode` | 按玩家枚举 | `SEVER` | `FIND` 只扫描+报告（只读探针）/ `SEVER` 真正做容器手术 |
+| `removeEntity` | 按玩家 bool | 开 | 断根成功后是否再调 `EntityRemover.hardRemove`（含 L3 `EntitySection.remove`）把实体从世界移除 |
+| `onlyWhenSurvives` | 按玩家 bool | 开 | 只在目标还活着/未移除时断根（已死就没必要重手段） |
+| `cooldownTicks` | 全局 int | 200 | 同一目标两次断根尝试的最小间隔（防死亡锁每 tick 重扫） |
+| `maxScansPerTick` | 全局 int | 1 | 同一服务端 tick 内最多几次扫描（保护 AoE 清场：几十只怪不会每只都扫一遍） |
+| `fallbackClassTokens` | 全局 CSV | 空 | `find` 无命中时按"持有类"自动清静态容器（等价自动 `rootclass`）；Flashfur 可配 `MetapotentFlashfurLevel`。**默认空 = 不误伤**，配置前确认该类就是目标持有者 |
+| `removeOrphanEntities` | 全局 bool | 开 | `rootclass` 清容器后，顺着元素引用 + 同包扫描把代理实体（如 `MetapotentFlashfurEntity`）也移除；关掉则只清容器、实体留着（会出现"渲染消失但碰撞箱/血条还在"） |
+| `clearHolderPersistence` | 全局 bool | 开 | `rootclass` 后调持有类自己的 `clearDirectory(MinecraftServer, String)` 清存档目录（Flashfur：`world/metapotent_flashfurs/*.omnimob`）。不清理的话"列表空跳过保存"会留旧文件、重进世界从文件重建 |
+| `autoHolderFallback` | 全局 bool | 开 | `find hits=0` 时在**目标实体同包**自动探测持有类（静态容器里装着与实体同名前缀的对象；Flashfur → `MetapotentFlashfurLevel`），唯一命中则自动 rootclass。让攻击路径也能无条件断根，不再只能手敲命令；多候选只记日志不猜 |
+| `containerMode` | 全局字符串 | `empty` | `empty` = 同类型空容器；`blackhole` = **字段声明类型是接口**（`List/Collection/Set/Map`）时换成吞掉一切写入的恒空容器，防止清理后被重新 `add` 回来（磁盘重载/重生逻辑）。具体类字段（`ArrayList`/`ProtectedArrayList`）仍回退空容器。**默认关**，只在"清空后仍被重新填回"的目标上开 |
+| `maxStaticFields` | 全局 int | 20000 | 单次扫描最多枚举的静态引用字段 |
+| `maxNodes` | 全局 int | 200000 | BFS 节点上限 |
+| `scanBudgetMs` | 全局 int | 1000 | 单次扫描时间预算（同步跑在服务端线程） |
+| `maxElements` | 全局 int | 5000 | 单容器元素上限 |
+| `maxDepth` | 全局 int | 6 | 引用路径最大跳数 |
+| `maxHits` | 全局 int | 200 | 命中条数上限 |
+
+> 按玩家项 `null` 玩家（离线投掷者/后台逻辑）回落 `-D` 启动默认值。
+> **面板/编辑器侧**：面板项 id 由 `SeverOptions` 声明为稳定契约（本类只声明、不注册）：
+> `attack_root_sever` / `attack_root_sever_mode` / `attack_root_sever_remove_entity` /
+> `attack_root_sever_only_when_survives`；读写 `SeverOptions.enabled/mode/removeEntity/onlyWhenSurvives(UUID)`
+> 与对应 setter。状态输出用 `SeverOptions.describe(UUID)`、`SeverEngine.describe(player)`、`SeverEngine.stats()`。
+> 这一层刻意不改 `MechanicRegistry`（面板项归另一条线）。
+
+---
+
+## 4. 关键契约（改动会直接破坏行为，务必先读完）
+
+1. **只经 `AttackHealthWriter` 写血量**。不要在别处直接调 `ReflectionHelper.setHealthDirectly`——否则开关、改值、层选择、发现器、影子字段全部绕过。
+2. **`AttackReadSide.internal(...)` 是内部读豁免**。任何"需要真实血量读数"的解析（字段定位、影子采样、差分、极性判定）都必须在这层里做；读侧劫持开着时，否则读到的是伪造值。
+3. **`HealthJudgement` 是死亡判定的唯一权威**，且**不读 `getHealth()`**（读存储血量）。所以读侧劫持"杀不死"本模组在场的实体，只影响其它读者——这是设计，不是 bug。
+4. **`B1_PROCESSING` / `AttackTargets` 是防递归 + 攻击窗口**：`AttackTargets` 是**引用计数**，不要退回 `Set`（嵌套会互相抹除）。
+5. **死亡锁按 `KillLockProfile` 重放**，不要写死"三件套"；玩家中途关开关必须下一 tick 生效（`wantsRemove` 每 tick 重读）。
+6. **`RemoveDepth` 三档互斥**，且只在"允许绕过"（`clearRemove` + 移除模式/`clearHardRemove`）时生效。
+7. **极性约定（已裁定）**：`DAMAGE_LIKE` 写 1.0，`HEALTH_LIKE`/`UNKNOWN` 写 `setHealthValue`。**判不出也照写**，不得因为极性不明而放弃。
+8. **`getHealth()` 层的读侧改写只走 `AttackReadSide.apply`**，两个出口（agent 的 `getHealthBody` 与 Mixin 的 RETURN）必须一致。
+9. **断根必须只经 `SeverEngine.trySever(...)`**：不要在别处直接调 `SeverScan`/`SeverSurgery`——否则开关、冷却、
+   能力探测、实体移除、日志全部绕过；也不要在客户端线程/非服务端线程调用（扫描遍历的都是服务端对象图）。
+10. **断根开关默认关闭，且关掉 = 能力不存在**：`SeverOptions.enabled(playerId)` 为 false 时连扫描都不能发生；
+    不要为了"顺手"在攻击路径里无条件调用扫描。
+11. **断根不替换方法体**：实现是 Unsafe 字段/集合底层写 + 反射调用，**没有任何字节码改写**；
+    不要为了"更彻底"往 sever 包里塞 ASM/Transformer。
+12. **"移除"必须以 L3 为准**：任何"移除实体"的实现都必须经过 `EntitySection.remove(entity)`
+    （HARD 档已含）。只摘 `EntityLookup`/`EntityTickList` 是假移除，区块重载会重建；
+    不能用 `@e` 看不见或 `isRemoved()`（agent 可能改它的 BODY）当完成判据。
+13. **实体"真删除"方法要按签名解析，不能按名字/只调 remove()**：
+    `Entity` 上真正执行移除链的是 `void(RemovalReason)` + **final** 的 `setRemoved`
+    （1.20.1：生产 SRG `m_142467_`、开发映射 `setRemoved`；可覆写的 `remove`=`m_142687_`
+    可能被目标模组掏空成空方法——Flashfur 代理掏空的就是它）。`SeverReflect.findFinalRemovalMethod`
+    用**精确参数类型 + final + 跳过 static/bridge/synthetic + 沿父类查找**解析；某些环境
+    （本模组 agent / coremod 变换）final 标记会丢，此时按名字兜底顺序
+    `m_142467_ → setRemoved → m_142687_ → remove`；找不到就返回 null 并回退
+    `EntityRemover.hardRemove`（手工 L1/L2/L3），**绝不盲猜**。
+    实测日志：`RootSever 已解析 final remove(RemovalReason) | method=…Entity#m_142467_`（日志文案沿用旧名，
+    实际解析到的是 final `setRemoved`），随后 `finalRemove=true`。
+14. **"攻击路径"必须与 `/starsword rootclass` 语义对齐**（2.3.21 起强制）：`trySever0` 的 BFS 命中
+    只摘"通向本次目标的一条引用链"——命中持有类静态列表时**必须补一次 `trySeverClass`**
+    （整表 + 同包孤儿 + 清落盘），否则就是"剑只清一条链、命令清干净"；
+    `autoHolderClass` 在容器为空时靠**命名约定 + `AUTO_HOLDER_CACHE`** 兜底，该缓存由
+    **任何一次 `trySeverClass`（含手敲 rootclass）** 写入——不要改成只由自动探测写，否则
+    手动清过一次后剑攻击会"永远探测不到持有类"。
+
+---
+
+## 5. 已知缺陷 / 待裁决（交接时要一并带过去）
+
+| # | 项 | 说明 |
+|---|---|---|
+| D2 | 右键 AoE 不排除玩家 | `aoeAttackInRadius` 的过滤条件是 `e != player && e.isAlive()` |
+| D3 | 无差别清零阈值 `0<v<=2048` | 按值匹配，会连带清掉其它模组状态；已有总开关但阈值本身未改 |
+| D4 | `MAX_HEALTH = 0` 不可逆 | 除非再次写回；目标没被移除就带着 0 上限活着 |
+| A33 | P5 对象根移除（调 `controller.remove()`） | **不建议做**：方法名/副作用不可控；通用做法是 P4 写权威字段，让它走自己的死亡流程 |
+| A35 | 静态根"唯一候选豁免" | 现在要求持有者**直接引用**目标实体；无回指的控制器会被丢弃。可加"只剩 1 个候选时跳过关系过滤"（默认关） |
+| — | 极性判错面 | 字段先存局部再比较 / 阈值来自静态字段 / SRG 混淆名 / 读的是磁盘字节（被 Coremod 改写时可能过期） |
+| — | 发现器性能 | 静态根依赖 agent attach；类枚举 1.5s TTL 缓存；差分只在 `diff` 开关 + 攻击时做 |
+| — | **`clearHardRemove` 是死开关** | `AttackOptions` 仍有 getter/setter，但 `StarSwordAttack.area` 只读 `clearRemove` + `removeDepth`；面板也已无该项。要么删掉，要么恢复语义并接回，别留着误导 |
+| — | 清场注释与代码有残留不一致 | `StarSwordAttack.area` 第 124–127 行注释还提到"三项相斥（remove_mode / clear_remove / clear_hard_remove）"，实际只剩两项 + 深度 |
+| S1 | **断根扫描开销** | 同步跑在服务端线程；真实整合包里静态字段/节点上限经常触顶，单次扫描数百 ms~1s（受 `star_sword.sever.scanBudgetMs` 约束）。默认关闭；开启后每次命中都有可感知卡顿 |
+| S2 | 断根只覆盖"静态根" | 根不在静态字段里的形态（`ThreadLocal`、仅 lambda 捕获、原生内存、`WeakReference`）扫不到；需要 tick 期采样定位器才能更通用 |
+| S3 | 断根 v1 的容器限制 | HashMap 内部 Node 链不摘（只在小 Map / 整表相关时换静态字段，`size>32` 且混合条目跳过）；fastutil 不做内部哈希手术；混合内容的自定义 Collection 只报告 |
+| S4 | 断根开关**尚未接持久化** | `SeverOptions` 目前只有运行期镜像（按玩家 `ConcurrentHashMap` + `-D` 默认值）；面板/编辑器接进来时若要"重启保留"，需要按 `AttackOptions` 那套把它接进 `MechanicPlayerState`（另一条线负责） |
+| S5 | 断根依赖 agent | 没有 `Instrumentation`（agent 未安装/未接通）时 `LoadedClassProvider.loadedClasses()` 返回空，`SeverEngine` 会限频打日志并跳过；这是降级，不是错误 |
+| S6 | **假移除风险（已修一处）** | 只做 L1 `EntityLookup`/L2 `EntityTickList` 的移除是假移除；L3 `EntitySection` 必须走 `EntitySection.remove`。`EntityRemover` HARD/LIST 已补 L3；外部 harness-agent sever 仍是 L1/L2（研究用），不要拿它的"@e 看不见"当已移除 |
+| S8 | 断根是同步重手段 | 真实整合包一次扫描可达 ~1s（`scanBudgetMs` 限 1000ms），即使在半径 128 的清场里每 tick 只允许 1 次扫描也挡不住持续攻击 → 单机/服务端都会卡。开关默认关；**不要**在 AoE 清场里开断根做压力测试，用 `/starsword root` 单次命令 |
+| S9 | **目标 Boss "无限复制"（当前最大未解问题；源头已静态定位）** | 16:54 实测：`Metapotent Flashfur` 在 67s 内出现 **2393 个不同 UUID**（峰值 ~59/s），而断根 ~1/s；每次清完 2–5ms 内就出现新个体，且 `metapotentFlashfurList` 早已 `size=0` → 表现为"杀一个、旁边还有上千个"，用户误以为断根没生效。客户端无卡顿、服务端每次删除都成功。**2026-12-06 离线字节码定位（`omnimobs-0.3.5.jar` 全 181 类 javap，见 `_research/04-证据/logs/2026-12-06-S9-复制风暴-字节码定位.md`）**：Boss 本体没有复制路径（只在刷怪蛋/`makeNewFlashfur` 读盘时创建）；"复制"的真正来源是 **`MetapotentFlashfur.tick()` 每 tick 检查 `metapotentFlashfurProxy` 为 null 或 `!isAlive()`，条件成立就 `new MetapotentFlashfurEntity` + `EntityUtil.forceAddEntity`**——删掉一只代理，下一 tick 本体就补一只**新 UUID** 的代理，这就是"删不完"；`forceAddEntity` 走 `addNewEntityWithoutEvent`，绕过 `EntityJoinLevelEvent`。另有两个放大/混淆项：客户端渲染 `renderMetapotentFlashfurs` 每帧 per-本体 `new` 一只不入世界的克隆（UUID 全新），以及普通 Flashfur 的 `Respawning` 子系统（静态 `RESPAWNING_ENTITIES`，每 tick 发现实体不在 `EntityUtil.getAllEntities` 里就 `removalReason=null` + `forceAddEntity`）。→ **下一步不是调断根速度，而是按该文档 §6.2 打 3 个点确认本体为何仍在 tick；断根顺序应改为"先清列表停 tick → 再对代理做一次性 final `setRemoved` → 死亡锁不再每 tick 重放移除"**（注意：代理的 `discard()` 会被它覆写的空 `remove` 吞掉，不会自毁，别等它自己消失）。**另一条独立结论（同文档 §7）**：`/starsword rootclass` 与剑攻击**不是同一套入口**——命令走 `trySeverClass`（清持有类全部静态容器 + 同包孤儿实体 + 清落盘，无存活/冷却/配额门）；剑走 `trySever`，先 BFS，命中时只摘"通向本次目标的一条引用链"就早退（不清落盘、不清同包其它 boss），只有 `hits=0`/手术 `acted=0` 才回退到 `trySeverClass`，而回退依赖 `autoHolderClass`（要求静态容器当前非空或内存缓存；**手动 rootclass 不写缓存、服务端 stop 会清缓存**）→ 这就是"命令能清、剑清不掉"的直接原因。2.3.21 修复了"剑不走到 rootclass"；**2.3.23 修复了"走到了也清不掉"**（换字段后旧容器就地清空 + 断根后 60 tick 清理窗口），待实机复测 |
+| S7 | Flashfur：清列表成功但代理实体残留（已按逆向 + 多轮实测补齐） | 23:28 证明 agent 正常；当时失败是 `rootclass` 类名 token 歧义（已修）。23:40 实测"渲染消失但碰撞箱/血条/粒子还在、重进是静止透明实体"。**方法映射（已用 namedToIntermediate.tsrg + merged jar 核实）**：`remove(RemovalReason)`=`m_142687_`（可覆写；代理把它掏空成空方法）；`setRemoved(RemovalReason)`=`m_142467_`（**final**，真正写 removalReason + levelCallback.onRemove + section 删除链，代理未覆写）。所以"直调 final `setRemoved`（m_142467_）"才是对的；客户端日志里出现 `final=false` 是本模组 agent/coremod 变换丢 final 标记，按名字兜底仍能拿到同一方法。**已修**：① 移除路径不再用 `isRemoved()` 当闸门；② `cleanupBossEventsAround` 清 `ServerBossEvent`；③ `autoHolderFallback` 同包自动探测持有类（Flashfur → `MetapotentFlashfurLevel`），并加**探测缓存**（第二只起列表已空也能复用）；④ `acted==0` → 兜底持有类失败后**直接移除目标**；⑤ 无命中且血量 Infinity/超大 → 直接移除；⑥ 冷却跳过/总闸关闭都打日志；⑦ 可选 `containerMode=blackhole`（仅接口类型字段，默认关；Flashfur 的 `ProtectedArrayList` 是具体类，不适用）。完整链：rootclass 快照元素 → 清容器 → 元素引用/同包孤儿移除 → 直调 final `setRemoved` + `EntityRemover.hardRemove`（L1+L2+L3）→ 清 BOSS 血条 → `clearDirectory(server,"omnimob")` 清落盘。**16:54 实测**：28/28 目标移除，69ms–1.08s（中位 113ms），无 21s 案例；剩余"体感没生效"是目标 Boss 复制风暴（见 S9） |
+
+---
+
+## 6. 观测点（实机排查先看这些）
+
+| 层 | 日志关键字 |
+|---|---|
+| 左键路由 | `StarSwordAttack.ray 左键命中降彩雷` |
+| 攻击内核 | `executeFullAttack 开始 / 完成`、`target.hurt(star_sword_absolute` |
+| 写血量 | `AttackHealthWriter 直写当前血量 … 层=AUTO result=true 影子字段=N` |
+| 三层命中 | `setHealthDirectly[层1/字段路径] 成功直写并校验生效` / `[层2/同步数据键]` / `[层3/setHealth兜底]` |
+| 候选试写 | `setHealthDirectly[层1/字段路径] 候选字段写入无效，试下一个` |
+| 反射清零 | `ZeroingChain 反射清零 来源=… 同步数据=… 状态字段=…` |
+| 死亡锁 | `enforceLockedTarget[…按档位重放] 档位=伤害=… 反射清零=… 移除=…` |
+| 移除 | `EntityRemover 移除完成 档位=…`、`finishHooks` |
+| 读侧 | `AttackReadSide`、`ModifyHpDamageChannel 累加` |
+| 发现器 | `DiscoveryReport 结论`、`StaticRootWalker.summary`、`DiscoveryWriter 静态根扫描范围 包=[…]` |
+| agent | `logs/starsword-agent.log` 的 `runtime class enumeration bridge installed` |
+| 断根 | `RootSever 开始` / `RootSever 扫描` / `RootSever[HIT] FIND …` / `RootSever 完成`（含 `acted`、`removed`）；`自动持有类探测命中（缓存）` / `手术被跳过 … 已直接移除目标` / `未找到根但目标疑似不可杀` / `移除代理实体 … finalRemove=true` / `rootclass 完成 … 清理实体=N`；`RootSever 跳过：断根总闸关闭`（总闸没开）；`已发送 ClientboundRemoveEntitiesPacket`（客户端移除包已发）；只报告模式写 `RootSever 只报告模式`；能力缺失写 `RootSever 不可用`（限频）；2.3.21 新增：`RootSever BFS 后补清持有类`、`自动持有类探测命中（命名约定）`、`持有类探测缓存已登记`、`冷却期快速兜底完成`、`快速兜底：持有类已清`；2.3.23 新增：`severclass REPLACED … oldSizeAfter=0`（旧容器已就地清空）、`开启断根后清理窗口`、`断根后清理窗口：又清了一轮`、`断根后清理窗口结束` |
+
+---
+
+## 7. 交接注意事项（重要）
+
+1. **这个工作区有另一个会话在并行改**，高频冲突文件：
+   `helper/AttackOptions.java`、`helper/MechanicRegistry.java`、`helper/AttackHealthWriter.java`、`helper/KillHelper.java`、`event/ModForgeEvents.java`、`build.gradle`。
+   **约定**：改这些文件前先 `read` 一次再改；新增能力优先放**新文件**（如 `discovery/` 那样），共享文件只加"接线的一行"。
+2. **面板/编辑器归另一条线**：`MechanicRegistry` 里的 `global(...)`/`player(...)`/`number(...)` 是"每项一个声明"，`SettingsCatalog`（编辑器侧）要同步加一行；攻击侧只需保证 `AttackOptions` / `DiscoveryOptions` 有 `getter/setter/describe`。
+3. **`AttackOptions` 是按玩家 + 全局混合**：`@Nullable UUID` 为 `null` 表示"没有玩家上下文"（离线投掷者、后台维护），此时回落到启动默认值（`-D`）。
+4. **不要删开关再"顺手"删实现**：用户的要求是"开关关掉 = 能力不存在"，但代码要保留（可重新打开）。
+5. 发现器是**只读分析 + 可选写回**，默认全关；`writeBack` 打开时也先过三重安全阀。
+6. **构建侧共享文件**：`build.ps1`、`gradle/offline-pins.gradle`、`gradle/local-maven/` 归"环境/构建"这条线维护；
+   本次交接时它被补过两处（见 §8）：修掉 init script 顶层用 `rootDir` 的报错、补齐 NFRT 外部工具的 pin 清单。
+   改动这些文件前请先读，避免双方互相覆盖。
+
+---
+
+## 8. 构建与验证
+
+**首选（工程自带脚本）**：
+
+```powershell
+.\build.ps1 build            # 自动选 JDK 17，内部带 -I gradle\offline-pins.gradle
+.\build.ps1 clean build
+```
+
+**直接调 gradlew**：
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
+.\gradlew.bat build --no-daemon --console=plain -I gradle\offline-pins.gradle
+```
+
+> 为什么必须带 `-I gradle\offline-pins.gradle`：本机网络下 `maven.neoforged.net` 不可达，
+> 而 ModDevGradle 把它注册成**第一个**仓库，一次连接超时就会让整条依赖解析失败。
+> 该脚本做的事：
+> ① 把 `net.jodah:typetools`、`log4j-api/core`、`cpw.mods:modlauncher` 这些**动态版本**固定成
+>    具体版本（否则需要联网拉 `maven-metadata.xml`）；
+> ② 把 `gradle/local-maven` 顶到仓库列表最前，并从可达镜像（forge maven / central / sponge）
+>    把缺的构件下载进去——包括 NFRT 外部工具 `DiffPatch` / `jst-cli-bundle` / `mergetool` /
+>    `Quack` / `fastutil` / `commons-lang3` / `commons-compress` / `xz` / `asm*` / `srgutils`。
+>    这些是 `:createMinecraftArtifacts` 的输入，缺一个就是
+>    `No cached version available for offline mode`。
+
+**两个已知坑**：
+
+1. **`--offline` 在"新增仓库"后不可用**：Gradle 的元数据缓存按仓库关联，新仓库里的构件在
+   `--offline` 下不会被发现（表现为明明文件就在 `gradle/local-maven` 里却报 no cached version）。
+   需要时去掉 `--offline`。
+2. **`net.neoforged:neoform-runtime` 只在 neoforged 上、forge 镜像没有**。如果
+   `:createMinecraftArtifacts` 一定要重跑而又拿不到它，可以用已经生成的工件跳过该任务：
+
+   ```powershell
+   .\gradlew.bat build -x createMinecraftArtifacts -I gradle\offline-pins.gradle
+   ```
+
+   前提是 `build/moddev/artifacts/` 里已有 `forge-1.20.1-47.4.10*.jar` 与 `namedToIntermediate.tsrg`
+   （正常构建过一次就有）。这是**绕过**，不是修复；真正的修复要么能连 neoforged，要么把
+   neoform-runtime 也补进 `gradle/local-maven`。
+
+实机跑法：
+
+```powershell
+# 只观测发现器（不写任何血量）
+.\gradlew.bat runClient -PssDiscovery=true -PssDiscoveryStatic=true
+# 打开写回（按极性写）
+.\gradlew.bat runClient -PssDiscovery=true -PssDiscoveryStatic=true -PssDiscoveryWriteBack=true
+# 关掉所有日志噪音（发布口径）
+.\gradlew.bat runClient -PssLog=false
+```
+
+---
+
+## 9. 建议的下一步顺序
+
+1. **D4**（`MAX_HEALTH=0` 不可逆）——风险最实，且不需要新能力。
+2. **D2**（AoE 不排除玩家）——一行过滤条件。
+3. **D3**（无差别清零阈值）——把 `0<v<=2048` 换成"只清判定为影子/可写通道的字段"。
+4. **A35**（唯一候选豁免）——若有"无回指的控制器"用例。
+5. 若要继续做"本体不在实体上"的**移除**，走 **P4 写权威字段驱动它自己的死亡流程**（不要做 A33 的方法调用式）。

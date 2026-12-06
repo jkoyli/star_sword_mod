@@ -230,10 +230,10 @@ Forge 1.20.1 没有闪电渲染事件，改顶点色只能换 `EntityType.LIGHTN
 | `star_sword.fx.lightning.saturation` | `0.85` | 全局饱和度系数 |
 | `star_sword.fx.lightning.brightness` | `0.9` | 0..1 |
 | `star_sword.fx.lightning.speed` | `0.02` | 色相 / tick |
-| `star_sword.attack.areaRadius` | `128` | **Shift+右键的半径**（AoE 与落雷扫描共用；后续接面板滑杆） |
-| `star_sword.attack.projectileSpeed` | `8` | 投射物速度（格 / tick） |
-| `star_sword.attack.projectileRange` | `128` | 投射物最大飞行距离 |
-| `star_sword.attack.projectileSplash` | `6` | 投射物落点溅射半径（0 = 只打命中点那个实体） |
+| `star_sword.attack.areaRadius` | `128` | **Shift+右键的半径**（AoE / 落雷扫描 / 拾取共用）。这是启动默认值；运行期从面板滑杆或编辑器改，按玩家 |
+| `star_sword.attack.projectileSpeed` | `8` | 投射物速度（格 / tick）。**没有面板项**，只有 `-D` |
+| `star_sword.attack.projectileRange` | `128` | 投射物最大飞行距离。**没有面板项**，只有 `-D` |
+| `star_sword.attack.projectileSplash` | `6` | 投射物落点溅射半径（0 = 只打命中点那个实体）。运行期从面板滑杆或编辑器改，按玩家 |
 
 ### 离线验证（不启动游戏）
 

@@ -62,7 +62,8 @@ public final class GuardTransformer implements ClassFileTransformer {
     /**
      * Patch cache: {@code className -> (hash of the input bytes, patched bytes)}.
      *
-     * <p>On every watchdog replay the JVM hands us the same initial define-time bytes, and
+     * <p>On every watchdog replay the JVM hands us the same input as long as nobody has called
+     * {@code redefineClasses} (a retransform starts from the last define or redefinition), and
      * running Javassist over a 130 KB class costs ~100-200 ms. Rerunning it once per replay per
      * class is pure waste, so the result is memoised and reused as long as the input hash
      * matches. This is also what makes the "incremental" replay cheap in practice.
@@ -147,6 +148,15 @@ public final class GuardTransformer implements ClassFileTransformer {
     /** Where a snippet is inserted relative to the original method body. */
     private enum Position {
         HEAD,
+        /**
+         * 在每一个 return 之前插入（javassist {@code insertAfter}）。
+         *
+         * <p>用于“方法已经跑完、要基于最终状态修正参数/返回值”的规则（例如
+         * {@code addAdditionalSaveData} 之后改写落盘血量）。注意 javassist 对含
+         * {@code try/finally} 的方法可能拒绝 insertAfter——这类失败按“单条规则降级”处理，
+         * 不会连累同类其它规则。
+         */
+        TAIL,
         /** 整段替换方法体（失败时退回 {@link Injection#fallback()} 的 HEAD 注入）。 */
         BODY
     }
@@ -216,6 +226,7 @@ public final class GuardTransformer implements ClassFileTransformer {
     private static Position position(Rules.Kind kind) {
         return switch (kind) {
             case REPLACE -> Position.BODY;
+            case TAIL -> Position.TAIL;
             case HEAD, WRAP, OBSERVE -> Position.HEAD;
         };
     }
@@ -439,6 +450,17 @@ public final class GuardTransformer implements ClassFileTransformer {
                         throw replacementFailed;
                     }
                     method.insertBefore(injection.fallback());
+                }
+            } else if (injection.position() == Position.TAIL) {
+                // insertAfter 在含 try/finally 的方法上可能被 javassist 拒绝；这类失败只降级这一条规则，
+                // 绝不能把整个类的其它规则一起带走（LivingEntity 上还有 getHealth/hurt 等核心规则）。
+                try {
+                    method.insertAfter(injection.body());
+                } catch (Throwable tailFailed) {
+                    AgentLog.warn("  tail injection failed for " + method.getName()
+                            + " (rule " + injection.id() + " degraded, other rules unaffected): "
+                            + tailFailed);
+                    continue;
                 }
             } else {
                 method.insertBefore(injection.body());

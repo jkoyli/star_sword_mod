@@ -79,6 +79,11 @@ public abstract class EntityMixin {
      * <p>{@code CHANGED_DIMENSION} 由克隆/登录的 {@code loadRealHealth} 重新载入，不在清理范围。
      */
     private static void afterAllowedRemoval(Player player, Entity.RemovalReason reason) {
+        // 权威归属门控：客户端上的远端实体不归本进程管。LAN 集成服里客户端与服务端同 JVM、
+        // 静态表共享，客户端清理会顺手删掉服务端刚写入的记录（审计已指出）。
+        if (!PlayerDefense.isAuthorityLocal(player)) {
+            return;
+        }
         if (reason != Entity.RemovalReason.CHANGED_DIMENSION) {
             PlayerDefense.onPlayerRemoved(player);
         }

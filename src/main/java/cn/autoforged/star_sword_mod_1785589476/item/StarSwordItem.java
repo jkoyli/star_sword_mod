@@ -46,9 +46,11 @@ public class StarSwordItem extends SwordItem {
     public Multimap<Attribute, AttributeModifier> getDefaultAttributeModifiers(EquipmentSlot slot) {
         if (slot == EquipmentSlot.MAINHAND) {
             ImmutableMultimap.Builder<Attribute, AttributeModifier> builder = ImmutableMultimap.builder();
+            // 攻击力不再写死成 POSITIVE_INFINITY：物品只提供默认值，
+            // 每个玩家的实际值由 BladeDamage 以瞬态 modifier 补齐（见 AttackOptions#bladeDamage）。
             builder.put(Attributes.ATTACK_DAMAGE,
                     new AttributeModifier(BASE_ATTACK_DAMAGE_UUID, "Weapon modifier",
-                            Double.POSITIVE_INFINITY, AttributeModifier.Operation.ADDITION));
+                            AttackOptions.bladeDamageDefault(), AttributeModifier.Operation.ADDITION));
             builder.put(Attributes.ATTACK_SPEED,
                     new AttributeModifier(BASE_ATTACK_SPEED_UUID, "Weapon modifier",
                             this.attackSpeedModifier, AttributeModifier.Operation.ADDITION));
@@ -152,9 +154,9 @@ public class StarSwordItem extends SwordItem {
             boolean isShift = player.isShiftKeyDown();
             if (isShift) {
                 // 所有范围攻击（AoE / 清场 / 远距离拾取）都收在 Shift + 右键这一处：
-                // 半径只有一个来源（AttackOptions.areaRadius），落雷按"每个实体一道"生成。
+                // 半径只有一个来源（AttackOptions.areaRadius，面板滑杆/编辑器可改），落雷按"每个实体一道"生成。
                 ModLog.attack("StarSwordItem.use shift+右键 范围清场（逐实体彩雷）", player, null,
-                        "半径=" + AttackOptions.areaRadius());
+                        "半径=" + AttackOptions.areaRadius(player.getUUID()));
                 StarSwordAttack.area(serverLevel, serverPlayer);
                 serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
                         SoundEvents.END_PORTAL_SPAWN, SoundSource.PLAYERS, 0.5F, 1.5F);

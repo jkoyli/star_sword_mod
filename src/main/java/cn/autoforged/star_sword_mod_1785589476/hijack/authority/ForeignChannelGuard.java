@@ -33,7 +33,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <h2>默认只观测，不动数据</h2>
  * <p>清零默认<b>关闭</b>（{@code -Dstar_sword.foreignChannelGuard=clear} 才写值）。原因是实测评测
  * 出两件事：一是外部通道语义不可知，按值清零会误伤其它模组的合法资源条；二是清零对"对方已把值
- * 锁存进自己字段"的实现无效——TTM 的 soul=500 被清回 0，胜负并不靠它。默认模式下本类退化成
+ * 锁存进自己字段"的实现无效——TTM 的修饰血量累加值（{@code DATA_MODIFY_HP_DAMAGE_ID} 通道）=500
+ * 被清回 0，胜负并不靠它。默认模式下本类退化成
  * <b>观测器 + 判据提供者</b>，写侧拦截交给 {@code PlayerDefense.shouldBlockSynchedWrite}。
  *
  * <h2>白名单</h2>
@@ -65,7 +66,8 @@ public final class ForeignChannelGuard {
      *
      * <p>默认是观测而不是真中和，理由是被实测证过两次的：外部通道的语义不可知，按值清零会误伤
      * 别的模组的合法资源条（耐力 / 法力 / 温度 / 护盾），而且清零对"对方已经内部锁存了累加量"
-     * 的实现无效——TTM 那次 soul=500 被清回 0，胜负并不靠它，靠的是 BODY 裁决 + 移除闸门。
+     * 的实现无效——TTM 那次修饰血量累加值=500（{@code DATA_MODIFY_HP_DAMAGE_ID} 通道）被清回 0，
+     * 胜负并不靠它，靠的是 BODY 裁决 + 移除闸门。
      *
      * <p>需要真中和时显式 {@code clear}（旧写法 {@code true}/{@code on} 等价）。写侧拦截已由
      * {@code PlayerDefense.shouldBlockSynchedWrite} 的硬拒模式承担，本类只负责判定与观测。
@@ -237,7 +239,7 @@ public final class ForeignChannelGuard {
             return;
         }
         try {
-            if (!SwordGuard.isProtected(p) || !HealthAuthority.isAuthoritative(p.getUUID())) {
+            if (!SwordGuard.isProtected(p) || !HealthAuthority.isAuthoritative(p)) {
                 return;
             }
             EntityDataAccessor<Float> healthKey = ReflectionHelper.healthDataAccessor();

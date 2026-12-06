@@ -26,7 +26,7 @@ import java.util.List;
  *   <tr><td>{@link #ray}（左键命中实体）</td><td>该实体中心</td><td>单体：{@code executeFullAttack}；
  *       Shift 时为归零血量 + 补刀</td></tr>
  *   <tr><td>{@link #projectileImpact}（右键投射物）</td><td>命中点 / 引爆点</td>
- *       <td>落点溅射（半径 {@code AttackOptions.projectileSplash()}）</td></tr>
+ *       <td>落点溅射（半径 {@code AttackOptions.projectileSplash(uuid)}）</td></tr>
  *   <tr><td>{@link #area}（Shift + 右键）</td><td>半径内**每个实体**的位置</td>
  *       <td>逐实体清场（{@code executeFullAttackWithHealthZero} + 移除），玩家只受攻击不剥实体</td></tr>
  * </table>
@@ -40,6 +40,10 @@ public final class StarSwordAttack {
 
     /**
      * 左键：射线命中实体 → 在该实体处降下彩雷（{@link LightningKind#RAY}），并施加单体攻击。
+     *
+     * <p><b>左键的唯一入口</b>：原版近战（{@code AttackEntityEvent}）与客户端射线
+     * （{@code LightningStrikePacket}）都调这里，两个入口不再各写一份"攻击 + 彩雷 + 雷鸣"。
+     * 新增左键行为只改这个方法。
      *
      * @param shift 是否按住 Shift（老"强力攻击"语义：血量归零 + 延迟补刀）
      */
@@ -73,7 +77,7 @@ public final class StarSwordAttack {
         EffectHelper.spawnTintedLightning(level, at, LightningKind.PROJECTILE);
         EffectHelper.playThunder(level, at);
 
-        double splash = AttackOptions.projectileSplash();
+        double splash = AttackOptions.projectileSplash(player == null ? null : player.getUUID());
         List<LivingEntity> targets = new ArrayList<>();
         if (directHit instanceof LivingEntity direct && direct.isAlive() && direct != player) {
             targets.add(direct);
@@ -103,7 +107,7 @@ public final class StarSwordAttack {
      * 后续要接进机制面板做滑杆。
      */
     public static void area(ServerLevel level, ServerPlayer player) {
-        double radius = AttackOptions.areaRadius();
+        double radius = AttackOptions.areaRadius(player.getUUID());
         // 先收掉落物：下面的清场会把范围内的掉落物 discard 掉
         EntitySearchHelper.attractItemsInRadius(level, player);
 
@@ -117,21 +121,42 @@ public final class StarSwordAttack {
         ModLog.attack("StarSwordAttack.area 范围清场逐个降彩雷", player, null,
                 "半径=" + radius + " 目标数=" + targets.size() + " 落雷=" + bolts);
 
-        boolean bypassRemove = RemoveMode.isEnabled(player);
+        // remove 三项相斥（remove_mode / clear_remove / clear_hard_remove），但**任一为真都触发移除**：
+        // 子项在父项关闭时依然独立生效。
+        // 只有两项：「清场移除」决定摘不摘，「移除深度」决定用哪种摘法。
+        // （旧的 Shift+C「移除模式」与「硬摘除」已并入移除深度，见 MechanicPlayerState#syncFromNbt 的迁移。）
+        boolean remove = AttackOptions.clearRemove(player.getUUID());
+        RemoveDepth depth = remove ? AttackOptions.removeDepth(player.getUUID()) : RemoveDepth.VANILLA;
+        ModLog.attack("StarSwordAttack.area 清场闸门", player, null,
+                "移除=" + remove + " 深度=" + depth.label());
         for (LivingEntity target : targets) {
             if (target instanceof Player) {
                 // 玩家走原右键的 AoE 语义（普通全力一击），不做"归零 + 摘实体"：
-                // 对玩家摘实体会绕过防御层的重生/复活路径。
-                KillHelper.executeFullAttack(target, player, level);
+                // 对玩家摘实体会绕过防御层的重生/复活路径。清场也不做反射清零。
+                KillHelper.executeFullAttack(target, player, level, false);
                 continue;
             }
-            KillHelper.executeFullAttackWithHealthZero(target, player, level);
-            if (bypassRemove) {
-                EntityRemover.hardRemove(target, level);
-            } else {
-                LootHelper.forceRemoveAndDrop(target, level);
+            // 清场语义：只伤害 + 移除，不做反射清零（allowZeroing=false）。
+            KillHelper.executeFullAttackWithHealthZero(target, player, level, false);
+            if (!remove) {
+                // 只杀不删：尸体交给原版死亡流程，不给 remove/硬摘除留下"被拦截"的机会。
+                continue;
+            }
+            // 三档：VANILLA=普通 remove / HARD=绕开 remove 调存储方法 / LIST=不调方法直接清集合。
+            // 不允许绕过（移除模式或硬摘除开关关）时强制 VANILLA。
+
+            // 记录档位：清场自带移除，死亡锁之后按同一档位继续；玩家中途关掉移除就不再移除。
+            KillHelper.setLockProfile(target,
+                    KillLockProfile.capture(player, false, remove, depth));
+            switch (depth) {
+                case LIST -> EntityRemover.clearFromLists(target, level);
+                case HARD -> EntityRemover.hardRemove(target, level);
+                default -> LootHelper.forceRemoveAndDrop(target, level);
             }
         }
+
+        // 收尾：按开关清掉落物 / 经验球（两个开关互相独立）。
+        EntitySearchHelper.clearGroundDrops(level, player, radius);
     }
 
     /**

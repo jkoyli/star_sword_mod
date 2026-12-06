@@ -14,6 +14,7 @@ import java.util.Map;
  *
  * <p>客户端不做任何本地推断：点一下只是把请求发给服务端，界面上的值永远等快照回来再变。
  * 这样「移除模式」这类原本没有回同步的开关也不会显示出错误的 ON/OFF。
+ * 数值项（范围半径/投射物溅射）与布尔项共用同一份快照，读 {@link #number(String)}。
  */
 @OnlyIn(Dist.CLIENT)
 public final class ClientMechanicState {
@@ -34,7 +35,7 @@ public final class ClientMechanicState {
         }
     }
 
-    /** 当前值；未收到快照时回落到注册表默认值。 */
+    /** 布尔项当前值；未收到快照时回落到注册表默认值。 */
     public static boolean value(String id) {
         MechanicService.Entry entry = ENTRIES.get(id);
         if (entry != null) {
@@ -42,6 +43,16 @@ public final class ClientMechanicState {
         }
         MechanicRegistry.Def def = MechanicRegistry.byId(id);
         return def != null && def.defaultValue;
+    }
+
+    /** 数值项当前值；未收到快照时回落到注册表默认值。 */
+    public static double number(String id) {
+        MechanicService.Entry entry = ENTRIES.get(id);
+        if (entry != null && entry.isNumeric()) {
+            return entry.number;
+        }
+        MechanicRegistry.Def def = MechanicRegistry.byId(id);
+        return def != null ? def.defaultNumber : 0.0D;
     }
 
     /** 该玩家是否有权改这一项（未收到快照时按 false 处理，宁可灰掉也不误导）。 */

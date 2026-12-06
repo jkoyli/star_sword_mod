@@ -48,9 +48,16 @@ public final class ModConstants {
     public static final Set<UUID> KILLED_BY_STAR_SWORD = new HashSet<>();
     public static final Map<UUID, Integer> KILL_LOCK_TTL = new HashMap<>();
     public static final Map<UUID, Integer> KILL_LOCK_FORCE_LEFT = new HashMap<>();
-    public static final Map<UUID, Integer> KILL_LOCK_DEAD_TICKS = new HashMap<>();
+    /**
+     * 死亡锁的归属玩家：{@code 目标UUID -> 锁它的玩家UUID}。
+     *
+     * <p>死亡锁改成按玩家开关之后，每 tick 的压制必须知道"这是谁的锁"才能决定要不要继续——
+     * 没有归属时（例如离线投掷者、后台补刀）回落到启动默认值。
+     */
+    public static final Map<UUID, UUID> KILL_LOCK_OWNER = new HashMap<>();
+    /** 死亡锁要重放哪套攻击（加锁时记录，见 {@link KillLockProfile}）。 */
+    public static final Map<UUID, KillLockProfile> KILL_LOCK_PROFILE = new HashMap<>();
     public static final Set<UUID> KILL_SETHEALTH_GUARD = new HashSet<>();
-    public static final Set<UUID> ATTACK_TARGETS = new HashSet<>();
     /** 正在执行“星辉剑回收”的玩家：这期间的主动掉出（背包塞不下时掉脚下）要放行，不被丢出拦截逻辑拦下。 */
     public static final Set<UUID> RECOVERING = java.util.concurrent.ConcurrentHashMap.newKeySet();
 

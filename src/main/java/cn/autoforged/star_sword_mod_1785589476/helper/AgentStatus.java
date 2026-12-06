@@ -6,8 +6,6 @@ import cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthAuthority;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthDataItemInstaller;
 import cn.autoforged.star_sword_mod_1785589476.mixinmon.MixinFailureRegistry;
 import cn.autoforged.star_sword_mod_1785589476.mixinmon.MixinProbe;
-import net.minecraft.network.chat.Component;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.text.SimpleDateFormat;
@@ -19,9 +17,12 @@ import java.util.List;
  * 方法层防御的“失败可见性”。
  *
  * <p>best-effort 的最大风险不是恢复不了，而是<b>恢复不了却没人知道</b>。这里把 agent 的运行状态
- * 归纳成三档并主动播报：
+ * 归纳成四档：
  *
  * <ul>
+ *   <li>{@link State#NOT_ATTACHED}：agent 根本没附加，不做停滞判定。</li>
+ *   <li>{@link State#OBSERVE_ONLY}：附加了但运行在 {@code probe} / {@code guard}，本层不注入字节码，
+ *       钩子计数本来就不会增长 —— 不能按停滞判据降级。</li>
  *   <li>{@link State#ACTIVE}：{@code getHealth} 注入的钩子计数在增长，方法层防御有效。</li>
  *   <li>{@link State#DEGRADED}：计数连续 {@value #DEGRADED_AFTER_SAMPLES} 秒不增长 —— 方法被
  *       别人持续覆盖，watchdog 还在尝试恢复。此状态下数据层（写侧闸门/观察者广播/发包过滤）
@@ -29,15 +30,22 @@ import java.util.List;
  *   <li>{@link State#FAILED}：持续 {@value #FAILED_AFTER_SAMPLES} 秒不增长，判定恢复失败。</li>
  * </ul>
  *
- * <p>状态变化时向全服与日志播报一次，并有 {@link #NOTICE_COOLDOWN_MS} 的冷却，避免拉锯时刷屏。
+ * <p>状态变化<b>只写日志，不向聊天栏播报</b>（有 {@link #NOTICE_COOLDOWN_MS} 冷却，避免拉锯时刷日志）。
+ * 玩家侧的可见入口是命令 {@code /starsword scope}：由玩家主动查询当前生效范围，
+ * 而不是进服就被系统消息刷屏。
  * {@code /starsword agent status} 输出同一份快照。
  */
-// [DEFENSE-MARK] 诊断：方法层防御的运行状态（ACTIVE / DEGRADED / FAILED）与播报。
+// [DEFENSE-MARK] 诊断：方法层防御的运行状态（NOT_ATTACHED / OBSERVE_ONLY / ACTIVE / DEGRADED / FAILED）。
 public final class AgentStatus {
 
     public enum State {
         /** 还没收到 agent 的就绪信号：方法层根本没启用，不做停滞判定。 */
         NOT_ATTACHED,
+        /**
+         * agent 附加了，但运行在只观测不注入的模式（{@code probe}）或哨兵模式（{@code guard}）：
+         * 钩子计数本来就不会增长，<b>不能</b>按停滞判据降级。
+         */
+        OBSERVE_ONLY,
         ACTIVE,
         DEGRADED,
         FAILED
@@ -84,7 +92,15 @@ public final class AgentStatus {
             }
             return;
         }
-        if (state == State.NOT_ATTACHED) {
+        if (!AgentHooks.methodLayerInjects()) {
+            // probe / guard：transformer 在跑，但一个防御方法都没改，钩子计数必然恒为 0。
+            // 这里必须退出停滞统计，否则 3 秒后会把"本来就是只读诊断"播报成全服降级。
+            lastHookValue = -1L;
+            stalledSamples = 0;
+            transition(State.OBSERVE_ONLY, player);
+            return;
+        }
+        if (state == State.NOT_ATTACHED || state == State.OBSERVE_ONLY) {
             state = State.ACTIVE;
         }
 
@@ -113,7 +129,7 @@ public final class AgentStatus {
             return;
         }
         state = next;
-        if (next != State.ACTIVE) {
+        if (next == State.DEGRADED || next == State.FAILED) {
             degradedSince = System.currentTimeMillis();
         }
         long now = System.currentTimeMillis();
@@ -123,6 +139,8 @@ public final class AgentStatus {
         lastNoticeAt = now;
         String message = switch (next) {
             case NOT_ATTACHED -> "agent 未附加，方法层防御未启用（数据层防御仍生效）";
+            case OBSERVE_ONLY -> "agent 运行在观测模式（" + modeLabel()
+                    + "），方法层未注入字节码，数据层防御仍生效";
             case DEGRADED -> "检测到持续字节码覆盖，方法层防御已降级，数据层防御仍生效"
                     + "（写侧闸门/观察者广播/发包过滤不受影响）";
             case FAILED -> "方法层防御恢复失败（持续 " + (stalledSamples * SAMPLE_TICKS / 20)
@@ -130,18 +148,14 @@ public final class AgentStatus {
             case ACTIVE -> "方法层防御已恢复（钩子计数重新增长）";
         };
         ModLog.defense("AgentStatus " + previous + " -> " + next, player, message);
-        broadcast(player, "[星辉剑] " + message);
+        // 刻意不向聊天栏播报：状态迁移只进日志。玩家侧的可见入口是 /starsword scope，
+        // 由玩家主动查询——进服就被系统消息刷屏既打断体验，也容易把"观测模式"读成故障。
     }
 
-    private static void broadcast(ServerPlayer player, String message) {
-        try {
-            MinecraftServer server = player.server;
-            if (server != null) {
-                server.getPlayerList().broadcastSystemMessage(Component.literal(message), false);
-            }
-        } catch (Throwable t) {
-            ModLog.health("AgentStatus 播报失败", player, "异常=" + t);
-        }
+    /** agent 上报的模式名，人类可读形式（未上报时说明是老版本 agent）。 */
+    private static String modeLabel() {
+        String mode = AgentHooks.agentMode();
+        return mode.isEmpty() ? "模式未上报" : mode;
     }
 
     /** {@code /starsword agent status} 里最多列出的失败条数。 */

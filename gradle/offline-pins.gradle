@@ -39,6 +39,28 @@ def extraFiles = [
                                                 'AutoRenamingTool-2.0.4-all.jar']
 ]
 
+// NFRT(NFRT external tools)需要的独立构件：它们的坐标不是动态版本，但同样只在
+// maven.neoforged.net 上；实测 maven.minecraftforge.net 镜像了其中大部分，
+// 剩下的（fastutil / commons / xz / asm）从 Maven Central 取。
+// 没有它们时 :createMinecraftArtifacts 会在 offline 模式下报
+// "No cached version available for offline mode"。
+def nfrtTools = [
+    'io.codechicken:DiffPatch:2.0.0.36'        : ['DiffPatch-2.0.0.36.pom', 'DiffPatch-2.0.0.36-all.jar'],
+    'net.neoforged.jst:jst-cli-bundle:1.0.72'  : ['jst-cli-bundle-1.0.72.pom', 'jst-cli-bundle-1.0.72.jar'],
+    'net.minecraftforge:mergetool:1.1.7'       : ['mergetool-1.1.7.pom', 'mergetool-1.1.7-fatjar.jar'],
+    'net.covers1624:Quack:0.4.10.101'          : ['Quack-0.4.10.101.pom', 'Quack-0.4.10.101.jar'],
+    'it.unimi.dsi:fastutil:8.3.1'              : ['fastutil-8.3.1.pom', 'fastutil-8.3.1.jar'],
+    'org.apache.commons:commons-lang3:3.9'     : ['commons-lang3-3.9.pom', 'commons-lang3-3.9.jar'],
+    'org.apache.commons:commons-compress:1.18' : ['commons-compress-1.18.pom', 'commons-compress-1.18.jar'],
+    'org.tukaani:xz:1.8'                       : ['xz-1.8.pom', 'xz-1.8.jar'],
+    'org.ow2.asm:asm-util:9.5'                 : ['asm-util-9.5.pom', 'asm-util-9.5.jar'],
+    'org.ow2.asm:asm-analysis:9.5'             : ['asm-analysis-9.5.pom', 'asm-analysis-9.5.jar'],
+    'org.ow2.asm:asm-tree:9.5'                 : ['asm-tree-9.5.pom', 'asm-tree-9.5.jar'],
+    'org.ow2.asm:asm:9.5'                      : ['asm-9.5.pom', 'asm-9.5.jar'],
+    'org.ow2.asm:asm-commons:9.5'              : ['asm-commons-9.5.pom', 'asm-commons-9.5.jar'],
+    'net.minecraftforge:srgutils:0.4.15'       : ['srgutils-0.4.15.pom', 'srgutils-0.4.15.jar']
+]
+
 def mirrors = [
     'https://maven.minecraftforge.net',
     'https://repo.maven.apache.org/maven2',
@@ -48,7 +70,9 @@ def mirrors = [
 // Anything already in the local maven repo is copied instead of downloaded.
 def localRepos = [new File(System.getProperty('user.home'), '.m2/repository')]
 
-def pinsDir = file("$rootDir/gradle/local-maven")
+// init script 顶层没有 rootDir（只有项目里才有），这里用启动目录推导；
+// 正常从工程根目录调用 gradlew 时等价于 rootDir。
+def pinsDir = new File(gradle.startParameter.currentDir, 'gradle/local-maven')
 pinsDir.mkdirs()
 
 // path -> file names that must exist below gradle/local-maven
@@ -59,6 +83,11 @@ pinnedVersions.each { coord, version ->
     required[path] = ["${artifact}-${version}.pom", "${artifact}-${version}.jar"]
 }
 extraFiles.each { coord, files ->
+    def (group, artifact, version) = coord.split(':')
+    def path = "${group.replace('.', '/')}/${artifact}/${version}"
+    required.computeIfAbsent(path, { [] }).addAll(files)
+}
+nfrtTools.each { coord, files ->
     def (group, artifact, version) = coord.split(':')
     def path = "${group.replace('.', '/')}/${artifact}/${version}"
     required.computeIfAbsent(path, { [] }).addAll(files)

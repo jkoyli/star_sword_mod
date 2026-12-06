@@ -10,6 +10,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.entity.EntityInLevelCallback;
 import net.minecraft.world.level.entity.EntityLookup;
+import net.minecraft.world.level.entity.EntitySection;
 import net.minecraft.world.level.entity.EntitySectionStorage;
 import net.minecraft.world.level.entity.EntityTickList;
 
@@ -33,6 +34,14 @@ import java.util.UUID;
  *
  * <p>玩家不适用（走 PlayerList + ServerGamePacketListenerImpl，直接摘 EntityLookup 会导致
  * 玩家列表与实体不一致），对玩家回退到正常的 {@code remove(KILLED)}。
+ *
+ * <h2>为什么必须连 EntitySection 一起摘（"假移除"教训）</h2>
+ * <p>1.20.1 的实体同时存在五层里：L1 {@code EntityLookup}（byId/byUuid）、L2 {@code EntityTickList}、
+ * L3 {@code EntitySection → ClassInstanceMultiMap}（allInstances + byClass）、L4 实体管理器的待处理队列、
+ * L5 区块存档 Entities NBT。只摘 L1+L2 会得到"命令看不见、不再 tick，但 section 里还在"的
+ * <b>假移除</b>：区块卸载再加载时 L3 数据会重建出实体（实测：每次攻击位置留下静止的立方兽）。
+ * 真正的删除必须走 {@code EntitySection.remove(entity)}（它同时维护 allInstances 与 byClass），
+ * 这样 L5 保存时才会真正不再写入。
  */
 public final class EntityRemover {
 
@@ -46,32 +55,194 @@ public final class EntityRemover {
     private EntityRemover() {
     }
 
+    /** hardRemove：绕开 {@code remove()}，调存储对象的方法（{@link RemoveDepth#HARD}）。 */
     public static void hardRemove(LivingEntity entity, ServerLevel level) {
-        if (entity == null || level == null || entity.level().isClientSide) {
-            ModLog.attack("EntityRemover.hardRemove 被拒：null/客户端侧", null, entity,
-                    "entity=" + (entity == null ? "null" : "非null") + " level=" + (level == null ? "null" : "非null")
-                            + " clientSide=" + (entity != null && entity.level().isClientSide));
+        if (!prepare(entity, level, RemoveDepth.HARD)) {
             return;
+        }
+        removeFromStorage(entity, level);
+        finish(entity, level, RemoveDepth.HARD);
+    }
+
+    /**
+     * 直接清列表（{@link RemoveDepth#LIST}）：<b>不调任何 remove 方法</b>，直接操作实体存储内部的
+     * 三组通用集合 —— {@code EntityLookup.byId/byUuid}、section 内 {@code ClassInstanceMultiMap.all/byClass}、
+     * {@code EntityTickList.active/passive}。
+     *
+     * <p>这是唯一能突破"存储对象的方法也被拦"的实现（例如 omni 那套）的档位。匹配规则见
+     * {@link StorageListSweeper}：按"值就是目标实体"身份匹配，不依赖字段名。
+     *
+     * <p>风险：在服务端主线程 tick 过程中改这些集合可能触发并发问题；跳过 {@code remove()} 意味着
+     * Forge 的 {@code invalidateCaps}、区块实体计数回收都不会执行。
+     */
+    public static void clearFromLists(LivingEntity entity, ServerLevel level) {
+        if (!prepare(entity, level, RemoveDepth.LIST)) {
+            return;
+        }
+        sweepLists(entity, level);
+        finish(entity, level, RemoveDepth.LIST);
+    }
+
+    /**
+     * 两条路径共用的前置：校验、玩家回退、主动掉落。
+     *
+     * @return {@code false} 表示不用继续（被拒 / 已按玩家回退处理完）
+     */
+    private static boolean prepare(LivingEntity entity, ServerLevel level, RemoveDepth depth) {
+        if (entity == null || level == null || entity.level().isClientSide) {
+            ModLog.attack("EntityRemover 被拒：null/客户端侧", null, entity,
+                    "档位=" + depth.label()
+                            + " entity=" + (entity == null ? "null" : "非null")
+                            + " level=" + (level == null ? "null" : "非null")
+                            + " clientSide=" + (entity != null && entity.level().isClientSide));
+            return false;
         }
         if (entity instanceof Player) {
             // 玩家走 PlayerList + ServerGamePacketListenerImpl：直接摘 EntityLookup 会让玩家列表与实体不一致。
-            ModLog.attack("EntityRemover.hardRemove[层=玩家回退] 对玩家改用 remove(KILLED)", null, entity);
+            ModLog.attack("EntityRemover[层=玩家回退] 对玩家改用 remove(KILLED)", null, entity,
+                    "档位=" + depth.label());
             entity.remove(Entity.RemovalReason.KILLED);
-            return;
+            return false;
         }
         // 先主动掉落（与正常路径共用 LOOT_DROPPED 单次保证），再摘除。
         LootHelper.dropDeathLoot(entity, ModConstants.createStarSwordAbsoluteDamageSource(level, null));
+        // 补上 remove() 会做、而"手工摘除"不会做的收尾（见方法注释）。
+        finishHooks(entity, depth);
+        return true;
+    }
 
-        removeFromStorage(entity, level);
+    /**
+     * 补齐 {@code Entity.remove()} 的收尾副作用 —— HARD / LIST 两档都不调它，因此以下三件事
+     * 必须手工补（否则会出现"乘客骑着一个已被摘掉的实体"、"capability 不失效"）：
+     *
+     * <ol>
+     *   <li>{@code stopRiding()}：目标自己正骑着东西时，把自己从载具的乘客表里摘掉；</li>
+     *   <li>{@code getPassengers().forEach(stopRiding)}：<b>把乘客放下</b>。打掉船/矿车/马时
+     *       不执行这句，上面的玩家或怪会继续"骑"一个已不在世界里的实体；</li>
+     *   <li>{@code invalidateCaps()}：Forge 能力失效通知。不执行则其它模组缓存的
+     *       {@code IItemHandler} 等仍可用，并把该实体钉在内存里。</li>
+     * </ol>
+     *
+     * <p>由 {@link AttackOptions#removeFinishHooks()} 控制（默认开）；{@code VANILLA} 档走完整
+     * {@code remove()}，本来就有这三步，无需补齐。
+     */
+    private static void finishHooks(Entity entity, RemoveDepth depth) {
+        if (!AttackOptions.removeFinishHooks()) {
+            ModLog.attack("EntityRemover.finishHooks 跳过：收尾补齐开关关闭", null, entity,
+                    "档位=" + depth.label());
+            return;
+        }
+        try {
+            entity.stopRiding();
+        } catch (Throwable t) {
+            ModLog.attack("EntityRemover.finishHooks stopRiding 抛异常", null, entity, "异常=" + t);
+        }
+        try {
+            for (Entity passenger : entity.getPassengers()) {
+                passenger.stopRiding();
+            }
+        } catch (Throwable t) {
+            ModLog.attack("EntityRemover.finishHooks 放下乘客抛异常（乘客可能仍骑在被摘除的实体上）",
+                    null, entity, "异常=" + t);
+        }
+        try {
+            entity.invalidateCaps();
+        } catch (Throwable t) {
+            ModLog.attack("EntityRemover.finishHooks invalidateCaps 抛异常（能力不会失效）", null, entity,
+                    "异常=" + t);
+        }
+    }
 
+    /** 两条路径共用的收尾：通知客户端移除 + 统一日志。 */
+    private static void finish(LivingEntity entity, ServerLevel level, RemoveDepth depth) {
         // 通知客户端移除；否则客户端会保留一个幽灵实体。
         try {
             level.getChunkSource().broadcastAndSend(entity, new ClientboundRemoveEntitiesPacket(entity.getId()));
+            // 补一条"已发送"日志：此前只有失败分支，日志里无法证明客户端是否收到移除包
+            // （验收"客户端何时看不见"时这是最大盲区）。
+            ModLog.attack("EntityRemover[层=通知客户端] 已发送 ClientboundRemoveEntitiesPacket",
+                    null, entity, "档位=" + depth.label());
         } catch (Throwable t) {
-            ModLog.attack("EntityRemover.hardRemove[层=通知客户端] 发送 ClientboundRemoveEntitiesPacket 失败，"
-                    + "客户端可能残留幽灵实体", null, entity, "异常=" + t);
+            ModLog.attack("EntityRemover[层=通知客户端] 发送 ClientboundRemoveEntitiesPacket 失败，"
+                    + "客户端可能残留幽灵实体", null, entity, "档位=" + depth.label() + " 异常=" + t);
         }
-        ModLog.attack("EntityRemover.hardRemove 绕过 remove 直接摘除实体", null, entity);
+        ModLog.attack("EntityRemover 移除完成", null, entity, "档位=" + depth.label());
+    }
+
+    /**
+     * 列表级清除（{@link RemoveDepth#LIST}）：不调任何 {@code remove} 方法，
+     * 直接操作实体存储内部的三组通用集合。
+     *
+     * <p>覆盖：{@code EntityLookup}（byId/byUuid）、区块 section 内的
+     * {@code ClassInstanceMultiMap}（all/byClass）、{@code EntityTickList}（active/passive）。
+     * 匹配规则见 {@link StorageListSweeper}（按"值就是目标实体"身份匹配，不依赖字段名）。
+     *
+     * <p>另：{@code removalReason} 仍需直写（否则 {@code isRemoved()} 仍返回 false），
+     * 这一步本来就是字段写入，任何方法级防御都拦不到。
+     */
+    private static void sweepLists(Entity entity, ServerLevel level) {
+        // 用数组计数：section 的清理放在 forEach lambda 里，局部变量不能跨 lambda 写。
+        int[] removed = {0};
+        Object manager = entityManager(level);
+        if (manager == null) {
+            ModLog.attack("EntityRemover.sweepLists[层=EntityLookup] entityManager 反射拿不到，无法清列表",
+                    null, entity);
+        } else {
+            try {
+                @SuppressWarnings("unchecked")
+                PersistentEntitySectionManagerAccessor<Entity> accessor =
+                        (PersistentEntitySectionManagerAccessor<Entity>) manager;
+                EntityLookup<Entity> lookup = accessor.starSword$getVisibleEntityStorage();
+                if (lookup != null) {
+                    int n = StorageListSweeper.sweep(lookup, entity);
+                    removed[0] += n;
+                    ModLog.attack("EntityRemover.sweepLists[层=EntityLookup] 列表清除", null, entity, "条目=" + n);
+                }
+                EntitySectionStorage<Entity> sections = accessor.starSword$getSectionStorage();
+                if (sections != null) {
+                    long chunkKey = ChunkPos.asLong(entity.blockPosition());
+                    sections.getExistingSectionsInChunk(chunkKey).forEach(section -> {
+                        // L3（section 存储）必须走 EntitySection.remove：它同时维护
+                        // ClassInstanceMultiMap 的 allInstances 与 byClass 两张表。
+                        // 只做"按值扫字段"会漏掉 byClass，重载时可能从 section 数据重建实体。
+                        boolean sectionRemoved = false;
+                        try {
+                            sectionRemoved = section.remove(entity);
+                        } catch (Throwable t) {
+                            ModLog.attack("EntityRemover.sweepLists[层=EntitySection] section.remove 抛异常",
+                                    null, entity, "异常=" + t);
+                        }
+                        int n = StorageListSweeper.sweep(section, entity);
+                        removed[0] += n;
+                        if (sectionRemoved) {
+                            removed[0]++;
+                        }
+                        ModLog.attack("EntityRemover.sweepLists[层=EntitySection] 列表清除", null, entity,
+                                "chunkKey=" + chunkKey + " 条目=" + n + " sectionRemove=" + sectionRemoved);
+                    });
+                }
+            } catch (Throwable t) {
+                ModLog.attack("EntityRemover.sweepLists[层=EntityLookup/EntitySection] 抛异常，列表清除失效",
+                        null, entity, "异常=" + t);
+            }
+        }
+
+        Object tickList = entityTickList(level);
+        if (tickList != null) {
+            int n = StorageListSweeper.sweep(tickList, entity);
+            removed[0] += n;
+            ModLog.attack("EntityRemover.sweepLists[层=EntityTickList] 列表清除", null, entity, "条目=" + n);
+        }
+
+        // 与 API 路径一致：直写移除原因，断开回调引用。
+        setRemovalReason(entity, Entity.RemovalReason.KILLED);
+        try {
+            entity.setLevelCallback(EntityInLevelCallback.NULL);
+        } catch (Throwable t) {
+            ModLog.attack("EntityRemover.sweepLists[层=levelCallback] 断开 levelCallback 抛异常", null, entity,
+                    "异常=" + t);
+        }
+        ModLog.attack("EntityRemover.sweepLists 列表级清除完成", null, entity, "总条目=" + removed[0]);
     }
 
     private static void removeFromStorage(Entity entity, ServerLevel level) {

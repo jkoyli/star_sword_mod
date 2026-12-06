@@ -176,15 +176,15 @@ final class EditorFrame extends JFrame {
     }
 
     private void reloadValues() {
-        Map<String, Boolean> values = SettingsFile.loadOrDefaults(this.settingsFile);
+        Map<String, Object> values = SettingsFile.loadOrDefaults(this.settingsFile);
         for (SettingRow row : this.rows) {
-            row.setSelected(values.getOrDefault(row.def().id, row.def().defaultValue));
+            row.setValue(values.getOrDefault(row.def().id, row.def().defaultObject()));
         }
         this.status.setText("配置文件：" + instanceLabel() + shorten(this.settingsFile.toString()));
         this.status.setToolTipText(this.settingsFile.toString());
     }
 
-    private Map<String, Boolean> valuesNow() {
+    private Map<String, Object> valuesNow() {
         return SettingsFile.loadOrDefaults(this.settingsFile);
     }
 
@@ -218,15 +218,11 @@ final class EditorFrame extends JFrame {
         content.setBorder(BorderFactory.createEmptyBorder(2, 12, 8, 12));
 
         content.add(buildInstanceCard());
-        content.add(Box.createVerticalStrut(8));
-        content.add(buildGroup(SettingsCatalog.GROUP_PLAYER,
-                "只影响自己；与符咒/面板是同一批开关", valuesNow()));
-        content.add(Box.createVerticalStrut(8));
-        content.add(buildGroup(SettingsCatalog.GROUP_ATTACK,
-                "影响剑打出去的那一下；服务端全局生效，需要 op2", valuesNow()));
-        content.add(Box.createVerticalStrut(8));
-        content.add(buildGroup(SettingsCatalog.GROUP_GLOBAL,
-                "全服共享，进服后需要 op2 才会被接受", valuesNow()));
+        // 分组卡片：顺序与 mod 的 MechanicRegistry.GROUP_ORDER 一致；组内父项在前、子项缩进。
+        for (String group : SettingsCatalog.groups()) {
+            content.add(Box.createVerticalStrut(8));
+            content.add(buildGroup(group, groupPurpose(group), valuesNow()));
+        }
 
         JScrollPane scroll = new JScrollPane(content);
         scroll.setBorder(null);
@@ -234,6 +230,26 @@ final class EditorFrame extends JFrame {
         scroll.setBackground(BG);
         scroll.getVerticalScrollBar().setUnitIncrement(14);
         return scroll;
+    }
+
+    /** 每组标题后面那句用途说明（也解释了权限差异）。 */
+    private static String groupPurpose(String group) {
+        switch (group) {
+            case SettingsCatalog.GROUP_DEFENSE:
+                return "只影响自己（禁止生成/严格写入语义除外，那两项需 op2）";
+            case SettingsCatalog.GROUP_ATTACK:
+                return "影响剑打出去的那一下；按玩家保存，持剑即可调";
+            case SettingsCatalog.GROUP_CLEAR:
+                return "Shift+右键清场怎么移除；父项关闭时子项仍可单独开";
+            case SettingsCatalog.GROUP_HEALTH:
+                return "直接改血量的能力；全服生效，需要 op2";
+            case SettingsCatalog.GROUP_ZEROING:
+                return "清同步数据/状态字段；父项关闭时子项仍可单独开，需 op2";
+            case SettingsCatalog.GROUP_RAY:
+                return "服务端针对改过的客户端做校验，需 op2";
+            default:
+                return "";
+        }
     }
 
     /** 「真实游戏实例」卡片：游戏目录 / 实例 / HMCL 路径。 */
@@ -308,18 +324,18 @@ final class EditorFrame extends JFrame {
     }
 
     /** 一个分组卡片：TitledBorder 标题 + 该组下的若干行。 */
-    private JPanel buildGroup(String group, String purpose, Map<String, Boolean> values) {
+    private JPanel buildGroup(String group, String purpose, Map<String, Object> values) {
         JPanel panel = new JPanel();
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         panel.setBackground(BG);
         panel.setAlignmentX(Component.LEFT_ALIGNMENT);
         panel.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createTitledBorder(BorderFactory.createLineBorder(new Color(0xD8DCE3)),
-                        group + "　" + purpose),
+                        SettingsCatalog.groupTitle(group) + "　" + purpose),
                 BorderFactory.createEmptyBorder(2, 2, 4, 2)));
 
         for (SettingsCatalog.Def def : SettingsCatalog.ofGroup(group)) {
-            SettingRow row = new SettingRow(def, values.getOrDefault(def.id, def.defaultValue));
+            SettingRow row = new SettingRow(def, values.getOrDefault(def.id, def.defaultObject()));
             rows.add(row);
             panel.add(row);
         }
@@ -413,12 +429,13 @@ final class EditorFrame extends JFrame {
             return;
         }
 
-        Map<String, Boolean> presets = collect();
+        Map<String, Object> presets = collect();
         int matched = 0;
         StringBuilder mismatch = new StringBuilder();
-        for (Map.Entry<String, Boolean> entry : presets.entrySet()) {
-            Boolean applied = state.values().get(entry.getKey());
-            if (applied != null && applied.equals(entry.getValue())) {
+        for (Map.Entry<String, Object> entry : presets.entrySet()) {
+            Object applied = state.values().get(entry.getKey());
+            // 开关比布尔、数值比到 1e-6：状态文件里写的是 128，编辑器里可能是 128.0。
+            if (applied != null && SettingsFile.sameValue(applied, entry.getValue())) {
                 matched++;
             } else {
                 if (mismatch.length() > 0) {
@@ -437,16 +454,16 @@ final class EditorFrame extends JFrame {
         } else {
             this.gameStateDetailLabel.setText("预设未完全生效（" + matched + "/" + total + "）"
                     + (mismatch.length() > 0 ? "：" + mismatch : "")
-                    + "　—— 全服项需要 op2，且写入要求手持星辉剑");
+                    + "　—— 写入要求手持星辉剑；全服项需要 op2");
         }
     }
 
     // ===================== 动作 =====================
 
-    private Map<String, Boolean> collect() {
-        Map<String, Boolean> out = new LinkedHashMap<>();
+    private Map<String, Object> collect() {
+        Map<String, Object> out = new LinkedHashMap<>();
         for (SettingRow row : this.rows) {
-            out.put(row.def().id, row.isSelected());
+            out.put(row.def().id, row.value());
         }
         return out;
     }

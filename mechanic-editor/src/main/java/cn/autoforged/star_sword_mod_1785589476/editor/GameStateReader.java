@@ -31,7 +31,8 @@ final class GameStateReader {
     private static final Pattern NUMBER = Pattern.compile("\"([a-z_]+)\"\\s*:\\s*(\\d+)");
     private static final Pattern BOOLEAN = Pattern.compile("\"([a-z_]+)\"\\s*:\\s*(true|false)");
     private static final Pattern STRING = Pattern.compile("\"([a-z_]+)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
-    private static final Pattern VALUE_ENTRY = Pattern.compile("\"([A-Za-z0-9_]+)\"\\s*:\\s*(true|false)");
+    private static final Pattern VALUE_ENTRY =
+            Pattern.compile("\"([A-Za-z0-9_]+)\"\\s*:\\s*(true|false|-?\\d+(?:\\.\\d+)?)");
 
     private GameStateReader() {
     }
@@ -45,7 +46,7 @@ final class GameStateReader {
                  boolean presetsPushed,
                  long presetsPushedAt,
                  String lastError,
-                 Map<String, Boolean> values) {
+                 Map<String, Object> values) {
 
         boolean fresh(long now) {
             return heartbeat > 0L && now - heartbeat <= FRESH_MS;
@@ -105,14 +106,25 @@ final class GameStateReader {
             return null;
         }
 
-        Map<String, Boolean> values = new LinkedHashMap<>();
+        Map<String, Object> values = new LinkedHashMap<>();
         int valuesAt = text.indexOf("\"values\"");
         if (valuesAt >= 0) {
             Matcher vm = VALUE_ENTRY.matcher(text.substring(valuesAt));
             while (vm.find()) {
                 String id = vm.group(1);
-                if (SettingsCatalog.byId(id) != null) {
-                    values.put(id, Boolean.parseBoolean(vm.group(2)));
+                SettingsCatalog.Def def = SettingsCatalog.byId(id);
+                if (def == null) {
+                    continue;
+                }
+                String raw = vm.group(2);
+                if (def.numeric) {
+                    try {
+                        values.put(id, Double.parseDouble(raw));
+                    } catch (NumberFormatException ignored) {
+                        // 数字项写成布尔：当作没有该值，界面会显示"未生效"而不是崩。
+                    }
+                } else {
+                    values.put(id, Boolean.parseBoolean(raw));
                 }
             }
         }

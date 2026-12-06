@@ -91,6 +91,16 @@ public final class AuthorityHealthStore {
         }
     }
 
+    /** 清空<b>服务端与客户端两张表</b>（停机 / 换世界用）。 */
+    public static void clearAll() {
+        clear();
+        try {
+            asClientMap().clear();
+        } catch (Throwable ignored) {
+            // Never throws
+        }
+    }
+
     /** 一行诊断（启动横幅与状态命令用）。 */
     public static String describe() {
         try {
@@ -108,6 +118,29 @@ public final class AuthorityHealthStore {
      */
     public static Map<UUID, Float> asMap() {
         return MapHolder.INSTANCE;
+    }
+
+    /**
+     * 客户端侧的“显示缓存”权威表（<b>按端隔离</b>）。
+     *
+     * <p><b>为什么必须单独一张表：</b>旧实现只有一张 UUID→值 的进程级表；对局域网开放时客户端与
+     * 服务端在同一个 JVM，客户端写入会立刻被服务端读到（实测日志：客户端把 {@code jakbad} 写入权威表后，
+     * 服务端随即给 {@code ServerPlayer jakbad} 装了血量代理，未持剑的房主被误判为受保护）。
+     * 服务端继续用 {@link OffHeapFloatStore}（堆外 + XOR，防扫堆）；客户端只需要显示缓存，普通 Map 足够，
+     * 且服务端代码永远只读服务端那张表。
+     */
+    public static Map<UUID, Float> asClientMap() {
+        return ClientHolder.INSTANCE;
+    }
+
+    /** 按端取视图：{@code clientSide=true} 返回客户端显示缓存。 */
+    public static Map<UUID, Float> view(boolean clientSide) {
+        return clientSide ? asClientMap() : asMap();
+    }
+
+    private static final class ClientHolder {
+        private static final Map<UUID, Float> INSTANCE =
+                new java.util.concurrent.ConcurrentHashMap<>();
     }
 
     private static final class MapHolder {

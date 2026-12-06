@@ -49,7 +49,6 @@ public final class CounterAttack {
             livingAttacker.hurt(
                     ModConstants.createStarSwordAbsoluteDamageSource(player.level(), player),
                     Float.MAX_VALUE);
-            livingAttacker.hurt(player.level().damageSources().fellOutOfWorld(), 1.0F);
 
             if (ModConstants.REFLECTION_ENABLED.getOrDefault(player.getUUID(), false)) {
                 ReflectionHelper.setHealthDirectly(livingAttacker, 0.0F);

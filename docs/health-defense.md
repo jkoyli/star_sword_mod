@@ -1,0 +1,341 @@
+# 星辉剑 · 血量与死亡语义防御实现说明
+
+> 适用版本：2.2.x（当前源码 `mod_version`）。本文描述"玩家血量怎么被接管、死亡语义怎么被解耦"，
+> 以及这两件事各自落在哪一层、为什么这么分层、边界在哪。
+>
+> 相关代码集中在 `hijack/`（接管实现）、`agent/`（运行时字节码注入）、`mixin/`（编译期注入）、
+> `helper/`（纯策略与工具）。纯策略类刻意不依赖 Minecraft 类型，便于离线验证。
+
+---
+
+## 0. 一句话概括
+
+**血量不是"改一个数"，而是把「谁说了算」搬到一个我们独占的地方**：写侧拦住减血、读侧纠正返回值、
+发包侧重写/丢包、存档侧修正落盘；**死亡不是"血量到 0"，而是一个可以整体替换的判定**：把
+`isDeadOrDying() / tickDeath() / die()` 三个入口统一交给同一份权威判定，让"死"这个状态不再由血量数值决定。
+
+---
+
+## 1. 对抗模型：我们要防的是什么
+
+外部实现（另一个模组、或对手的 transformer）有五类打法，本模组的层与之一一对应：
+
+| # | 攻击方式 | 我们的落点 |
+|---|---|---|
+| A | **整体替换 `getHealth()` 方法体**，返回按它自己状态算出的读数 | 读侧：方法层 `BODY` 替换 + Mixin `RETURN` + 数据项代理 + 字段直读 |
+| B | **直接写血量数据项字段** / 调 `entityData.set(...)` | 写侧：`SynchedEntityData.set` HEAD 硬拒 + 数据项代理 `setValue` 钳制 |
+| C | **自己构造包发给客户端** | 发包侧：`Connection.send` 改写/丢包 |
+| D | **绕过 `hurt` 直接调 `die` / 改 `dead` / 改 `deathTime` / 塞自己的浮点通道决定"是否算死"** | 死亡语义：三入口统一判定 + 每 tick 复位字段 + 私有通道中和 |
+| E | **改存档**（把负数/`DeathTime` 写盘） | 存档侧：`addAdditionalSaveData` TAIL 改写 + `readAdditionalSaveData` TAIL 修复 |
+
+关键前提：**读的是字段、判的是语义，都不经过可被替换的方法**。
+`RawState`（[RawState.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/RawState.java)）只反射读字段
+（`SynchedEntityData.entity/itemsById`、`DataItem.value`），因此外部把 `getHealth()`、
+`SynchedEntityData.get(...)`、`DataItem.getValue()` 全部换掉也读不到假值。
+
+---
+
+## 2. 分层总览
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ 策略层（纯 JDK，可离线测）                                                │
+│   HealthReadPolicy   读取裁决：非法读数回退 lastGood/maxHealth            │
+│   HealthWritePolicy  写入裁决：默认只拦减血+非法值；strict 锁死            │
+│   ReadSideGuard      读取侧自检纯逻辑 + 私有通道冻结计数器                 │
+└───────────────▲──────────────────────────────────────────▲───────────────┘
+                │                                          │
+┌───────────────┴──────────────────────────────────────────┴───────────────┐
+│ 语义层                                                                    │
+│   HealthAuthority        读/写/渲染三条出口，统一问它                     │
+│   AuthorityHealthStore   权威血量存储（堆外 + XOR），Map 适配              │
+│   HealthJudgement        「算不算死了」的唯一权威判定器                    │
+│   HealthDataItemProxy    血量数据项的读写代理（读/写/发包天然收口）        │
+└───────────────▲──────────────────────────────────────────▲───────────────┘
+                │                                          │
+┌───────────────┴──────────────────────────────────────────┴───────────────┐
+│ 接管层（真正插进原版调用链的地方）                                        │
+│   agent（运行期 retransform）：getHealth BODY / isDeadOrDying BODY /      │
+│                               isAlive BODY / setHealth HEAD / hurt HEAD / │
+│                               die HEAD / tickDeath HEAD / save HEAD /     │
+│                               SynchedEntityData.set HEAD / send HEAD      │
+│   mixin（编译期）：同上各点的等价入口 + 客户端包处理 + 存档读写           │
+│   PlayerDefense：所有判定与每 tick 维护的中枢                             │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+**双引擎并列**：agent 与 mixin 覆盖同一批入口，agent 因为是在 Mixin 之后再 retransform，实际执行更靠前；
+两者共用同一份判定函数，且用 `AgentHooks.hasAgentInjection(key)` 去重（[SynchedEntityDataMixin.java:48](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/SynchedEntityDataMixin.java#L48)、
+[LivingEntityMixin.java:97](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java#L97)），
+避免同一次写入被过滤两遍（拒绝计数翻倍、对手高频写入白跑两遍）。agent 没挂上时 mixin 自动顶上。
+
+---
+
+## 3. 血量读取（get）防御
+
+### 3.1 四道读取口，从"最容易被替换"到"无法被替换"递减
+
+| 顺序 | 落点 | 实现 | 被替换的后果 |
+|---|---|---|---|
+| 1 | `LivingEntity.getHealth()` **方法体** | agent `BODY` 替换 → `AgentHooks.getHealthBody` → `overriddenGetHealth` | 外部若在我们之后再 retransform，会整体覆盖 |
+| 2 | `LivingEntity.getHealth()` **RETURN** | [LivingEntityMixin.java:111](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java#L111) → `PlayerDefense.forceGetHealth` | 若方法体已被整段替换（无 RETURN 可注入点），此层失效 |
+| 3 | **数据项 `getValue()`** | [HealthDataItemProxy.java:57](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthDataItemProxy.java#L57) 覆写 → `HealthAuthority.renderRead` | 外部换掉的是方法，数据项对象仍是我们的代理 |
+| 4 | **字段直读** | `RawState.rawFloatOf` → `HealthAuthority.read` | 不经过任何方法，无法拦截 |
+
+### 3.2 `forceGetHealth` 的裁决顺序（[PlayerDefense.java:1278](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/PlayerDefense.java#L1278)）
+
+1. 正在做"原生读数探测"（`isRawReadProbe()`）→ **原样放行**，否则永远看不到被替换方法体的真实输出；
+2. 非玩家实体 / 无旁路记录且非客户端 → 原样返回（**不干扰普通生物**）；
+3. 有旁路记录 `REAL_HEALTH[uuid]` 且未退役 → **返回旁路值**；同时若底层返回值是负数/NaN/无穷，
+   记一次"读取口已被替换"（`READ_TAMPERED`），供私有通道冻结使用；
+4. 无旁路记录（典型是客户端）→ 退回**原版数据项**（`rawSyncedHealth`，字段直读）；
+5. 数据项也是 0/读不到 → 客户端受保护玩家兜底返回 `maxHealth`（绝不让扣血值/负值进入客户端显示），
+   服务端则原样放行（否则普通玩家的真实死亡会被一起"救活"）。
+
+### 3.3 非法读数不是"净化成 0"
+
+`HealthReadPolicy.resolve`（[HealthReadPolicy.java:44](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/HealthReadPolicy.java#L44)）：
+
+```
+有锁定值且合法        → 锁定值
+读数合法（有限且 >=0）→ 读数本身（0 是合法值，就是死了）
+读数非法（负/NaN/∞）  → lastGood（最近一次合法正值）→ maxHealth → 0
+```
+
+**为什么不净化成 0**：原版 `isDeadOrDying()` 就是 `getHealth() <= 0`，把 `-Infinity` 消毒成 `0`
+等于亲手把玩家写成"已死"（负血被消毒成零血 → 客户端照样弹死亡屏、锁移动）。
+`lastGood` 只记录 **> 0** 的值，避免把尸体"救活"（[HealthReadPolicy.java:70](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/HealthReadPolicy.java#L70)）。
+
+---
+
+## 4. 血量写入（set）防御
+
+### 4.1 五个写入口
+
+| 顺序 | 落点 | 实现 |
+|---|---|---|
+| 1 | `LivingEntity.setHealth(float)` 入参 | agent `HEAD` 改写 `$1` → `AgentHooks.filterSetHealthArg`；mixin `@ModifyVariable` 兜底 [LivingEntityMixin.java:95](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java#L95) |
+| 2 | `SynchedEntityData.set(key,value,force)` | agent / mixin `HEAD` 直接 `cancel` → `PlayerDefense.shouldBlockSynchedWrite` [PlayerDefense.java:1455](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/PlayerDefense.java#L1455) |
+| 3 | 数据项 `setValue` | [HealthDataItemProxy.java:48](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthDataItemProxy.java#L48) 钳制后再落盘（保证 `字段 == getValue()`，避免解锁瞬间血量跳变） |
+| 4 | 客户端收包 `assignValues` | `@ModifyVariable` → `PlayerDefense.sanitizeAssignedValues` [SynchedEntityDataMixin.java:63](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/SynchedEntityDataMixin.java#L63) |
+| 5 | 每 tick 强制写回 | `LivingEntity.tick` HEAD/RETURN → `PlayerDefense.forceWriteVanillaHealth`（覆盖 tick 中途被篡改的同步数据） |
+
+### 4.2 写入语义：`HealthWritePolicy`（[HealthWritePolicy.java:88](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/HealthWritePolicy.java#L88)）
+
+```
+无锁定：非法写入 → 保持当前值（不是写成 0）；合法 → 上限夹取
+有锁定（默认）：非法或 小于锁定值 → 锁定值；否则放行（允许治疗/回血）
+有锁定（strict，-Dstar_sword.health.lockStrict=true）→ 一律锁定值
+```
+
+三个刻意的设计点：
+
+1. **只拦"严格小于"锁定值**，不拦等值——否则会连原版"血量归零 → 死亡"的收尾流程一起拦住，制造打不死的卡死实体；
+2. **默认允许合法抬高**（治疗/重生回满/登录时的 `setHealth(20)`）——目标是"打不死"，不是"不许回血"；
+3. **加高频写入门**（`countWrite` / `overLimit`）：对手每 tick 疯狂写时，本 tick 内一律压回权威值，
+   避免"每次写入都走一遍完整裁决"。
+
+### 4.3 为什么还要"数据项代理"
+
+外围绕过 `set` 的路太多：`assignValues`（客户端收包）、`packDirty`（发包）、直接字段写。
+把 `DataItem` 换成 `HealthDataItemProxy` 后，**读、写、发包三处天然收口**（`getValue()` / `setValue()` / `value()` 全在我们手里），
+而且 `isSetToDefault()` 恒为 `false`（[HealthDataItemProxy.java:76](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthDataItemProxy.java#L76)），
+否则满血时整条血量项会被 `ServerEntity` 当默认值省略，新追踪的客户端会停在 `1.0F` 且再无纠正包。
+
+换装必须在 `SynchedEntityData` 自己的写锁（`f_135346_`）内做，且锁内重新取项——否则原版 `set`
+会在"取项"和"写值"之间写进一个马上被丢弃的旧项，这次写入就丢了
+（[HealthDataItemInstaller.java:114](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthDataItemInstaller.java#L114)）。
+
+---
+
+## 5. 发包侧（服务端 → 客户端）
+
+`OutgoingFilter`（[OutgoingFilter.java:57](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/OutgoingFilter.java#L57)）
+挂在 `Connection.send` 的 HEAD（agent 注入），处理四类包：
+
+| 包 | 处理 |
+|---|---|
+| `ClientboundSetHealthPacket` | 用权威值**重建**整个包（血量/饥饿/饱和） |
+| `ClientboundSetEntityDataPacket` | 只改 `FLOAT` 且低于权威值的数据项 |
+| `ClientboundRemoveEntitiesPacket` | 剔除受保护玩家 id，剔空则**丢包** |
+| `ClientboundPlayerCombatKillPacket` | 目标是受保护玩家则**丢包**（客户端死亡屏的直接来源） |
+
+丢包用"返回 `null` + 注入片段里 `if ($1 == null) return;`"表示——`Connection.send` 是 void，
+把 null 交给原方法会在 `getProtocolForPacket` 里 NPE。
+
+客户端侧还有两道（[ClientPacketListenerMixin.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/ClientPacketListenerMixin.java)）：
+
+- `handleSetHealth` → HEAD 取消，用旁路值 `acceptSyncedRealHealth` 覆盖，食物/饱和照常同步；
+- `handleSetEntityData` → `@ModifyVariable` 在进入原版处理前纠正血量项；
+- `handlePlayerCombatKill` → HEAD 取消整个包处理（原版在这里 `setScreen(DeathScreen)`），
+  并走"死亡态安全入口"关屏，避免 `setScreen(null)` 在死亡态下被 Forge 换成新的 DeathScreen 形成自递归。
+
+---
+
+## 6. 存档侧
+
+| 时机 | 落点 | 行为 |
+|---|---|---|
+| 存盘后 | `addAdditionalSaveData` TAIL（[LivingEntityMixin.java:281](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java#L281)）/ agent `beforeSave` | 把 tag 里的 `Health` 改写为权威值、`DeathTime` 置 0（[PlayerDefense.java:890](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/PlayerDefense.java#L890)） |
+| 读档后 | `readAdditionalSaveData` TAIL（[LivingEntityMixin.java:291](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java#L291)） | `Health<=0` 或 `DeathTime != 0` 视为被污染，改写为旁路值（没有则 `maxHealth`），堵住"重登继续是负数"的循环（[PlayerDefense.java:920](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/PlayerDefense.java#L920)） |
+| 登录/克隆 | `syncRealHealth` / `SyncRealHealthPacket` | 主动补发一次旁路血量给客户端（不受 20t 限频） |
+
+旁路值本身还会写进玩家 PersistentData（`StarSwordRealHealth`，[PlayerDefense.java:226](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/PlayerDefense.java#L226)），
+`PlayerEvent.Clone` 时手动拷贝。
+
+---
+
+## 7. 死亡语义解耦（核心）
+
+### 7.1 问题：原版死亡链的"输入"可以被替换
+
+```
+getHealth() <= 0  →  isDeadOrDying()  →  tickDeath()  →  deathTime++
+       ↑
+   外部实现可以整体替换这一环
+```
+
+如果只在 `deathTime` 已经被推进之后每 tick 复位，就变成**两个写者的拉锯**：日志里表现为
+`deathTime` 恒为 1、模型立正、背包打不开——我们赢在 tick 边界，输在渲染帧。
+
+### 7.2 解法：把判定从链上摘出来
+
+`HealthJudgement`（[HealthJudgement.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthJudgement.java)）
+提供两条谓词：
+
+| 谓词 | 语义 | 使用者 |
+|---|---|---|
+| `isDeathBlocked(self)` | 受保护 **或** 有有效权威血量 → 我们"有意见" | `isDeadOrDying` / `tickDeath` / `die` 三个拦截点 |
+| `isDead(self)` | 有意见时**一律 `false`（没死）**；否则按权威血量 `<= 0` 判 | 同上 |
+
+要点：
+
+- **绝不调用 `LivingEntity.isDeadOrDying()`**（可能已被我们重定向，会无限递归）；`HealthAuthority.read`
+  走字段直读，不经过 `getHealth()`。
+- 只对**玩家**持有意见（`self instanceof Player`），普通生物的死亡流程完全不受影响。
+- **Never throws**，异常一律返回"没死"（一次偶发异常不该把实体判死）。
+
+### 7.3 三个拦截点
+
+| 方法 | 落点 | 行为 |
+|---|---|---|
+| `isDeadOrDying()` | agent `BODY` 替换 + mixin HEAD cancel（[LivingEntityMixin.java:173](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java#L173)） | 委托 `HealthJudgement.isDead`；于是 `LivingEntity.tick()` 里的 `if (isDeadOrDying()) tickDeath();` 根本不执行 |
+| `tickDeath()` | mixin HEAD cancel（[LivingEntityMixin.java:193](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java#L193)）+ LocalPlayer 同名注入 | 取消后**立刻** `PlayerDefense.forceRevive`，清掉前几 tick 已累积的死亡状态 |
+| `die(DamageSource)` | LivingEntity / Player / ServerPlayer / LocalPlayer 四处（`ServerPlayer.die` 不调 super，必须单独注入） | 只在**绕过 `hurt`**时取消（看调用栈里有没有 `hurt`/`m_6469_`）；正常伤害管道的死亡放行 |
+
+### 7.4 配套：字段级复位与副作用补偿
+
+| 机制 | 落点 | 说明 |
+|---|---|---|
+| `dead` 标志复位 | `tick` HEAD | `die()` 一旦把 `LivingEntity.dead` 置 true，后续 `die()` 会因 `!dead` 直接跳过；每 tick 清掉 |
+| `deathTime/hurtTime/hurtDuration` 清零 | `PlayerDefense.clearDeathFieldsEveryTick` + 客户端 `clientRecoverDeathStateIfNeeded` | 每 tick 执行，**日志是 40t 限频**（两者是分开的，别把限频当成行为限频） |
+| `hurt` 取消 | `hurt` HEAD cancel（[LivingEntityMixin.java:44](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java#L44)） | 受保护玩家直接返回 false（不受伤），副作用是"反击之符"从这里触发（默认关闭） |
+| 移除语义 | `Entity.remove` / `setRemoved` HEAD cancel + `isRemoved` RETURN 压制（[EntityMixin.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/EntityMixin.java)、[EntityIsRemovedMixin.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/EntityIsRemovedMixin.java)） | 血量 > 0 时，白名单外的 `removalReason`（KILLED/DISCARDED/未知）一律还原为 `null` |
+| 死亡掉落 | `dropAllDeathLoot` HEAD cancel + `LOOT_DROPPED` 单次标记 | 受保护玩家不洒落背包（防缴械）；星辉剑目标则保证"只掉一次" |
+| 死亡副作用 | `DeathWatchdog`（[DeathWatchdog.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/DeathWatchdog.java)） | `LivingDeathEvent` 一旦 post 就无法撤销，已通知出去的世界要补偿 → 做一次**伪重生**（清死亡标志、着火、窒息、KILLED 理由，恢复权威血量） |
+| 死亡屏 | 服务端丢 `ClientboundPlayerCombatKillPacket` + 客户端取消该包处理 | 死亡屏是**服务端发击杀包**才弹的，所以服务端不判死 = 永不弹屏 |
+
+### 7.5 退役（RETIRED）：别把玩家永远按在"没死"上
+
+`REAL_HEALTH` 记录存在 ≠ 记录权威。保护到期时保留记录但标记 `RETIRED`
+（[PlayerDefense.java:1419](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/PlayerDefense.java#L1419)），
+`HealthAuthority.isAuthoritative` 会把退役值排除。否则退役值会无限期压住死亡判定与写入，
+表现为"血量 0 却不死、`deathTime` 冻结"。
+
+---
+
+## 8. 保护范围的门控：什么算"受保护玩家"
+
+- **服务端**：`SwordGuard.isProtected(player)` = 背包（主背包/护甲/副手）里有星辉剑；
+  剑离开后仍有 `GRACE_TICKS = 400`（20 秒）宽限期，期间找回即永久续期。
+- **客户端**：不依赖本地物品栏（登录包与物品栏同步包之间有 empty 窗口），改读服务端广播的
+  `SyncProtectedStatePacket` 缓存（[ProtectedState.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ProtectedState.java)）。
+- **方向 B（未知即暂保）**：客户端尚未收到权威状态时**先按保护处理**，收到 `protected=false` 后
+  走 `clearClientProtectionArtifacts` 把临时保护留下的痕迹清干净，之后不再介入。
+
+三类"额外接管"都挂在保护态之上：
+
+| 机制 | 触发 | 作用 |
+|---|---|---|
+| `VanillaStateLock` | 受保护 | 把血量/护甲/饱食度/饱和度钉在原版满值（默认 `scope=client`），并让写侧进入"硬拒非本模组写入" |
+| `ForeignChannelGuard` | 命中未知浮点通道 | 观测/中和对手用私有通道表达的状态（白名单：血量键、吸收键） |
+| `AttributeGuard` | 受保护 | 记录 `MAX_HEALTH` 基线并检测变化（`baseValue` + `modifier` 都看），默认只告警不回滚 |
+
+---
+
+## 9. 每 tick 的服务端流水线
+
+`PlayerDefense.serverTick`（[PlayerDefense.java:1851](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/PlayerDefense.java#L1851)），
+同一 tick 内幂等（`LAST_GUARD_TICK`）：
+
+```
+1. 不受保护 → onProtectionExpired，直接返回
+2. RETIRED.remove(id)                        // 重新进入防御态，恢复权威性
+3. clearDeathFieldsEveryTick(player)          // dead/deathTime/hurtTime 清零
+4. REAL_HEALTH[id] = 20（BYPASS_HEALTH）      // 唯一权威来源，不读原版血量回填
+5. forceWriteVanillaHealth(player)            // 写回 DATA_HEALTH_ID
+6. VanillaStateLock.applyOn / flushRejectedWrites
+7. ForeignChannelGuard.neutralize(player)     // 私有通道按值中和
+8. AttributeGuard.check(player)
+9. ensureAbsorptionSanitized(player)          // 吸收量通道装净化代理
+10. tickReadHealth(player)                    // 读取侧自检（判定是否被整体替换）
+11. syncToClient(stored)                      // 20t 限频补发旁路值
+12. removalReason 白名单校验 → 还原 null
+13. 锁定窗口内每 tick 覆盖；窗口结束还原 invulnerable
+```
+
+---
+
+## 10. 运行时自愈与可观测性
+
+| 机制 | 文件 | 作用 |
+|---|---|---|
+| 方法层心跳 | [MethodLayerState.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/MethodLayerState.java) | 两条独立计数（事件侧 tick 自增 / agent 侧 `getHealth` 调用数）判断"注入还在不在"；客户端没有服务端那套自检，靠它 |
+| 注入对账 | `AgentHooks.describeInjectionState` | `声明 N 条 / 已应用 M 条 / 方法不存在 K 条`，缺哪条可见 |
+| watchdog 重放 | `StarSwordAgent` | 定时 retransform 目标类（间隔 15s→30s→60s→120s），被外部覆盖后可自愈 |
+| Mixin 注入自检 | [MixinProbe.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixinmon/MixinProbe.java) | 逐个检查 handler 是否真的合并进目标类（失败可见性） |
+| 状态命令 | `/starsword agent status` | 打印上面这些 + 权威存储 + 同步键 + 实体完整性；**同时整段落 `star_sword.log`** |
+| 客户端埋点 | `clientStateBEGIN/END`、`hudHealthRead` | 成对采样"恢复前/恢复后"的 `health/raw/xxa/zza/attackAnim/swingTime/deathTime`；HUD 绘制前再取一次，判断"HUD 读的是不是我们接管的那条" |
+| 统计 | [ReconcileStats.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ReconcileStats.java) | `getHealth/writeGate/outgoing/observer` 四类热路径的窗口计数与耗时 |
+
+---
+
+## 11. 已知边界与坑（写在这里避免重复踩）
+
+1. **id 数值化白名单不可靠**：Forge 的 `defineId` 池按继承链单调递增，任何模组多定义几个同步项就会
+   把后续 id 整体位移（实测血量键 = 14、吸收键 = 41）。白名单的键应该是 **`EntityDataAccessor` 对象身份**
+   （`slotAccessor == healthKey`），不是 `getId()` 的数值。
+2. **"非法值净化成 0" = 写成死亡**：读写两侧都刻意避免（读侧回退 `lastGood`，写侧保持当前值）。
+3. **`scanAndZeroFields` 这类"全字段清零"会误伤**：它按"类型 + 值域"一刀切，连 `Entity.id` 也会清成 0，
+   造成 UUID 冲突与实体吊死（历史事故）。字段操作应走白名单。
+4. **限频只管日志，不管行为**：`clientRecoverDeathStateIfNeeded` 的 40t 是 `ModLog.defenseThrottled` 的键，
+   恢复动作每 tick 都执行。改这里之前先确认限定的是哪一层。
+5. **恢复时机可能晚于消费者**：客户端恢复挂在 `ClientTickEvent.END`，而 `LivingEntity.aiStep`
+   在原版 `isImmobile()` 分支里会清 `xxa/zza`（WASD 失电）、`Player.serverAiStep` 才调 `updateSwingTime`
+   （挥剑动画）。日志里 `clientStateBEGIN` 只是"对手刚写完"的瞬时值，判断"我们有没有修"要看 `END`。
+6. **`deathTime` 不控制移动**：原版全文只有 5 处引用它（声明 / `tickDeath` 递增 / 20t 后移除 / 存档读写），
+   没有任何一处用它门控移动或挥剑。修它可以消掉死亡动画残留，但**不能解释"走不动"**。
+7. **发包侧只覆盖 `Connection.send`**：直接 `channel.writeAndFlush`、或把包塞进
+   `ClientboundBundlePacket` 内层，都会绕过 `OutgoingFilter`。
+8. **重映射（reobf）是发布硬前提**：本仓库的 jar 必须重映射到 SRG 才能在生产端加载；
+   离线打包时用 `tools/Reobf.java`（含 `BAD_REMAP` / `BAD_LAMBDA` 校验，覆盖 JDK 成员被误映射、
+   lambda 的 SAM 名漏映射这两类"只有真机启动才暴露"的错误）。
+
+---
+
+## 12. 关键文件索引
+
+| 文件 | 职责 |
+|---|---|
+| [hijack/PlayerDefense.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/PlayerDefense.java) | 中枢：旁路存储、读写裁决、每 tick 维护、存档/客户端恢复 |
+| [hijack/authority/HealthAuthority.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthAuthority.java) | 血量语义单一出口（`read/renderRead/renderWrite/write`） |
+| [hijack/authority/HealthJudgement.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthJudgement.java) | 死亡判定唯一权威 |
+| [hijack/authority/AuthorityHealthStore.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/AuthorityHealthStore.java) | 权威血量存储（堆外 + `Map` 适配） |
+| [hijack/authority/HealthDataItemInstaller.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthDataItemInstaller.java) | 数据项代理安装/还原 + 同步项清单与血量键自检 |
+| [hijack/authority/HealthDataItemProxy.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthDataItemProxy.java) | 读/写/发包三处收口 |
+| [helper/HealthReadPolicy.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/HealthReadPolicy.java) · [HealthWritePolicy.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/HealthWritePolicy.java) | 纯策略，可离线验证 |
+| [helper/RawState.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/RawState.java) | 字段直读/直写，绕过一切 getter |
+| [helper/OutgoingFilter.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/OutgoingFilter.java) | 发包侧改写/丢包 |
+| [mixin/LivingEntityMixin.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java) · [SynchedEntityDataMixin.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/SynchedEntityDataMixin.java) · [ClientPacketListenerMixin.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/ClientPacketListenerMixin.java) | 编译期注入点 |
+| [agent/AgentHooks.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/agent/AgentHooks.java) | 运行期注入的桥接层（无游戏逻辑，只问"要不要覆盖、覆盖成什么"） |
+| [helper/SwordGuard.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/SwordGuard.java) · [ProtectedState.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ProtectedState.java) | 保护范围门控与跨端同步 |

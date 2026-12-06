@@ -41,10 +41,34 @@ public final class ProtectedState {
     /** 服务端上次已经广播出去的状态（UUID -> 是否受保护），用于“变化才发”。 */
     private static final Map<UUID, Boolean> SERVER_LAST_SYNCED = new ConcurrentHashMap<>();
 
-    /** 客户端本地玩家 UUID：由客户端每 tick 标记，用于方向 B 判定“谁是本地玩家”。 */
+    /** 客户端本地玩家 UUID：由客户端每 tick 标记，仅用于“谁是本地玩家”的显示性兜底。 */
     private static volatile UUID clientLocalUuid;
 
+    /**
+     * 单机对抗开关：未收到服务端权威状态时是否<b>默认保护</b>（旧“方向 B”行为）。
+     *
+     * <p><b>默认关闭（false），原因：</b>
+     * <ol>
+     *   <li>旧行为对<b>任何未知 UUID</b> 返回 true（本地身份未标记时），客户端因此把所有玩家实体都当成
+     *       受保护对象执行防御；多人下造成“房主客户端对成员实体写血/换数据项/取消死亡”，
+     *       正是“双方互相看不到动作/血量不生效”的机制之一；</li>
+     *   <li>在“对局域网开放”的集成服里客户端与服务端同 JVM，这张表客户端写入后服务端会读到
+     *       （实测日志：客户端把 {@code jakbad} 写入权威表后，服务端给 {@code ServerPlayer jakbad}
+     *       装了血量代理），未持剑的房主被误判为受保护；</li>
+     *   <li>服务端从登录起就按背包权威判定保护状态，客户端这段窗口由
+     *       “本地玩家一次性数值净化”兜底即可，不需要把整个玩家标成受保护。</li>
+     * </ol>
+     * <p>单机对抗测试若需要旧语义：{@code -Dstar_sword.client.failClosedProtection=true}。
+     */
+    private static final boolean FAIL_CLOSED_WHEN_UNKNOWN =
+            Boolean.getBoolean("star_sword.client.failClosedProtection");
+
     private ProtectedState() {
+    }
+
+    /** 当前“未知即保护”开关状态（诊断用）。 */
+    public static boolean failClosedWhenUnknown() {
+        return FAIL_CLOSED_WHEN_UNKNOWN;
     }
 
     // ===================== 客户端 =====================
@@ -67,18 +91,21 @@ public final class ProtectedState {
     }
 
     /**
-     * 客户端保护判定（方向 B）：
+     * 客户端保护判定：
      * <ul>
      *   <li>已收到服务端权威状态 -> 完全以它为准（有剑/没剑都不再查本地物品栏）；</li>
-     *   <li>尚未收到，且该 UUID 是本地玩家（或本地身份尚未标记）-> 暂时保护，避免登录空窗期
-     *       因负数血量/死亡包进入死亡状态；收到 {@code false} 后自然停止。</li>
+     *   <li>尚未收到 -> <b>默认不受保护（fail-open 回原版）</b>，避免旧“方向 B”把未知 UUID 当成
+     *       受保护对象。理由见 {@link #FAIL_CLOSED_WHEN_UNKNOWN}。</li>
      * </ul>
      */
-    // [DEFENSE-MARK] 防御：客户端保护判定（方向 B 未知即暂保）。
+    // [DEFENSE-MARK] 防御：客户端保护判定（未知默认不受保护；单机对抗开关可恢复旧行为）。
     public static boolean clientIsProtected(UUID id) {
         Boolean known = getClientState(id);
         if (known != null) {
             return known;
+        }
+        if (!FAIL_CLOSED_WHEN_UNKNOWN) {
+            return false;
         }
         UUID local = clientLocalUuid;
         return local == null || local.equals(id);

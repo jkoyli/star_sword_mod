@@ -15,15 +15,16 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 启动面板的「预设」：进服之前玩家在标题界面调好的开关值。
+ * 启动面板的「预设」：进服之前玩家在标题界面调好的开关与数值。
  *
  * <p>为什么需要单独一层：标题界面还没有服务器连接，玩家 NBT 与世界存档都读不到，
  * 所以启动面板能展示/修改的只能是本地预设；点「启动」后照常进入标题界面，
  * 第一次登录时由 {@link cn.autoforged.star_sword_mod_1785589476.client.ModClientForgeEvents}
- * 逐个下发给服务端复核（持剑 / op / 限频都照旧），成功后由服务端回发权威快照。
+ * 逐个下发给服务端复核（持剑 / op / 限频 / 数值区间都照旧），成功后由服务端回发权威快照。
  *
- * <p>预设落本地 {@code config/star_sword_mod_1785589476_mechanics.json}，跨重启保留，
- * 这样「调完设置再点启动」这件事在下次开游戏时仍然是上次调好的样子。
+ * <p>预设落本地 {@code config/star_sword_mod_1785589476_mechanics.json}，跨重启保留。
+ * 文件里的值按类型混排：开关是 JSON 布尔，数值项（范围半径/投射物溅射）是 JSON 数字，
+ * 与独立编辑器 {@code SettingsFile} 逐字兼容。
  */
 @OnlyIn(Dist.CLIENT)
 public final class ClientMechanicPresets {
@@ -33,7 +34,8 @@ public final class ClientMechanicPresets {
     /** 与独立编辑器 {@code SettingsFile.FILE_NAME} 必须逐字一致。 */
     private static final String FILE_NAME = "star_sword_mod_1785589476_mechanics.json";
 
-    private static final Map<String, Boolean> VALUES = new LinkedHashMap<>();
+    /** 值只可能是 {@link Boolean}（开关）或 {@link Double}（数值项）。 */
+    private static final Map<String, Object> VALUES = new LinkedHashMap<>();
     private static boolean loaded;
     /** 本进程是否已经把预设下发过一次（只在首次进服时下发，之后以服务端状态为准）。 */
     private static boolean pushed;
@@ -82,7 +84,12 @@ public final class ClientMechanicPresets {
             if (data == null || data.values == null) {
                 return;
             }
-            VALUES.putAll(data.values);
+            for (Map.Entry<String, Object> entry : data.values.entrySet()) {
+                Object value = entry.getValue();
+                if (value instanceof Boolean || value instanceof Number) {
+                    VALUES.put(entry.getKey(), value);
+                }
+            }
         } catch (Exception ignored) {
             // 预设文件坏掉不应该影响开游戏：按空预设处理。
         }
@@ -100,19 +107,40 @@ public final class ClientMechanicPresets {
         }
     }
 
-    /** 预设值；没设过就用注册表默认值。 */
+    /** 开关预设值；没设过就用注册表默认值。 */
     public static boolean get(String id) {
         ensureLoaded();
-        Boolean value = VALUES.get(id);
-        if (value != null) {
-            return value;
+        Object value = VALUES.get(id);
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        if (value instanceof Number n) {
+            return n.doubleValue() != 0.0D;
         }
         MechanicRegistry.Def def = MechanicRegistry.byId(id);
         return def != null && def.defaultValue;
     }
 
-    /** 修改预设（立即写盘）。 */
+    /** 数值项预设值；没设过就用注册表默认值。 */
+    public static double getNumber(String id) {
+        ensureLoaded();
+        Object value = VALUES.get(id);
+        if (value instanceof Number n) {
+            return n.doubleValue();
+        }
+        MechanicRegistry.Def def = MechanicRegistry.byId(id);
+        return def != null ? def.defaultNumber : 0.0D;
+    }
+
+    /** 修改开关预设（立即写盘）。 */
     public static void set(String id, boolean value) {
+        ensureLoaded();
+        VALUES.put(id, value);
+        save();
+    }
+
+    /** 修改数值项预设（立即写盘）。 */
+    public static void setNumber(String id, double value) {
         ensureLoaded();
         VALUES.put(id, value);
         save();
@@ -125,13 +153,13 @@ public final class ClientMechanicPresets {
     }
 
     /** 取出待下发的预设并标记为已下发（只下发一次）。 */
-    public static Map<String, Boolean> takePending() {
+    public static Map<String, Object> takePending() {
         ensureLoaded();
         pushed = true;
         return new LinkedHashMap<>(VALUES);
     }
 
     private static final class Data {
-        Map<String, Boolean> values;
+        Map<String, Object> values;
     }
 }

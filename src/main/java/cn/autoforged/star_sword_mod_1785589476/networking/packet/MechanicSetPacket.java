@@ -10,32 +10,46 @@ import net.minecraftforge.network.NetworkEvent;
 import java.util.function.Supplier;
 
 /**
- * 客户端 -> 服务端：把某个机制开关设成指定值。
+ * 客户端 -> 服务端：把某个机制项设成指定值。
  *
  * <p>与既有的 {@code ToggleAntiDisarmPacket} / {@code ToggleRemoveModePacket} 的区别只有一点：
  * 那两个是「取反」，界面一旦与服务端不同步，点一次就会得到相反结果；这里是幂等的「设成 X」，
  * 重发、丢包、连点都不会把状态点反。
  *
- * <p>服务端复核持剑、权限、限频之后才落值（见 {@link MechanicService#set}），
- * 并回发一次全量快照让界面收敛到权威值。
+ * <p>载荷带一个 {@code numeric} 标志：布尔项与数值项共用一个包，服务端按注册表的类型复核，
+ * 类型不匹配直接丢弃（见 {@link MechanicService#set} / {@link MechanicService#setNumber}）。
+ * 服务端复核持剑、权限、限频、数值区间之后才落值，并回发一次全量快照让界面收敛到权威值。
  */
 public class MechanicSetPacket {
 
     private final String id;
-    private final boolean value;
+    private final boolean numeric;
+    private final double value;
 
+    /** 布尔项的构造器。 */
     public MechanicSetPacket(String id, boolean value) {
+        this(id, false, value ? 1.0D : 0.0D);
+    }
+
+    /** 数值项的构造器。 */
+    public static MechanicSetPacket number(String id, double value) {
+        return new MechanicSetPacket(id, true, value);
+    }
+
+    private MechanicSetPacket(String id, boolean numeric, double value) {
         this.id = id;
+        this.numeric = numeric;
         this.value = value;
     }
 
     public static void encode(MechanicSetPacket msg, FriendlyByteBuf buf) {
         buf.writeUtf(msg.id, 64);
-        buf.writeBoolean(msg.value);
+        buf.writeBoolean(msg.numeric);
+        buf.writeDouble(msg.value);
     }
 
     public static MechanicSetPacket decode(FriendlyByteBuf buf) {
-        return new MechanicSetPacket(buf.readUtf(64), buf.readBoolean());
+        return new MechanicSetPacket(buf.readUtf(64), buf.readBoolean(), buf.readDouble());
     }
 
     public static void handle(MechanicSetPacket msg, Supplier<NetworkEvent.Context> ctx) {
@@ -46,7 +60,10 @@ public class MechanicSetPacket {
                         "id=" + msg.id);
                 return;
             }
-            if (MechanicService.set(player, msg.id, msg.value)) {
+            boolean applied = msg.numeric
+                    ? MechanicService.setNumber(player, msg.id, msg.value)
+                    : MechanicService.set(player, msg.id, msg.value != 0.0D);
+            if (applied) {
                 ModMessages.sendMechanicSnapshot(player);
             }
         });
