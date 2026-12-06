@@ -1,7 +1,7 @@
 
 ## 下载（最新构建）
 
-[**star_sword_mod-2.3.23.jar**](dist/star_sword_mod-2.3.23.jar) · SHA-256 `72e5caf5bac9b1b29ad64913cf767580dbaa1d93609f426b2ffc3b7237d90868` · Minecraft 1.20.1 / Forge 47.x
+[**star_sword_mod-2.3.24.jar**](dist/star_sword_mod-2.3.24.jar) · SHA-256 `0cebc361a121bd2d1f07b240987e6c4feb89bb59941a319e03f025d51ffe7eb5` · Minecraft 1.20.1 / Forge 47.x
 
 更多产物与校验见 [`dist/`](dist/README.md)；源码构建见下文。
 
@@ -563,6 +563,7 @@ javac -encoding UTF-8 -d build/tools-test ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverLog.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverReflect.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverStorage.java ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/IdentitySweeper.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverScan.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverSurgery.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverSinkContainers.java ^

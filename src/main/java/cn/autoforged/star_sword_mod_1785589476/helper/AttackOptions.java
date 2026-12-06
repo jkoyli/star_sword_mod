@@ -107,16 +107,14 @@ public final class AttackOptions {
     /**
      * 移除深度：清场时"把实体从世界里拿掉"做到哪一层。
      *
-     * <p>取值为 {@link RemoveDepth} 的三档：{@code API}（默认，只调存储对象的方法）/
-     * {@code LIST}（直接清内部通用集合，即"列表清除"层）/ {@code BOTH}（先 API 再列表兜底）。
-     * 三档的确切含义与风险写死在 {@link RemoveDepth} 的类注释里。
+     * <p>取值为 {@link RemoveDepth} 的三档：{@code VANILLA}（默认，原版 {@code remove()}，副作用最全）/
+     * {@code HARD} / {@code LIST}。后两者 2026-12-06 起**共用同一套字段级清扫实现**：
+     * 不依赖任何 remove 方法（按引用身份清扫 {@code EntityLookup/EntitySection/EntityTickList} 的底层
+     * 容器 + 直写 {@code removalReason/levelCallback} + 回读验证），能突破"所有 remove 方法都被 mixin
+     * 封死"的目标模组；{@code HARD} 只作为旧配置/旧调用点的兼容别名。
      *
-     * <p>为什么需要三档：{@code API} 足以对付只拦 {@code Entity.remove}/{@code setRemoved} 的防御；
-     * 但对方若连 {@code EntityLookup.remove}/{@code EntitySection.remove}/{@code EntityTickList.remove}
-     * 也防了，走 API 会被静默吞掉、变成"客户端看不见但服务端还在 tick"的幽灵实体，
-     * 这时只能用 {@code LIST} 或 {@code BOTH} 直接清内部集合。
-     *
-     * <p>默认 {@code API} = 与改动前行为完全一致，不引入并发/一致性风险。
+     * <p>默认 {@code -Dstar_sword.attack.removeDepth=vanilla}；面板/存档里的
+     * {@code attack_remove_depth} 0/1/2 继续兼容。档位含义与风险写死在 {@link RemoveDepth} 的类注释里。
      */
     public static final String PROP_REMOVE_DEPTH = "star_sword.attack.removeDepth";
 

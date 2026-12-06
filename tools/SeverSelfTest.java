@@ -19,7 +19,9 @@ import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.Roots
 import cn.autoforged.star_sword_mod_1785589476.sever.SeverOptions.ContainerMode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -32,6 +34,7 @@ import java.util.UUID;
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverLog.java ^
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverReflect.java ^
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverStorage.java ^
+ *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/IdentitySweeper.java ^
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverScan.java ^
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverSurgery.java ^
  *   tools/SeverTestFixtures.java tools/SeverSelfTest.java
@@ -98,6 +101,7 @@ public final class SeverSelfTest {
             testSharedController();
             testSeverClass();
         testSeverClassClearsOldContainer();
+        testIdentitySweeper();
             testNoCapability();
         } catch (Throwable t) {
             failures++;
@@ -453,6 +457,43 @@ public final class SeverSelfTest {
         check("SeverClass(旧容器): 旧 List 就地清空（不是只换字段）", oldList.isEmpty());
         check("SeverClass(旧容器): 旧 ProtectedArrayList 就地清空（clear() 被保护也能清）",
                 oldProtected.isEmpty());
+    }
+
+    /**
+     * 7c) 通用身份清扫器（实体移除的新底层）：嵌套 byClass 的 List 要递归清、byClass 空 key 要删；
+     * 被保护 ArrayList（remove() no-op）要能走 elementData/size 底层写删掉。
+     */
+    private static void testIdentitySweeper() {
+        Object target = new Object();
+        Map<Class<?>, List<Object>> byClass = new HashMap<>();
+        byClass.put(Object.class, new ArrayList<>(List.of(target)));
+        List<Object> allInstances = new ArrayList<>(List.of(target));
+        SweeperFixture holder = new SweeperFixture(byClass, allInstances);
+
+        int swept = IdentitySweeper.sweep(holder, target, 4, o -> false);
+        check("IdentitySweeper: 嵌套 byClass/all 都命中（>=2）", swept >= 2);
+        check("IdentitySweeper: all 列表已清空", allInstances.isEmpty());
+        boolean classKeyGone = byClass.get(Object.class) == null || byClass.get(Object.class).isEmpty();
+        check("IdentitySweeper: byClass 的 List 已清空/空 key 已删", classKeyGone);
+        check("IdentitySweeper: contains=false", !IdentitySweeper.contains(holder, target, 4, o -> false));
+
+        // 被保护 ArrayList：remove() 返回 false，必须走 elementData/size 底层写
+        ProtectedArrayList protectedList = new ProtectedArrayList();
+        protectedList.seed(target);
+        int n = IdentitySweeper.sweep(protectedList, target, 2, o -> false);
+        check("IdentitySweeper: 保护集合底层清空（remove() no-op 也能删）",
+                n == 1 && protectedList.isEmpty());
+    }
+
+    /** 模拟 {@code EntitySection → ClassInstanceMultiMap} 的嵌套结构。 */
+    private static final class SweeperFixture {
+        final Map<Class<?>, List<Object>> byClass;
+        final List<Object> allInstances;
+
+        SweeperFixture(Map<Class<?>, List<Object>> byClass, List<Object> allInstances) {
+            this.byClass = byClass;
+            this.allInstances = allInstances;
+        }
     }
 
     /** 8) 没有运行期类枚举能力时：不抛异常、hits=0。 */

@@ -1242,19 +1242,23 @@ public final class SeverEngine {
         return removed;
     }
 
-    /** 用实体移除层把实体真正移除（final remove + L1/L2/L3 + 收尾）；非 LivingEntity 退化为 final remove。 */
+    /**
+     * 用实体移除层把实体真正移除：先 best-effort 直调 final {@code setRemoved}（只为止副作用），
+     * 再走 {@link EntityRemover} 的<b>字段级身份清扫 L1/L2/L3/L4 + 回读验证</b>（不依赖任何 remove 方法）。
+     * 非 LivingEntity 退化为 final remove。
+     */
     private static boolean hardRemoveEntity(Entity entity, String reason) {
         if (entity == null) {
             return false;
         }
         // 先清掉实体对象图里能到达的 BOSS 血条（Flashfur：entity.metapotentFlashfur.bossEvent）。
         cleanupBossEventsAround(entity, 3, reason);
-        // Flashfur 代理把 {@code m_142687_(remove)} 覆写成空方法，但 {@code m_142467_} 是 final、
-        // 未被覆写 —— 直接调它才会走"写 removalReason → EntityInLevelCallback.onRemove → 真删除"。
+        // final setRemoved 只为尽量触发原版副作用（stopRiding/乘客等）；它可能被目标模组再加 mixin 封掉，
+        // 所以正确性不依赖它——真正的兜底是 EntityRemover 的字段清扫 + 回读验证。
         boolean finalRemovalCalled = invokeFinalRemoval(entity);
         try {
             if (entity instanceof LivingEntity living && entity.level() instanceof ServerLevel serverLevel) {
-                // HARD 再兜底一遍 L1/L2/L3（幂等），并补客户端移除包。
+                // 字段级身份清扫 + 直写 removalReason/levelCallback + 回读验证（不依赖 remove 方法）。
                 EntityRemover.hardRemove(living, serverLevel);
                 ModLog.log(ModLog.ATTACK, "RootSever 移除代理实体 | uuid=" + entity.getUUID()
                         + " type=" + entity.getClass().getName()

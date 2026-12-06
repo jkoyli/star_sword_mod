@@ -3,7 +3,7 @@ package cn.autoforged.star_sword_mod_1785589476.helper;
 /**
  * 移除深度 —— 清场时"把实体从世界里拿掉"用哪一档手段。
  *
- * <h2>三档</h2>
+ * <h2>三档（2026-12-06 起 HARD 与 LIST 合并为同一实现）</h2>
  * <table border="1">
  *   <caption>档位 → 实际动作 → 能突破到哪一层</caption>
  *   <tr><th>档位</th><th>动作</th><th>能突破的防御 / 风险</th></tr>
@@ -16,24 +16,23 @@ package cn.autoforged.star_sword_mod_1785589476.helper;
  *         因此副作用最小、最不容易留下幽灵或计数泄漏。</td>
  *   </tr>
  *   <tr>
- *     <td>{@link #HARD}（hardRemove，默认）</td>
- *     <td>绕开 {@code remove()}：直写 {@code removalReason}、调 {@code EntityLookup.remove} /
- *         {@code EntitySection.remove} / {@code EntityTickList.remove}、断 {@code levelCallback}，
- *         再补发移除包</td>
- *     <td>能突破"只拦 {@code Entity.remove}/{@code setRemoved}"的防御。<br>
- *         但对方若连"存储对象自己的方法"也防（例如 omni 那套），这些调用会被静默吞掉 →
- *         服务端仍在 {@code byId/byUuid/active} 里 tick，客户端却收到移除包 = <b>幽灵实体</b>。
- *         另：跳过 {@code remove()} 意味着 {@code invalidateCaps} 等收尾不执行。</td>
+ *     <td>{@link #HARD}</td>
+ *     <td>与 {@link #LIST} 共用 {@code EntityRemover.removeCore}：字段级身份清扫 + 直写
+ *         {@code removalReason/levelCallback} + 回读验证（只是旧配置/旧调用点的兼容别名）</td>
+ *     <td>不再单独维护"调存储对象方法"的实现，避免"方法被 mixin cancel 却静默当成功"。
+ *         行为与 {@link #LIST} 一致。</td>
  *   </tr>
  *   <tr>
  *     <td>{@link #LIST}（直接清列表）</td>
- *     <td><b>不调任何方法</b>，直接操作内部通用集合：{@code EntityLookup.byId/byUuid}、
- *         section 内 {@code ClassInstanceMultiMap.all/byClass}、{@code EntityTickList.active/passive}</td>
- *     <td>能突破"方法级"的一切防御：这些是通用 Map/List/Set，没有"这是实体表"的结构特征，
- *         对方无法按结构识别，只能靠每 tick 校验一致性发现。<br>
- *         <b>风险最高</b>：① 主线程 tick 正在迭代这些集合时改动可能抛
- *         {@code ConcurrentModificationException}（会被网络层吞掉，表现为数据静默丢失）；
- *         ② 漏清一处索引就等于没清干净；③ 同样跳过全部原版收尾回调。</td>
+ *     <td><b>不调任何 remove 方法</b>，直接按"引用身份"清扫实体存储的通用容器：
+ *         {@code EntityLookup.byId/byUuid}、section 内 {@code ClassInstanceMultiMap.all/byClass}、
+ *         {@code EntityTickList.active/passive}、{@code PESM.knownUuids/loadingInbox}；
+ *         再直写 {@code Entity.removalReason} 与 {@code Entity.levelCallback}，最后回读验证</td>
+ *     <td>能突破"方法级"的一切防御（mixin 只能拦方法入口，拦不住 {@code Field.get/set} 与 JDK 容器改写）。
+ *         清扫器对"被保护的 ArrayList"还会退化为写 {@code elementData/size}。<br>
+ *         <b>剩余风险</b>：① 在服务端 tick 正在迭代这些集合时改动仍可能 {@code ConcurrentModificationException}；
+ *         ② 跳过原版回调和 Forge 事件（与旧 HARD 档相同）；③ 目标若每 tick 重建实体，
+ *         需要断根（清静态根/落盘）或断根后清理窗口配合，单次移除不够。</td>
  *   </tr>
  * </table>
  *
@@ -43,15 +42,16 @@ package cn.autoforged.star_sword_mod_1785589476.helper;
  * 或玩家的「移除模式」未开，都会强制按 {@link #VANILLA} 走。这样档位只决定"绕到什么程度"，
  * 不改变"移不移"的既有语义。
  *
- * <p>默认 {@link #HARD}（= 改动前的 hardRemove 行为）。
+ * <p>默认值：{@code -Dstar_sword.attack.removeDepth} 默认 {@code vanilla}（{@link AttackOptions}）；
+ * 面板/存档里的 {@code attack_remove_depth} 0/1/2 继续兼容，1 与 2 现在是同一实现。
  */
 public enum RemoveDepth {
 
     /** 普通 remove：走原版完整移除流程（副作用最小）。 */
     VANILLA(0, "普通remove"),
-    /** hardRemove：绕开 remove()，调存储对象的方法（默认；能突破只拦 remove 的防御）。 */
+    /** hardRemove：旧档位名；与 LIST 共用同一套字段清扫实现（兼容别名）。 */
     HARD(1, "hardRemove"),
-    /** 直接清列表：不调任何方法，直接清内部通用集合（能突破存储对象方法级防御）。 */
+    /** 直接清列表：唯一"强制移除"实现，字段级身份清扫 + 直写 + 回读验证。 */
     LIST(2, "清列表");
 
     private final int code;

@@ -1,8 +1,9 @@
-﻿# 断根（RootSever）指令 / 开关速查
+# 断根（RootSever）指令 / 开关速查
 
-> 适用：`star_sword_mod-2.3.23`（含 2026-12-06 的 69ms–1.08s 断根延迟修复、`autoHolderFallback` 缓存、
-> final `setRemoved`（日志里叫 final remove）、BOSS 血条与落盘清理；**2.3.21 含"剑攻击对齐 rootclass"修复；
-> 2.3.23 含"换字段后旧容器就地清空 + 断根后清理窗口"（治 Flashfur 清完又重建 / 命令要两次）**）。
+> 适用：`star_sword_mod-2.3.24`（含 2026-12-06 的 69ms–1.08s 断根延迟修复、`autoHolderFallback` 缓存、
+> final `setRemoved`（日志里叫 final remove）、BOSS 血条与落盘清理；**2.3.21 含"剑攻击对齐 rootclass"；
+> 2.3.23 含"换字段后旧容器就地清空 + 断根后清理窗口"；2.3.24 起移除统一为"字段级身份清扫 + 回读验证"
+> （`IdentitySweeper`，HARD 成为兼容别名，不依赖任何 remove 方法）**）。
 > 所有命令注册在 `ModForgeEvents.onRegisterCommands`，
 > 没有 `.requires(...)`，因此**所有玩家**都能输入；是否真正执行由 `SeverOptions` 的每玩家总闸裁决。
 
@@ -113,7 +114,7 @@ RootSever 已调用 ...MetapotentFlashfurLevel.clearDirectory 清存档目录
 
 ## 4. 推荐验收流程（Flashfur / 立方兽）
 
-1. 换新 jar（`build/libs/star_sword_mod-2.3.23.jar`），开总闸（面板或 `-D...enabled=true`），mode=SEVER；
+1. 换新 jar（`build/libs/star_sword_mod-2.3.24.jar`），开总闸（面板或 `-D...enabled=true`），mode=SEVER；
 2. **攻击路径**：直接左键攻击 Flashfur，日志应自动出现
    `RootSever 自动持有类探测命中 … holder=…MetapotentFlashfurLevel` → `rootclass 完成 … 清理实体=N`
    → `移除代理实体 … finalRemove=true`；
@@ -135,6 +136,10 @@ RootSever 已调用 ...MetapotentFlashfurLevel.clearDirectory 清存档目录
 `severclass REPLACED … oldSizeAfter=0`（旧容器已就地清空）、
 `开启断根后清理窗口` / `断根后清理窗口：又清了一轮` / `断根后清理窗口结束`
 （成功 rootclass 后 60 tick 内每 tick 继续清持有类+同包孤儿实体）。
+2.3.24 新增（移除路径改成"不依赖 remove 方法"）：
+`EntityRemover.sweep[层=EntityLookup/EntitySection/EntityTickList/PESM.knownUuids/PESM.loadingInbox]`
+（按引用身份清底层容器）、`EntityRemover[层=移除验证] 五层存储已确认清空`（或 `仍有残留`）、
+`EntityRemover[层=通知客户端] 已发送 ClientboundRemoveEntitiesPacket`。
 
 > 2026-12-06 实测补充：断根服务端延迟已降到 69ms–1.08s；若仍觉得"很久才生效"，先看
 > [attack-handover.md](attack-handover.md) §5 **S9**——目标 Boss 可能在无限复制（断根删 1 只、它生 40 只/秒），
@@ -148,5 +153,5 @@ RootSever 已调用 ...MetapotentFlashfurLevel.clearDirectory 清存档目录
 java -cp "C:\mcv\tmp\rcon" RconSend "<命令>"
 ```
 
-当前测试服已还原为 `star_sword_mod-2.2.13.jar` 且服务端停止；要复测需换回 **2.3.23** 并加
+当前测试服已还原为 `star_sword_mod-2.2.13.jar` 且服务端停止；要复测需换回 **2.3.24** 并加
 `-Dstar_sword.sever.enabled=true`。
