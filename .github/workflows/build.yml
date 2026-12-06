@@ -33,5 +33,9 @@ jobs:
           sed -i 's/^org\.gradle\.java\.installations\.auto-download=.*/org.gradle.java.installations.auto-download=true/' gradle.properties
 
       # 本机为"连不上 maven.neoforged.net"把连接超时压到了 2s；CI 网络正常，放宽超时。
+      # 注意：仓库历史里 gradlew 曾是没有可执行位的 100644，CI 上直接 `./gradlew` 会 exit 126；
+      # 这里显式 chmod 兜底（同时仓库已把 gradlew 的模式改成 100755）。
       - name: Build with Gradle
-        run: ./gradlew build -Dorg.gradle.internal.http.connectionTimeout=30000 -Dorg.gradle.internal.http.socketTimeout=120000
+        run: |
+          chmod +x gradlew
+          ./gradlew build -Dorg.gradle.internal.http.connectionTimeout=30000 -Dorg.gradle.internal.http.socketTimeout=120000
