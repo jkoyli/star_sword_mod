@@ -12,14 +12,26 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Setup JDK 21
+      # 本工程用 Forge 1.20.1 / ModDevGradle：Gradle 本身与 Java toolchain 都要求 JDK 17
+      # （build.gradle 里 java.toolchain=17；gradle.properties 注释也写明不用更高 JDK）。
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '21'
+          java-version: '17'
           distribution: 'temurin'
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # 仓库里的 gradle.properties 为了本机 Windows 构建固定了
+      # org.gradle.java.home=C:/Program Files/Microsoft/jdk-17.0.11.9-hotspot
+      # —— CI（Linux）没有这个路径，Gradle 会直接无法启动（Build #32 失败原因之一）。
+      # CI 统一用 setup-java 提供的 JDK 17；同时放开 toolchain 自动下载兜底。
+      - name: Drop local-only Gradle JDK pin
+        run: |
+          sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
+          sed -i 's/^org\.gradle\.java\.installations\.auto-download=.*/org.gradle.java.installations.auto-download=true/' gradle.properties
+
+      # 本机为"连不上 maven.neoforged.net"把连接超时压到了 2s；CI 网络正常，放宽超时。
       - name: Build with Gradle
-        run: ./gradlew build
+        run: ./gradlew build -Dorg.gradle.internal.http.connectionTimeout=30000 -Dorg.gradle.internal.http.socketTimeout=120000
