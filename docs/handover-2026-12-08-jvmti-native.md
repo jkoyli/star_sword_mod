@@ -1305,3 +1305,49 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
 - 现场已恢复：客户端未运行；mods 恢复为 `<对手>.bak_clienttest2` + `pig2mod-1.20.1-2.8.3.jar`（用户新样本，
   未动）+ `star_sword_mod-2.3.30.JAR`；本轮临时写入的 `config/star_sword/agent.properties`、
   `config/star_sword/premain/` 与两次 OOM 的 `hs_err_pid*.log` 已清理；孤儿 helper 进程已全部 kill。
+---
+
+## 16. 2026-12-09 深夜（接 §15）· 新对手版本通用性回归 ✅
+
+> 目标：验证"换一个同类对手样本（新版本）、**不改 native/工具代码**，只换运行者本地 spec/patchdir 即可自保"
+> （§12.8 通用性验收标准）。样本：`pig2mod-1.20.1-2.8.3.jar`（988,028 B / 131 classes）。
+
+### 16.1 结果（一次客户端会话，env premain → helper → native 早附加）
+
+| 判据 | 实测 |
+| --- | --- |
+| 补丁命中 | `patch.manifest.done entries=5`；`patch.apply` 5 类 / 15 方法（MyXformer/MyPlugin/MyLib2×2/MyXformer2/MyMixin），全在 load 期 |
+| reject | **0** |
+| Entity（剥离判据） | **184,256 B**（恢复级；A 无对手基线 181,270 / 被剥离 ≈156,752~156,973） |
+| mixin 哨兵（vs A） | lost **8** = `handler$zjh000$*`×7 + `mixinextras$bridge$m_20015_$565`（同源 hash 改名 artifacts）；added 10 = `handler$zmg000$*`×7 + `$572` + `MxEntity`/`MxEntity.java` → **等价恢复** |
+| 结构 | `launchPlugins` 恒 `LaunchPluginHandler`、`serviceLookup` 稳定、无 `pig2xform` key、transformStore 同一对象（analyzer 全 `[OK]`） |
+| 健康 | in-world +75 s、alive +116 s、0 crash、无自重启 |
+| analyzer | `PARTIAL / exit 3`（v3.1 语义：lost=8 为生成命名差异，与 ext2/ext3 判读口径一致） |
+
+⇒ **通用性回归通过**：新版本只换了 `MyLib2`(a0b514…)/`MyPlugin`(962ff58…)/`MyXformer`(a1a6c2c…)/`MyXformer2`(666d5df…)/
+`MyMixin`(eeec975…) 的字节，15 个方法名/descriptor 完全同构，**零代码改动**、只换 spec/patchdir 即恢复。
+
+### 16.2 工作流（每次对手升级照此执行，运行者本地数据）
+
+1. `PatchTool scan <新 jar> --spec=<spec> --list-methods` 确认目标类/方法同构（本轮 5/5 类、15/15 方法）；
+2. `PatchTool patch <新 jar> <out-patchdir> --spec=<spec>` + `verify`（orig sha 由 jar 计算，天然版本锁）；
+3. `config/star_sword/agent.properties` 的 `star_sword.native.options` 里 `patchdir=` 换成新 patchdir；
+4. env premain（`mode=native,nativeattach=auto`）启动客户端，按 §16.1 判据验收。
+
+- 本轮 spec：`_research/06-工具与代码/jvmti-对抗验收/E2-patchdir-283.tsv`；
+  patchdir：`native/patch/build/e2-candidates/patchdir-283`（gitignored，可重建）。
+- 证据：`_research/04-证据/logs/2026-12-09-客户端-2.8.3-通用性回归.md`；
+  analyzer 报告 `E2-C-283-report.md`；会话 `C:\mcv\client\evidence\20261209-generalization-283\`。
+
+### 16.3 一处旧结论的纠正
+
+§15.1 表里"纯 Java premain 补丁能打上但不阻断剥离"**已作废/待复核**：那两轮客户端会话受"mods 目录同时存在
+两个对手版本"污染（新版本未被 patchdir 命中，native reject 的 `a0b514…` 正是 2.8.3 的 MyLib2；
+纯 Java 轮里 reject 的 `MyMixin=eeec975…` 也正是 2.8.3 的字节）。干净环境**未单独复测**纯 Java 路线；
+产品路线（premain→native）已在 2.8.2 / 2.8.3 双版本实测成立。
+
+### 16.4 下一轮
+
+1. **对手继续升级时**：按 §16.2 工作流，零代码改动回归（建议把"对手版本 + 对应 patchdir sha"记入运行者 runbook）。
+2. M-E-b（结构/事件不变量）与 A1–A3（§8.4 双通道）仍是后续主线。
+3. 用户人工验收项不变：对手开 + 2.3.30，进世界星辉剑打 Flashfur 验断根。
