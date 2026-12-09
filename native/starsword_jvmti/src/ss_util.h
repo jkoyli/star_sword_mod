@@ -83,6 +83,9 @@ void ss_now_iso8601_utc(char *out, size_t out_size);
 /* 当前 OS 线程 id（仅用于日志关联；不是 jthread 句柄）。 */
 unsigned long ss_current_thread_id(void);
 
+/* 单调时钟毫秒数（仅用于计算耗时/周期，不用于日志时间戳；跨平台实现）。 */
+long long ss_now_ms(void);
+
 /* 让**当前 OS 线程**睡眠 ms 毫秒（agent 线程延迟回读用；不阻塞 Attach Listener）。 */
 void ss_sleep_ms(unsigned int ms);
 

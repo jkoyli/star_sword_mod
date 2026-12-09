@@ -18,8 +18,9 @@
 | `run-check-selftest.ps1` | 运行期已加载类字节回读：`checkClasses`/`checkDelay` -> `check.class`/`check.bytecodes`/`check.done` 断言 |
 | `src/starsword/selftest/M4TargetMain.java` / `M4Box.java` | M4 目标 JVM：静态字段/方法 + 实例类 `M4Box`，打印 `STATE` 供 JNI 读写断言 |
 | `run-jniops-selftest.ps1` | M4 端到端：`jniops`/`jniopsAt` -> get/set static+instance field、call static+instance、失败容错、目标 STATE 断言、等待类成功/超时、`jniopsRepeat` 多时刻快照（`jniops.run` x N） |
-| `src/starsword/selftest/TamperAgent.java` / `TamperAttachMain.java` / `WatchdogTargetMain.java` | M5 夹具：java agent 模拟"对手覆盖回原始字节"、外部 loadAgent、长跑目标 JVM |
-| `run-watchdog-selftest.ps1` | M5 端到端：`watchdog` -> tamper 覆盖 -> `patch.reapply` 顶回 -> 最终行为仍为补丁值；关闭时行为对比 |
+| `src/starsword/selftest/TamperAgent.java` / `TamperAttachMain.java` / `WatchdogTargetMain.java` | M5 夹具：java agent 模拟"对手覆盖回原始字节"（`mode=retransform` / `mode=redefine`）、外部 loadAgent、长跑目标 JVM |
+| `run-watchdog-selftest.ps1` | M5 端到端：`watchdog` -> tamper 覆盖（retransform / redefineClasses）-> `patch.reapply` 顶回 -> 最终行为仍为补丁值；含 redefine 控制组；`-Injection attach|startup` |
+| `run-verify-selftest.ps1` | M-E 端到端：`baselineDir` + `verify` + `restore` -> tamper 改方法体 -> `verify.drift` -> `restore.done` -> 行为回到基线值；含 `restore=0`/`verify=0`/无基线对照组；`-Injection attach|startup` |
 
 ## 运行
 
@@ -168,20 +169,77 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-jniops-selfte
 
 ```powershell
 cd native\starsword_jvmti
+# 方式 A：外部 attach（JDK Attach API，正常桌面会话）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-watchdog-selftest.ps1 -Keep
+# 方式 B：启动期注入（-agentpath + -javaagent，无需跨进程 attach；受限沙箱/CI 用这个）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-watchdog-selftest.ps1 -Injection startup -Keep
 # 期望最后一行：SS_JYMTI WATCHDOG SELFTEST OK
 ```
 
 夹具：复用 `native/selftest/` 的 `Guard` + patchdir；脚本现场编译并用 `jar.exe` 打包一个
-**tamper java agent**（`TamperAgent`：`agentmain` + `ClassFileTransformer`，把目标类覆盖回磁盘原始字节后
-`retransformClasses`）。
+**tamper java agent**（`TamperAgent`：同时有 `agentmain`（attach）与 `premain`（`-javaagent` 启动期，
+等 marker 后再动手）两个入口，支持两条覆盖路径：
 
-断言：
+- `mode=retransform`：注册 retransformable `ClassFileTransformer` 返回磁盘原始字节，再
+  `retransformClasses(Class.forName(target))` 触发覆盖；
+- `mode=redefine`：直接 `Instrumentation.redefineClasses(new ClassDefinition(target, bytes))`
+  把已补丁类换回指定字节（正常用未补丁 class；控制组用补丁 class）。
 
-1. 用例 watchdog 开启（`watchdog=500`）：`patch.apply` 仍存在（M2 主路径未破坏）、`watchdog.start`、
+五个用例（`-Injection` 两种方式断言一致）：
+
+1. `retransform-on`（`watchdog=500`）：`patch.apply` 仍存在（M2 主路径未破坏）、`watchdog.start`、
    `watchdog.tick`、tamper 后出现 `patch.reapply ... refuse=0`、最后一条 `STATE GUARD` 仍为补丁后值
    （AFTER，未被覆盖），目标未崩溃；
-2. 用例 watchdog 关闭（不给 `watchdog=`）：`watchdog.disabled reason=notConfigured`（DEBUG 级）、
-   无崩溃，并记录最后 `STATE` 作为"无防覆盖时覆盖生效"的对比证据。
+2. `retransform-off`（不给 `watchdog=`）：`watchdog.disabled reason=notConfigured`（DEBUG）、无崩溃，
+   并记录最后 `STATE` 作为对比证据（本机 JDK17 上 ClassFileLoadHook 第一层仍会拦截）；
+3. `redefine-control`（无 patchdir，把**未补丁** Guard redefine 成**补丁字节**）：目标初始 BEFORE，
+   redefine 后 JVM 内 `behaviorAfter=allow=true limit=42` 且 `STATE` 翻到 AFTER，
+   证明 `redefineClasses` 真的改变行为（排除"redefine 没生效"的假阳性）；
+4. `redefine-on`（`watchdog=1000`，把**已补丁** Guard redefine 回**原始字节**）：
+   `redefineSupported=true`、tamper 打印 `TAMPER AGENT redefine ...`、最终 `STATE` 仍为 AFTER。
+   **实测事实**：JDK17 HotSpot 在 hook 启用时 RedefineClasses **会经过 ClassFileLoadHook**，
+   所以 `patch.reapply` 在 redefine 调用线程（`thread="tamper-agent-worker"`）内当场把补丁顶回，
+   没有"行为短暂变回原值"的窗口；脚本据此断言"同步拦截"。若换成 redefine **绕过** hook 的 VM，
+   脚本自动改为断言：先出现 transient BEFORE、watchdog 下个 tick 的 `patch.reapply` 把行为压回 AFTER
+   （恢复延迟上限 `2*watchdogMs+3000ms`）；
+5. `redefine-off`（无 watchdog）：隔离第一层——即使没有 watchdog，ClassFileLoadHook 回放仍拦截
+   redefine（tamper 线程产生 `patch.reapply`，最终 AFTER）。
 
-事件/字段契约见 `../PROTOCOL.md §4.7`。
+事件/字段契约见 `../PROTOCOL.md §4.7`；实现机制与实测结论见 `../README.md §11.7 / §13.7`。
+
+## M-E 类字节基线 + 周期完整性检测 + 自动恢复
+
+```powershell
+cd native\starsword_jvmti
+# 方式 A（受限沙箱/CI 推荐）：启动期注入（-agentpath + -javaagent，不做跨进程 attach）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-verify-selftest.ps1 -Keep
+# 方式 B：外部 attach（JDK Attach API，正常桌面会话）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-verify-selftest.ps1 -Injection attach -Keep
+# 期望最后一行：SS_JYMTI VERIFY SELFTEST OK
+```
+
+夹具：复用 `native/selftest/` 的合成 `Guard`（原始 = BEFORE `allow=false limit=1`；
+补丁/篡改版本 = AFTER `allow=true limit=42`）。脚本现场做三件事：
+
+1. 用**原始 Guard 字节**生成临时 `baselineDir/`：`manifest.tsv`（`internalName<TAB>sha256`）
+   + `starsword.selftest.Guard.class`；
+2. 编译 `selftest/src`，并用 `jar.exe` 打 **tamper java agent**（复用 `TamperAgent`，
+   `mode=retransform`，把 Guard 从基线字节改写成 AFTER 字节；`-javaagent` 模式等 marker 后动手）；
+3. 起目标 JVM（`WatchdogTargetMain`，打印 `RESULT`/持续 `STATE`），确认 `verify.capture` 之后
+   触发 tamper，然后断言日志与目标行为。
+
+四个用例（`-Injection` 两种方式断言一致，本机实测各 77 项全绿）：
+
+1. `verify-on`（`baselineDir` + `verify=500,restore=1`）：`baseline.load`、`verify.start`、
+   `verify.capture`（首探捕获方法字节码基线）、tamper 后 `verify.drift`、`restore.start`、
+   `restore.apply`、`restore.done ok=1`；恢复延迟 `<= 3*verifyMs+4000ms`；tamper 之后最后一条
+   `STATE GUARD` 回到 **BEFORE**（篡改被顶回），目标未崩溃；
+2. `drift-no-restore`（`verify=500,restore=0`）：有 `verify.drift`、**没有任何 `restore.*`**，
+   最后 `STATE` 保持 **AFTER**（对照证据：只检测不恢复则篡改留下）；
+3. `verify-off`（`verify=0`）：`verify.disabled reason=notConfigured`（DEBUG），无 drift/restore，
+   最后 AFTER（检测线程未启动）；
+4. `no-baseline`（`verify=500` 但无 `baselineDir`）：`verify.disabled reason=noBaselineEntries`，
+   无 drift/restore，最后 AFTER。
+
+事件/字段契约见 `../PROTOCOL.md §4.8`；实现机制、检测语义（为什么用 GetBytecodes 而不是整类
+字节 SHA）与实测结论见 `../README.md §11.8 / §13.8 / §15.23-27`。

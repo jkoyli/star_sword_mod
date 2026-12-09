@@ -44,6 +44,7 @@ import java.util.Set;
  *   4 attach 失败（权限、self-attach 被拒、jdk.attach 缺失/不可用）
  *   5 native 库加载失败且未成功回退
  *   7 --watch 监护窗口内目标进程消失/崩溃（崩溃回退）
+ *   8 --supervise 结束但未能继续监护（--max-restarts 耗尽 / 等新目标超时 / --once 下目标死亡）
  * </pre>
  * <p>退出码是"给脚本判断"的契约；人类排查看 {@code --log} 指定的独立日志文件。
  *
@@ -66,8 +67,14 @@ public final class StarSwordAttach {
     /** --watch 监护窗口内目标进程消失/崩溃（崩溃回退护栏）。 */
     public static final int EXIT_WATCH_DIED = 7;
 
+    /** --supervise 结束但未能继续监护（重附次数耗尽 / 等不到新目标 / --once 下目标死亡）。 */
+    public static final int EXIT_SUPERVISE_GIVEUP = 8;
+
     /** --watch 崩溃监护的轮询间隔（500ms 足够快，又不会给目标/本进程造成负担）。 */
     private static final long WATCH_POLL_MILLIS = 500L;
+
+    /** --supervise 存活监护的轮询间隔（与 --watch 一致，足够发现进程消失）。 */
+    private static final long SUPERVISE_POLL_MILLIS = 500L;
 
     /**
      * 本工具 JVM 进程的启动时刻（毫秒）：日志里的 {@code +Xms} 相对时间都以它为基准，
@@ -181,43 +188,67 @@ public final class StarSwordAttach {
         }
 
         // 通用语义：没配置 --marker 就"目标已就绪"，直接 attach；配置了才需要等/跟随。
-        boolean waitForMarker = options.markerProp() != null && !options.skipWait();
         if (options.markerProp() == null) {
             log.info("未配置 --marker：视为目标已就绪，立即 attach（不等待）");
         } else if (options.skipWait()) {
             log.info("--skip-wait：忽略 --marker=" + options.markerProp() + "，直接 attach");
         }
 
-        AttachApi.Handle handle = null;
+        InjectionOutcome injection = inject(api, options, log, target);
+        if (injection.handle == null) {
+            return injection.exitCode;
+        }
         try {
-            if (!waitForMarker) {
-                AttachOutcome outcome = attachOnce(api, options, log, target);
-                if (outcome.handle == null) {
-                    return outcome.exitCode;
-                }
-                handle = outcome.handle;
-            } else {
-                WaitOutcome outcome = waitForMarker(api, options, log, target);
-                if (outcome.handle == null) {
-                    return outcome.exitCode;
-                }
-                handle = outcome.handle;
-            }
-
-            // 成功注入（--probe 为成功探针）后进入可选的 --watch 崩溃监护：
+            // 成功注入（--probe 为成功探针）后进入可选监护：
+            //   --supervise 常驻监护 + 换 PID 自动重附（与 --watch 互斥，parse 阶段已校验）；
+            //   --watch 有限窗口崩溃回退。
             // PID 跟随/--max-restarts 场景下 handle 已经 attach 在"最终成功注入的那个 PID"上，
             // 监护只认这一个 PID（目标换 PID = 注入过的进程没了 = died）。
-            String finalPid = handle.pid();
-            int exitCode = options.probe() ? probe(options, log, handle) : load(options, log, handle);
-            if (exitCode == EXIT_OK && options.watchSeconds() > 0L) {
-                return watch(options, log, finalPid);
+            if (options.supervise()) {
+                return supervise(api, options, log, injection.pid, target.displayName());
             }
-            return exitCode;
+            if (options.watchSeconds() > 0L) {
+                return watch(options, log, injection.pid);
+            }
+            return injection.exitCode;
         } finally {
-            if (handle != null) {
-                handle.detach();
-            }
+            injection.handle.detach();
         }
+    }
+
+    /**
+     * 完成一轮"attach + 注入"：按 {@code --marker} 配置决定是否等待就绪标记，然后
+     * {@code --probe} 或加载 native/java agent。
+     *
+     * <p>拆出来是为了让 {@code --supervise} 的换 PID 重附复用<b>完全一样</b>的等待/注入语义
+     * （不新造第二套规则）；默认路径的行为与拆分前逐行一致。
+     *
+     * @return 成功时带<b>仍然 attach 着</b>的 handle（调用方负责 detach）；失败时 handle=null + exitCode
+     */
+    private static InjectionOutcome inject(AttachApi api, AttachOptions options, AttachLog log,
+                                           Target target) {
+        boolean waitForMarker = options.markerProp() != null && !options.skipWait();
+        AttachApi.Handle handle;
+        if (!waitForMarker) {
+            AttachOutcome outcome = attachOnce(api, options, log, target);
+            if (outcome.handle == null) {
+                return new InjectionOutcome(null, null, outcome.exitCode);
+            }
+            handle = outcome.handle;
+        } else {
+            WaitOutcome outcome = waitForMarker(api, options, log, target);
+            if (outcome.handle == null) {
+                return new InjectionOutcome(null, null, outcome.exitCode);
+            }
+            handle = outcome.handle;
+        }
+        String pid = handle.pid();
+        int exitCode = options.probe() ? probe(options, log, handle) : load(options, log, handle);
+        if (exitCode != EXIT_OK) {
+            handle.detach();
+            return new InjectionOutcome(null, pid, exitCode);
+        }
+        return new InjectionOutcome(handle, pid, exitCode);
     }
 
     /**
@@ -445,12 +476,16 @@ public final class StarSwordAttach {
      */
     private static WaitOutcome waitForMarker(AttachApi api, AttachOptions options, AttachLog log,
                                              Target initial) {
-        long deadline = System.currentTimeMillis() + options.timeoutSeconds() * 1000L;
+        long waitSeconds = options.markerWaitLimitSeconds();
+        long waitBegan = System.currentTimeMillis();
+        long deadline = waitBegan + waitSeconds * 1000L;
         FollowState state = new FollowState(initial.pid(), initial.displayName());
         AttachApi.Handle handle = null;
         int attachFailures = 0;
         log.info("等待目标就绪标记 " + options.markerProp() + describeExpectedSuffix(options.markerValue())
-                + "（最多 " + options.timeoutSeconds() + "s，轮询 " + options.intervalMillis()
+                + "（最多 " + waitSeconds + "s"
+                + (options.markerOptional() ? "，超时后仍注入(--marker-optional)" : "")
+                + "，轮询 " + options.intervalMillis()
                 + "ms，最多跟随 " + options.maxRestarts() + " 次换 PID"
                 + (options.once() ? "；--once 只读一轮" : "") + "）");
 
@@ -538,11 +573,24 @@ public final class StarSwordAttach {
             pause(Math.min(options.intervalMillis(), Math.max(50L, remainingMillis)));
         }
 
-        log.error("等待标记超时（" + options.timeoutSeconds() + "s）：pid=" + state.pid + " 的 "
+        if (options.markerOptional()) {
+            if (handle == null) {
+                log.error("等标记超时（" + waitSeconds + "s）且当前没有可用的 attach 连接"
+                        + "（目标已消失/正在重启），无法继续注入；按退出码 "
+                        + EXIT_TARGET_NOT_FOUND + " 结束。");
+                return WaitOutcome.fail(EXIT_TARGET_NOT_FOUND);
+            }
+            log.warn("marker.timeout pid=" + handle.pid() + " prop=" + options.markerProp()
+                    + " waitedMs=" + (System.currentTimeMillis() - waitBegan)
+                    + " action=continue（--marker-optional/--marker-wait：超时后仍然注入）");
+            return WaitOutcome.ok(handle);
+        }
+        log.error("等待标记超时（" + waitSeconds + "s）：pid=" + state.pid + " 的 "
                 + options.markerProp() + " 始终没有变成 " + describeExpected(options.markerValue()) + "。");
         log.error("排查：1) 目标进程是否完成重启/启动握手（可先用 --probe 看属性是否可见）；"
                 + "2) --marker 的属性名/期望值是否正确；3) 目标重启后的 displayName 是否变化（必要时用 --match）；"
-                + "4) --timeout/--delay 是否太短；5) 目标是否根本没在等它。");
+                + "4) --timeout/--delay 是否太短；5) 目标是否根本没在等它；"
+                + "6) 目标确实没有这个标记时，用 --marker-optional/--marker-wait 让超时后仍注入。");
         if (handle != null) {
             safeDetach(handle);
         }
@@ -753,6 +801,222 @@ public final class StarSwordAttach {
         } catch (NumberFormatException | SecurityException e) {
             return false;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // --supervise 常驻监护 + 换 PID 自动重附
+    // ------------------------------------------------------------------
+
+    /**
+     * 注入成功后的<b>常驻</b>监护（{@code --supervise}）：目标 PID 死亡后轮询
+     * {@code VirtualMachine.list()} 找回"同一个目标"的新 PID，自动重新 attach + 注入；
+     * 重附次数受 {@code --max-restarts} 限制，找回新 PID 的等待上限用 {@code --timeout}。
+     *
+     * <h3>与 {@code --watch} 的分工（退出码刻意区分）</h3>
+     * <ul>
+     *   <li>{@code --watch}：<b>有限窗口</b>护栏。窗口内目标死亡 → {@link #EXIT_WATCH_DIED}(7)；
+     *       窗口结束仍存活 → {@link #EXIT_OK}(0)。它<b>不</b>重附，把"要不要重启/重新注入"交给外层脚本。</li>
+     *   <li>{@code --supervise}：<b>常驻</b>监护 + 自动重附。只有"监护结束但无法继续"才退出：
+     *       {@code --max-restarts} 耗尽 / 等新目标超时 / {@code --once} 下目标死亡
+     *       → {@link #EXIT_SUPERVISE_GIVEUP}(8)；重附本身失败 → 沿用 attach/load 失败码（3/4/5）；
+     *       控制台 Ctrl+C → 由 JVM/控制台决定退出码（Windows 常为 0xC000013A，POSIX 常为 130），
+     *       日志会打 {@code supervise.stop reason=console}——脚本不要用 8/7 判定 Ctrl+C。</li>
+     * </ul>
+     *
+     * <h3>日志事件（统一 {@code supervise.} 前缀）</h3>
+     * <pre>
+     *   supervise.start       监护开始（pid/maxRestarts/poll/waitNewTarget）
+     *   supervise.died        当前目标 PID 消失（pid/aliveMs/restarts）
+     *   supervise.wait.try    轮询候选找新 PID（#N/candidates）
+     *   supervise.wait.found  找到新 PID
+     *   supervise.reattach    开始自动重附（oldPid/newPid/restarts）
+     *   supervise.reattach.ok 重附+注入成功
+     *   supervise.reattach.fail 重附失败（退出码见上）
+     *   supervise.giveup      无法继续监护，退出码 8
+     *   supervise.stop        控制台中断（JVM 关闭钩子）
+     * </pre>
+     *
+     * <p>新 PID 的匹配规则与"等待标记期 PID 跟随"一致：先按<b>原 displayName 完全相等</b>找回，
+     * 其次按显式 {@code --match} 子串；只给 {@code --pid} 且重启后 displayName 变化时可能找不到
+     * （建议同时给 {@code --match}，日志会给出提示）。
+     */
+    private static int supervise(AttachApi api, AttachOptions options, AttachLog log,
+                                 String initialPid, String initialDisplayName) {
+        long superviseBegan = System.currentTimeMillis();
+        log.info("supervise.start pid=" + initialPid + " maxRestarts=" + options.maxRestarts()
+                + " poll=" + SUPERVISE_POLL_MILLIS + "ms waitNewTarget=" + options.timeoutSeconds()
+                + "s interval=" + options.intervalMillis() + "ms"
+                + (options.once() ? " once=目标死亡即退出（不重附）" : "")
+                + "（目标死亡 → 发现新匹配 PID → 自动重附）");
+        final String[] listeningPid = {initialPid};
+        Thread stopHook = new Thread(() -> log.warn("supervise.stop reason=console pid="
+                + listeningPid[0] + " elapsedMs=" + (System.currentTimeMillis() - superviseBegan)
+                + "（控制台中断；退出码由 JVM/控制台决定）"), "supervise-stop-hook");
+        Runtime.getRuntime().addShutdownHook(stopHook);
+        String pid = initialPid;
+        String displayName = initialDisplayName;
+        int restarts = 0;
+        try {
+            while (true) {
+                listeningPid[0] = pid;
+                long aliveBegan = System.currentTimeMillis();
+                while (isProcessAlive(pid)) {
+                    pause(SUPERVISE_POLL_MILLIS);
+                }
+                long aliveMs = System.currentTimeMillis() - aliveBegan;
+                log.warn("supervise.died pid=" + pid + " aliveMs=" + aliveMs
+                        + " restarts=" + restarts + "/" + options.maxRestarts()
+                        + " at " + relativeNow());
+
+                String giveUp = superviseGiveUpReason(restarts, options.maxRestarts(), options.once());
+                if (giveUp != null) {
+                    log.error("supervise.giveup reason=" + giveUp + " pid=" + pid
+                            + " restarts=" + restarts + "/" + options.maxRestarts()
+                            + "（目标退出且不再自动重附，按退出码 "
+                            + EXIT_SUPERVISE_GIVEUP + " 结束）");
+                    return EXIT_SUPERVISE_GIVEUP;
+                }
+
+                log.info("supervise.wait.start afterPid=" + pid + " timeout="
+                        + options.timeoutSeconds() + "s at " + relativeNow());
+                Target replacement = waitForSuperviseTarget(api, options, log, pid, displayName);
+                if (replacement == null) {
+                    log.error("supervise.giveup reason=noTarget pid=" + pid + " wait="
+                            + options.timeoutSeconds() + "s（未找回匹配的新 PID，按退出码 "
+                            + EXIT_SUPERVISE_GIVEUP + " 结束）");
+                    log.error("排查：1) 目标是否真的会重启；2) 重启后 displayName 是否变化"
+                            + "（必要时用 --match 指定稳定子串）；3) --timeout/--interval 是否太短。");
+                    return EXIT_SUPERVISE_GIVEUP;
+                }
+
+                log.warn("supervise.reattach oldPid=" + pid + " newPid=" + replacement.pid()
+                        + " restarts=" + (restarts + 1) + "/" + options.maxRestarts()
+                        + " displayName=" + replacement.displayName());
+                InjectionOutcome outcome = inject(api, options, log, replacement);
+                if (outcome.handle == null) {
+                    log.error("supervise.reattach.fail pid=" + replacement.pid()
+                            + " exit=" + outcome.exitCode
+                            + "（重附失败，退出码沿用 attach/load 失败码；本次不计入 --max-restarts）");
+                    return outcome.exitCode;
+                }
+                try {
+                    restarts++;
+                    log.info("supervise.reattach.ok pid=" + replacement.pid() + " restarts="
+                            + restarts + "/" + options.maxRestarts() + " at " + relativeNow());
+                } finally {
+                    outcome.handle.detach();
+                }
+                pid = replacement.pid();
+                displayName = replacement.displayName();
+                log.info("supervise.monitor pid=" + pid + " totalRestarts=" + restarts
+                        + " elapsedMs=" + (System.currentTimeMillis() - superviseBegan));
+            }
+        } finally {
+            try {
+                Runtime.getRuntime().removeShutdownHook(stopHook);
+            } catch (IllegalStateException | SecurityException ignored) {
+                // JVM 正在关闭：钩子可能已经在跑/已不可移除，忽略
+            }
+        }
+    }
+
+    /**
+     * {@code --supervise} 的"该不该放弃"状态机（纯函数，供自测离线断言）。
+     *
+     * @return null = 继续找新 PID 并重附；{@code "once"} = --once 下目标死亡即放弃；
+     *         {@code "maxRestarts"} = 已重附次数达到上限
+     */
+    public static String superviseGiveUpReason(int restarts, int maxRestarts, boolean once) {
+        if (once) {
+            return "once";
+        }
+        if (restarts >= maxRestarts) {
+            return "maxRestarts";
+        }
+        return null;
+    }
+
+    /**
+     * 在 {@code --timeout} 上限内轮询 {@code list()}，找回"同一个目标"的新 PID。
+     *
+     * <p>匹配顺序：原 displayName 完全相等 → 显式 {@code --match} → （只给了 {@code --pid}
+     * 且没有 {@code --match} 时）默认候选词兜底（会打印 WARN，因为 --pid 本身无法指向新 PID）。
+     *
+     * @return null = 等新目标超时（调用方按 synthesize giveup 处理）
+     */
+    private static Target waitForSuperviseTarget(AttachApi api, AttachOptions options, AttachLog log,
+                                                 String deadPid, String identity) {
+        long waitStart = System.currentTimeMillis();
+        long deadline = waitStart + options.timeoutSeconds() * 1000L;
+        Set<String> tried = new LinkedHashSet<>();
+        tried.add(deadPid);
+        int attempt = 0;
+        while (true) {
+            attempt++;
+            List<AttachApi.Candidate> candidates = safeList(api, log);
+            if (candidates != null) {
+                log.info("supervise.wait.try #" + attempt + " at " + relativeNow()
+                        + " candidates=" + candidates.size());
+                Target match = findSuperviseTarget(candidates, options, log, identity, tried);
+                if (match != null) {
+                    log.info("supervise.wait.found pid=" + match.pid() + " displayName="
+                            + match.displayName() + "（第 " + attempt + " 次尝试，已等 "
+                            + (System.currentTimeMillis() - waitStart) + "ms）");
+                    return match;
+                }
+            } else {
+                log.warn("supervise.wait.try #" + attempt + " at " + relativeNow()
+                        + " candidates=<list 失败>");
+            }
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0L) {
+                log.warn("supervise.wait.timeout waitedMs=" + (System.currentTimeMillis() - waitStart)
+                        + " attempts=" + attempt);
+                return null;
+            }
+            pause(Math.min(options.intervalMillis(), Math.max(1L, remaining)));
+        }
+    }
+
+    /** 在候选快照里找 supervise 的新目标（排除本进程、已试过的 PID）。 */
+    private static Target findSuperviseTarget(List<AttachApi.Candidate> candidates,
+                                              AttachOptions options, AttachLog log,
+                                              String identity, Set<String> tried) {
+        String selfPid = String.valueOf(ProcessHandle.current().pid());
+        if (identity != null && !identity.isBlank()) {
+            for (AttachApi.Candidate candidate : candidates) {
+                if (selfPid.equals(candidate.pid()) || tried.contains(candidate.pid())) {
+                    continue;
+                }
+                if (identity.equals(candidate.displayName())) {
+                    return new Target(candidate.pid(), candidate.displayName());
+                }
+            }
+        }
+        List<String> tokens = options.matchTokens();
+        boolean fallbackToDefault = false;
+        if (tokens == null && options.pid() != null) {
+            // 只给了 --pid：新 PID 不可能等于旧 PID，只能靠 displayName/默认候选词兜底
+            tokens = DEFAULT_MATCH_TOKENS;
+            fallbackToDefault = true;
+        }
+        if (tokens != null) {
+            for (AttachApi.Candidate candidate : candidates) {
+                if (selfPid.equals(candidate.pid()) || tried.contains(candidate.pid())) {
+                    continue;
+                }
+                if (containsAny(candidate.displayName(), tokens)) {
+                    if (fallbackToDefault) {
+                        log.warn("supervise：只配置了 --pid，无法用它定位重启后的新 PID，"
+                                + "退回到默认候选词 " + DEFAULT_MATCH_TOKENS
+                                + " 匹配到 pid=" + candidate.pid()
+                                + "；建议同时给 --match <稳定子串> 避免误认。");
+                    }
+                    return new Target(candidate.pid(), candidate.displayName());
+                }
+            }
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------
@@ -1238,6 +1502,13 @@ public final class StarSwordAttach {
 
     /** 立即 attach 的结果：成功时带 handle；失败时带退出码。 */
     private record AttachOutcome(AttachApi.Handle handle, int exitCode) {
+    }
+
+    /**
+     * 一轮"attach + 注入"的结果：成功时带<b>仍然 attach 着</b>的 handle（调用方负责 detach）
+     * 与最终注入的 PID；失败时 handle=null + exitCode。
+     */
+    private record InjectionOutcome(AttachApi.Handle handle, String pid, int exitCode) {
     }
 
     /**

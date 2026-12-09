@@ -640,6 +640,28 @@ unsigned long ss_current_thread_id(void)
 #endif
 }
 
+long long ss_now_ms(void)
+{
+#if defined(_WIN32)
+    return (long long)GetTickCount64();
+#else
+    {
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 0;
+#if defined(CLOCK_MONOTONIC)
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+            ts.tv_sec = time(NULL);
+            ts.tv_nsec = 0;
+        }
+#else
+        ts.tv_sec = time(NULL);
+#endif
+        return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+    }
+#endif
+}
+
 void ss_sleep_ms(unsigned int ms)
 {
     if (ms == 0u) {

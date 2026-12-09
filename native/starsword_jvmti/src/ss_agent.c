@@ -14,6 +14,7 @@
  *  - 不使用 SuspendThread/StopThread；不在 ClassFileLoadHook 内做 RetransformClasses。
  */
 #include "ss_types.h"
+#include "ss_baseline.h"
 #include "ss_check.h"
 #include "ss_dump.h"
 #include "ss_hook.h"
@@ -23,6 +24,7 @@
 #include "ss_patch.h"
 #include "ss_sha256.h"
 #include "ss_util.h"
+#include "ss_verify.h"
 #include "ss_watchdog.h"
 
 #include <stdio.h>
@@ -33,6 +35,8 @@ ss_agent_state g_ss;
 ss_options g_ss_opts;
 ss_patch_entry g_ss_patches[SS_MAX_PATCH_ENTRIES];
 int g_ss_patch_count = 0;
+ss_baseline_entry g_ss_baseline[SS_MAX_BASELINE_ENTRIES];
+int g_ss_baseline_count = 0;
 
 /* ---- 返回码（Agent_OnAttach 的返回值；与 tools/jvmti-attach 约定） -------- */
 #define SS_RC_OK              0
@@ -504,11 +508,13 @@ static void ss_run_post_init(void)
 
     ss_log(SS_LEVEL_INFO, "agent.ready",
            "phase=live hookCallbacks=%lld patchEntries=%d retransformTargets=%d dumpEnabled=%d "
-           "checkTargets=%d checkDelay=%d jniopsOps=%d jniopsDelay=%d watchdogMs=%d",
+           "checkTargets=%d checkDelay=%d jniopsOps=%d jniopsDelay=%d watchdogMs=%d "
+           "baselineEntries=%d verifyMs=%d restore=%d",
            g_ss.hook_callbacks, g_ss_patch_count, g_ss_opts.retransform_count,
            ss_dump_enabled(), g_ss_opts.check_class_count, g_ss_opts.check_delay,
            g_ss_opts.jniops_file[0] != '\0' ? 1 : 0, g_ss_opts.jniops_delay,
-           g_ss_opts.watchdog_ms);
+           g_ss_opts.watchdog_ms, g_ss_baseline_count, g_ss_opts.verify_ms,
+           g_ss_opts.restore);
     ss_report_loaded_classes();
     ss_do_retransform_targets();
     /* 延迟回读：checkClasses 非空时用 RunAgentThread 起独立 agent 线程（不阻塞本线程） */
@@ -517,6 +523,8 @@ static void ss_run_post_init(void)
     (void)ss_jniops_start(g_ss.jvmti);
     /* M5：watchdog 常驻线程（watchdog>0 且 patchdir 有条目才启动）；默认关闭 */
     (void)ss_watchdog_start(g_ss.jvmti);
+    /* M-E：周期完整性检测线程（verify>0 且 baselineDir 有条目才启动）；默认关闭 */
+    (void)ss_verify_start(g_ss.jvmti);
     ss_log(SS_LEVEL_INFO, "agent.post-init.done",
            "hookCallbacks=%lld retransformCallbacks=%lld patched=%lld rejects=%lld logDropped=%lld "
            "dumpFiles=%lld dumpSkipped=%lld dumpFailures=%lld",
@@ -565,6 +573,8 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
     memset(&g_ss, 0, sizeof(g_ss));
     memset(&g_ss_patches, 0, sizeof(g_ss_patches));
     g_ss_patch_count = 0;
+    memset(&g_ss_baseline, 0, sizeof(g_ss_baseline));
+    g_ss_baseline_count = 0;
     g_ss.jvm = vm;
     ss_options_defaults(&g_ss_opts);
     (void)ss_options_parse(&g_ss_opts, options);
@@ -579,7 +589,8 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            "maxPerClass=%d maxTotal=%d samplePrefixes=%d retransformTargets=%d "
            "selftest=%d logLevel=%d patchDir=%s dumpDir=%s dumpClasses=%d "
            "maxDumpPerClass=%d maxDumpFiles=%d checkClasses=%d checkDelay=%d "
-           "jniops=%s jniopsDelay=%d jniopsRepeatMs=%d jniopsRepeatCount=%d watchdogMs=%d",
+           "jniops=%s jniopsDelay=%d jniopsRepeatMs=%d jniopsRepeatCount=%d watchdogMs=%d "
+           "baselineDir=%s verifyMs=%d restore=%d",
            g_ss_opts.max_per_class, g_ss_opts.max_total, g_ss_opts.prefix_count,
            g_ss_opts.retransform_count, g_ss_opts.selftest, g_ss_opts.log_level,
            g_ss_opts.patch_dir[0] != '\0' ? g_ss_opts.patch_dir : "<empty>",
@@ -588,7 +599,9 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            g_ss_opts.dump_max_files, g_ss_opts.check_class_count, g_ss_opts.check_delay,
            g_ss_opts.jniops_file[0] != '\0' ? g_ss_opts.jniops_file : "<empty>",
            g_ss_opts.jniops_delay, g_ss_opts.jniops_repeat_ms, g_ss_opts.jniops_repeat_count,
-           g_ss_opts.watchdog_ms);
+           g_ss_opts.watchdog_ms,
+           g_ss_opts.baseline_dir[0] != '\0' ? g_ss_opts.baseline_dir : "<empty>",
+           g_ss_opts.verify_ms, g_ss_opts.restore);
     for (i = 0; i < g_ss_opts.prefix_count && i < 16; i++) {
         ss_log(SS_LEVEL_INFO, "options.prefix", "index=%d prefix=%s", i, g_ss_opts.prefixes[i]);
     }
@@ -646,6 +659,14 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
         ss_log(SS_LEVEL_WARN, "patch.disabled", "reason=sha256SelftestFailed");
     }
 
+    /* 4.5) M-E：加载类字节基线（baselineDir/manifest.tsv + <点号内部名>.class）。
+     *      纯文件 IO，无 JVMTI 依赖；基线指纹依赖 SHA-256，自测失败时一并禁用。 */
+    if (sha_ok) {
+        (void)ss_baseline_load_dir(g_ss_opts.baseline_dir);
+    } else {
+        ss_log(SS_LEVEL_WARN, "baseline.disabled", "reason=sha256SelftestFailed");
+    }
+
     /* 5) 取 JVMTI 环境；失败是致命错误（attach 侧需要看到非 0） */
     err = (*vm)->GetEnv(vm, (void **)&g_ss.jvmti, JVMTI_VERSION_1_2);
     if (err != JNI_OK || g_ss.jvmti == NULL) {
@@ -653,6 +674,7 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
                "ok=0 err=%d required=JVMTI_VERSION_1_2 action=fatal", (int)err);
         ss_patch_free(g_ss_patches, g_ss_patch_count);
         g_ss_patch_count = 0;
+        ss_baseline_free();
         ss_log_close();
         return SS_RC_GETENV;
     }
@@ -759,5 +781,6 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
            g_ss.dump_files, g_ss.dump_failures);
     ss_patch_free(g_ss_patches, g_ss_patch_count);
     g_ss_patch_count = 0;
+    ss_baseline_free();
     ss_log_close();
 }

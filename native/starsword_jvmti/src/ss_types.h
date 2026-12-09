@@ -23,7 +23,7 @@ extern "C" {
 /* ---- 标识与版本 ---------------------------------------------------------- */
 #define SS_AGENT_NAME    "starsword_jvmti"
 /* 版本号：M0 = 0.1.x；M1 起按里程碑递增，日志里会输出 */
-#define SS_AGENT_VERSION "0.2.0-m4m5"
+#define SS_AGENT_VERSION "0.3.0-me"
 
 /* ---- 容量上限（全部固定上界，热路径零动态分配） -------------------------- */
 #define SS_MAX_PATH            1024
@@ -70,6 +70,16 @@ extern "C" {
 #define SS_WATCHDOG_MIN_MS        100    /* watchdog=<ms> 下限（越小越可能抖） */
 #define SS_WATCHDOG_MAX_MS   3600000    /* watchdog=<ms> 上限（1 小时） */
 
+/* ---- M-E 类字节基线 / 周期完整性检测 / 恢复 容量 ------------------------- */
+#define SS_MAX_BASELINE_ENTRIES    512   /* baselineDir manifest 最多条目数 */
+#define SS_BASELINE_HASH_SLOTS    1024   /* hook 热路径按类名查找的哈希槽数（>=2*上限，负载<=0.5） */
+#define SS_BASELINE_HASH_PROBES     16   /* 开放寻址最大探测次数（超限回退为 0 = 未命中） */
+#define SS_BASELINE_MAX_BYTES (16u * 1024u * 1024u) /* 单条基线类字节上限 16 MiB */
+#define SS_VERIFY_MIN_MS           500   /* verify=<ms> 下限（检测线程最小周期） */
+#define SS_VERIFY_MAX_MS       3600000   /* verify=<ms> 上限（1 小时） */
+#define SS_VERIFY_MAX_METHODS      200   /* 每个基线类参与方法字节码指纹聚合的方法数上限 */
+#define SS_VERIFY_SHA12_LEN         13   /* sha12 缓冲区（12 hex + NUL） */
+
 /* ---- 日志级别（数值越大越详细） ------------------------------------------ */
 #define SS_LEVEL_ERROR 0
 #define SS_LEVEL_WARN  1
@@ -101,6 +111,9 @@ typedef struct ss_options {
     int  jniops_repeat_ms;                               /* jniopsrepeat=<毫秒>，同一 attach 内多轮执行的间隔，默认 0 = 关闭，范围 100..600000 */
     int  jniops_repeat_count;                            /* jniopsrepeatcount=<次数>，总执行次数，默认 1，范围 1..64；repeat=0 时忽略 */
     int  watchdog_ms;                                    /* watchdog=<毫秒>，0 = 关闭（默认），范围 0..3600000 */
+    char baseline_dir[SS_MAX_PATH];                      /* baselineDir=<目录>，默认空 = 关闭（M-E 类字节基线） */
+    int  verify_ms;                                      /* verify=<毫秒>，0 = 关闭（默认），非 0 范围 500..3600000 */
+    int  restore;                                        /* restore=0|1，检测到 drift 时是否用基线字节恢复，默认 1 */
     int  max_per_class;                                  /* maxPerClass=，每个类名最多写几条，默认 3 */
     int  max_total;                                      /* maxTotal=，hook 采样日志总条数上限，默认 20000 */
     int  selftest;                                       /* selftest=1|0，启动时做 SHA-256 已知向量自测，默认 1 */
@@ -127,6 +140,31 @@ typedef struct ss_patch_entry {
     long long reject_count;              /* 指纹不符拒绝次数 */
     long long reapply_count;             /* M5：retransform 时直接回放缓存补丁字节的次数 */
 } ss_patch_entry;
+
+/* ---- M-E 基线条目（baselineDir 契约见 PROTOCOL.md §4.8） ------------------ */
+/*
+ * 一条基线 = 运行者声明的"某类的期望整类字节 + 期望 SHA-256（manifest 校验用）"。
+ *  - bytes/bytes_len：基线整类字节；verify 线程检测到 drift 且 restore=1 时，
+ *    由 hook 在 retransform 回调里用这份字节替换（= 恢复）。
+ *  - capture_sha：**运行期基线**——首次探测该类时用 GetBytecodes 计算的
+ *    "方法字节码多重集指纹"。检测比对的是它，而不是整类字节 SHA：HotSpot 的
+ *    retransform 回读字节会受常量池重构影响，而同进程内 GetBytecodes 稳定。
+ */
+typedef struct ss_baseline_entry {
+    char name_dot[SS_MAX_CLASS_NAME];    /* 点号内部名：com.example.Target */
+    char name_slash[SS_MAX_CLASS_NAME];  /* 斜杠内部名：com/example/Target */
+    char expected_sha[SS_SHA256_HEX_SIZE]; /* manifest 声明的整类字节 SHA-256（小写 hex） */
+    unsigned char *bytes;                /* 基线整类字节（malloc，恢复时作为 replacement） */
+    size_t bytes_len;
+    int  usable;                         /* 1 = 已加载且 manifest SHA 校验通过 */
+    char capture_sha[SS_SHA256_HEX_SIZE];/* 首次探测捕获的方法字节码聚合 SHA-256 */
+    volatile int captured;               /* 1 = capture_sha 已建立（运行期基线） */
+    volatile int restore_pending;        /* 1 = verify 线程请求 hook 用基线字节顶回（一次性） */
+    volatile int missing_logged;         /* 1 = 已记过 verify.error reason=notLoaded（避免每 tick 刷屏） */
+    volatile long long probe_count;      /* 已探测次数 */
+    volatile long long drift_count;      /* 检测到 drift 次数 */
+    volatile long long restore_count;    /* hook 实际用基线字节恢复的次数 */
+} ss_baseline_entry;
 
 /* ---- agent 全局状态 ------------------------------------------------------ */
 typedef struct ss_agent_state {
@@ -161,6 +199,16 @@ typedef struct ss_agent_state {
     volatile long long watchdog_failures; /* M5：watchdog retransform 失败次数 */
     volatile long long watchdog_reapplies;/* M5：hook 里直接回放缓存补丁字节次数（patch.reapply） */
     volatile int watchdog_thread_started; /* 1 = watchdog agent 线程已启动（只启动一次） */
+    volatile long long baseline_entries;  /* M-E：已加载的基线条目数（成功校验的） */
+    volatile long long baseline_rejects;  /* M-E：基线条目被拒（文件不可读/SHA 不符）次数 */
+    volatile long long verify_ticks;      /* M-E：verify 线程执行 tick 数 */
+    volatile long long verify_probes;     /* M-E：成功探测（指纹已计算）的类次数 */
+    volatile long long verify_drifts;     /* M-E：检测到 drift 的类次数 */
+    volatile long long verify_errors;     /* M-E：探测失败次数（能力缺失/取字节失败等） */
+    volatile long long verify_restores;   /* M-E：restore.done ok=1 次数 */
+    volatile long long verify_restore_failures; /* M-E：restore.fail 次数 */
+    volatile long long restore_applied;   /* M-E：hook 里真正用基线字节替换的次数（restore.apply） */
+    volatile int verify_thread_started;   /* 1 = verify agent 线程已启动（只启动一次） */
     unsigned int caps_class_hook : 1;        /* can_generate_all_class_hook_events */
     unsigned int caps_retransform : 1;       /* can_retransform_classes */
     unsigned int caps_redefine : 1;          /* can_redefine_classes */
@@ -175,6 +223,8 @@ extern ss_agent_state g_ss;
 extern ss_options g_ss_opts;
 extern ss_patch_entry g_ss_patches[SS_MAX_PATCH_ENTRIES];
 extern int g_ss_patch_count;
+extern ss_baseline_entry g_ss_baseline[SS_MAX_BASELINE_ENTRIES];
+extern int g_ss_baseline_count;
 
 #ifdef __cplusplus
 }

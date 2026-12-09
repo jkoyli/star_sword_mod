@@ -1,8 +1,13 @@
 # tools/jvmti-attach — 进程外 JVMTI / agent attach 器（M0）
 
 纯 JDK 的**进程外 attach 工具**：发现目标 JVM → （可选）等目标进程重启/启动就绪的握手标记 →
-用 JVM 的 native agent 机制加载平台库；native 不可用时按 `--fallback` 降级到 java agent。
+用 JVM 的 native agent 机制加载平台库；native 不可用时按 `--fallback` 降级到 java agent →
+（可选）`--watch` 有限窗口崩溃回退 / `--supervise` 常驻监护 + 换 PID 自动重附。
 **不依赖 mod、不依赖具体游戏、不新增第三方依赖。**
+
+> **P1 新增（2026-12-09）**：`--supervise`（注入成功后常驻监护，目标换 PID 自动重附，耗尽 exit 8）、
+> `--marker-optional` / `--marker-wait <秒>`（等标记超时后仍注入，同一脚本可同时跑 client/server）。
+> 两者不传时行为与旧版**逐行一致**。
 
 > 工具是**通用方法**：不内置任何目标进程/目标模组的类名、方法名、属性名或字节指纹。
 > 目标与"就绪标记"全部由运行者通过命令行（或外部脚本/配置）显式声明。
@@ -25,7 +30,7 @@
 ```
 tools/jvmti-attach/
 ├─ src/starsword/attach/
-│  ├─ StarSwordAttach.java   主流程：延迟/发现（可选 --wait-target 常驻等待） → 等待标记&跟随 PID → 加载（native 优先，java 回退）→（可选）--watch 崩溃监护 → 退出码
+│  ├─ StarSwordAttach.java   主流程：延迟/发现（可选 --wait-target 常驻等待） → 等待标记&跟随 PID（--marker-optional 可超时后继续）→ 加载（native 优先，java 回退）→（可选）--watch 崩溃监护 / --supervise 常驻监护+换 PID 重附 → 退出码
 │  ├─ AttachApi.java         com.sun.tools.attach.VirtualMachine 的反射封装（缺 jdk.attach 时可诊断）
 │  ├─ AttachOptions.java     命令行解析 + 用法/退出码文本
 │  ├─ AttachLog.java         独立日志（控制台 + UTF-8 文件，不写游戏日志）
@@ -112,6 +117,16 @@ $jdk = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 & "$jdk\bin\java" -cp tools/jvmti-attach/build/classes starsword.attach.StarSwordAttach `
     --match "<process-match>" --wait-target 300 --interval 200 `
     --lib C:\path\to\starsword_jvmti.dll --log .\starsword-attach.log
+
+# 7) 同一脚本同时跑 client/server：等标记最多 20s，超时也注入（默认行为不变：超时仍 exit 3）
+& "$jdk\bin\java" -cp tools/jvmti-attach/build/classes starsword.attach.StarSwordAttach `
+    --match "<process-match>" --marker SOME_READY_PROP=1 --marker-optional --marker-wait 20 `
+    --lib C:\path\to\starsword_jvmti.dll --log .\starsword-attach.log
+
+# 8) 常驻监护：注入成功后目标崩溃/重启换 PID → 自动找回新 PID 重新注入（最多 --max-restarts 次）
+& "$jdk\bin\java" -cp tools/jvmti-attach/build/classes starsword.attach.StarSwordAttach `
+    --match "<process-match>" --supervise --max-restarts 5 --timeout 120 --interval 500 `
+    --lib C:\path\to\starsword_jvmti.dll --log .\starsword-attach.log
 ```
 
 > **就绪标记是通用的**：`--marker <属性名>` = "该属性出现即可"；`--marker <属性名>=<值>` =
@@ -129,14 +144,17 @@ $jdk = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 | `--marker <属性[=值]>` | **无（立即 attach）** | 等目标系统属性出现/等于期望值后再注入；只给属性名 = "存在即可" |
 | `--marker-prop <名>` | — | `--marker <名>` 的等价旧写法（保留兼容） |
 | `--marker-value <值>` | — | `--marker <名=值>` 的等价旧写法（需配合 `--marker/--marker-prop`） |
-| `--timeout <秒>` | `300` | 等待标记的总上限；别名 `--attach-timeout` |
+| `--marker-optional` | off | **等标记超时后仍然注入**（默认关 = 超时 exit 3，旧行为不变）。上限用 `--timeout`，可用 `--marker-wait` 单独覆盖；超时打 WARN `marker.timeout action=continue` 后继续 attach/加载。需要配合 `--marker`（否则参数错误 exit 2） |
+| `--marker-wait <秒>` | 未指定（用 `--timeout`） | 等标记的上限（`0..86400`），**隐含 `--marker-optional`**；`0` = 不等、直接注入。需要配合 `--marker` |
+| `--timeout <秒>` | `300` | 等待标记的总上限（`--marker-wait` 未指定时也用它）；`--supervise` 时表示"等新 PID 出现"的上限；别名 `--attach-timeout` |
 | `--interval <毫秒>` | `1000` | 轮询间隔（最小 50）；别名 `--poll-interval` |
 | `--delay <毫秒>` | `0` | attach 前先等待，给"目标重启/启动期"留时间 |
 | `--max-restarts <次数>` | `3` | 等待期最多跟随几次换 PID（0=不跟随） |
 | `--once` | off | 只做一轮：不重试 attach、不轮询标记、不跟随换 PID，失败立即退出 |
 | `--skip-wait` | off | 不等待标记，直接 attach（忽略 `--marker` 配置） |
 | `--probe` | off | 就绪后只打印目标系统属性快照，不加载任何 agent |
-| `--watch <秒>` | `0`（关） | 注入成功后每 ~500ms 轮询目标 PID 持续指定秒数（`0..86400`）：窗口内目标消失/崩溃 → ERROR `watch.died`（`action=abort`）+ exit 7；窗口结束仍存活 → INFO `watch.ok` + exit 0。与 `--once`/`--max-restarts` 并用时监控"最终成功注入的那个 PID"，PID 变化视为 died |
+| `--watch <秒>` | `0`（关） | 注入成功后每 ~500ms 轮询目标 PID 持续指定秒数（`0..86400`）：窗口内目标消失/崩溃 → ERROR `watch.died`（`action=abort`）+ exit 7；窗口结束仍存活 → INFO `watch.ok` + exit 0。与 `--once`/`--max-restarts` 并用时监控"最终成功注入的那个 PID"，PID 变化视为 died。**与 `--supervise` 互斥** |
+| `--supervise` | off | 注入成功后**不退出**，常驻监护：目标 PID 死亡 → 轮询 `VirtualMachine.list()` 按 displayName/`--match` 找回新 PID → 自动重新 attach + 注入。重附次数受 `--max-restarts` 限制、找回新 PID 的等待上限用 `--timeout`。日志事件统一 `supervise.*`（start/died/wait.try/wait.found/reattach/reattach.ok/reattach.fail/giveup/monitor/stop）。耗尽次数 / 等不到新目标 / `--once` 下目标死亡 → ERROR `supervise.giveup` + **exit 8**；Ctrl+C 由 JVM/控制台决定退出码并打 `supervise.stop`。**与 `--watch`、`--list` 互斥** |
 | `--props-prefix <前缀>` | — | probe 时额外打印该前缀的属性（可重复；不传则打印有限快照） |
 | `--lib <路径或库名>` | 按平台推导 | 存在的路径 → `mode=path`（优先 `loadAgentPath`）；只给库名 → `mode=library`（`java.library.path`） |
 | `--lib-dir <目录>` | — | 在指定目录里按平台文件名推导 native 库 |
@@ -158,10 +176,16 @@ $jdk = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 | `4` | attach 失败 | 权限不足、self-attach 被拒、`jdk.attach` 缺失/attach provider 不可用 |
 | `5` | native 库加载失败 | 库不存在、架构/位数不符、`Agent_OnAttach` 返回非 0；**且没有成功回退** |
 | `7` | watch 窗口内目标消失 | `--watch` 崩溃回退护栏：注入成功后监护窗口内目标进程崩溃/退出（日志 `watch.died`，`action=abort`）；窗口结束仍存活则照常 `0`（日志 `watch.ok`） |
+| `8` | supervise 无法继续监护 | `--supervise` 结束：`--max-restarts` 耗尽（`supervise.giveup reason=maxRestarts`）、等新 PID 超时（`reason=noTarget`）、`--once` 下目标死亡（`reason=once`）。**与 7 刻意区分**：7 = 有限窗口监护发现崩溃；8 = 常驻监护已无法自动恢复（供外层脚本重启/重跑） |
 
 > 退出码是给脚本看的；人类排查看 `--log` 指定的独立日志文件。日志里**必须**能区分
 > `channel=native mode=path|library` / `channel=java` 与失败原因——不允许"降级了却看起来像成功"。
-> `7` 是唯一一个"注入已经成功、但目标随后在监护窗口内消失"的退出码（供外层脚本重启目标/重新注入）。
+> `7` = "注入已经成功、但目标随后在 **`--watch` 有限窗口**内消失"；`8` = "**`--supervise` 常驻监护**
+> 无法继续（重附次数耗尽 / 等不到新目标）"。两者都表示"注入过、目标后来没了"，但语义不同：
+> 7 是护栏报警，8 是自动恢复失败。
+> **Ctrl+C 不映射为 7/8**：控制台中断的退出码由 JVM/操作系统决定（Windows 常为 `0xC000013A`，
+> POSIX 常为 `130`），工具只能保证日志先写出 `supervise.stop reason=console`。脚本要判断
+> "人为中断"请看日志/控制台信号，不要依赖固定退出码。
 
 ## 6. 目标发现与 PID 跟随
 
@@ -224,6 +248,76 @@ $jdk = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 - 所有日志行本就有 `yyyy-MM-dd HH:mm:ss.SSS` 毫秒时间戳；`wait.target.*` / `attach OK` 行额外带
   `+Xms` 相对启动时间，便于测"目标出现 → attach 成功"的延迟（本机实测该延迟主要来自
   JDK attach 握手本身，`--wait-target` 的发现延迟 ≤ 一个 `--interval`）。
+
+### 6.3 `--supervise` 常驻监护 + 换 PID 自动重附（P1 新增）
+
+**问题**：`--watch` 只是"有限窗口护栏"——窗口内目标崩溃/退出就 exit 7，把"要不要重启目标、
+要不要重新注入"交给外层脚本。若目标会**自我重启**（崩溃/重启换 PID），外层脚本得自己轮询
+`--list`/`--match` 再补一次 attach。`--supervise` 把这件事内建到 attach 器里。
+
+**语义**：
+
+- 只在**注入成功后**进入监护（`--probe` 时是探针成功后）；不传时行为与旧版逐行一致。
+- 每 ~500ms 轮询当前注入的 PID 是否还活着；活着就继续等，**不退出**。
+- PID 死亡 → WARN `supervise.died pid=... aliveMs=... restarts=n/max`，然后每 `--interval` 毫秒
+  重试 `VirtualMachine.list()` 找回"同一个目标"的新 PID（等待上限 `--timeout` 秒）。
+  匹配顺序与"等待标记期 PID 跟随"一致：**原 displayName 完全相等** → 显式 `--match` 子串；
+  只给了 `--pid` 且没有 `--match` 时退回默认候选词匹配（会打 WARN 建议加 `--match`）。
+- 找到新 PID → WARN `supervise.reattach oldPid=... newPid=... restarts=n/max`，用**同一套**
+  `--marker` 等待/跟随语义 + 同一套注入通道（native 优先/java 回退）重新 attach；
+  成功打 INFO `supervise.reattach.ok`，失败打 ERROR `supervise.reattach.fail` 并以 attach/load
+  失败码（3/4/5）退出。
+- 重附次数受 `--max-restarts` 限制（默认 3）：每成功重附一次 +1；下一次目标再死亡时若已用满
+  → ERROR `supervise.giveup reason=maxRestarts ... action=exit` + **退出码 8**。
+- 目标死亡后等不到新 PID → `supervise.giveup reason=noTarget` + **退出码 8**。
+- `--once`（只做一轮）与 supervise 冲突时的语义：目标死亡即 `supervise.giveup reason=once`
+  （不重附）+ 退出码 8。
+- `--supervise` 与 `--watch` **互斥**（`--watch` 是有限窗口、`--supervise` 是常驻，混用语义不明）；
+  与 `--list` 也互斥。参数错误统一 exit 2。
+- **关闭方式**：
+  - 控制台 Ctrl+C → JVM 关闭钩子写 WARN `supervise.stop reason=console pid=... elapsedMs=...`，
+    进程退出码由 JVM/操作系统决定（Windows 常为 `0xC000013A`、POSIX 常为 `130`）；
+  - 目标死亡且无法继续（次数耗尽/等不到新目标/`--once`）→ `supervise.giveup` + exit 8；
+  - 重附本身失败 → attach/load 失败码（3/4/5）。
+- 日志事件全带 `supervise.` 前缀：`supervise.start` / `.died` / `.wait.try` / `.wait.found` /
+  `.reattach` / `.reattach.ok` / `.reattach.fail` / `.giveup` / `.monitor` / `.stop`，
+  全部是既有 `[INFO]/[WARN]/[ERROR]` 行的**消息前缀**，方便 grep 与时间线对齐。
+
+```powershell
+# 注入成功后常驻监护；目标崩溃/重启换 PID 后自动重附，最多 5 次，找新 PID 最多等 120s
+& "$jdk\bin\java" -cp tools/jvmti-attach/build/classes starsword.attach.StarSwordAttach `
+    --match "<process-match>" --supervise --max-restarts 5 --timeout 120 --interval 500 `
+    --lib C:\path\to\starsword_jvmti.dll --log .\starsword-attach.log
+# 期望时间线：supervise.start → (目标崩溃) supervise.died → supervise.wait.try*
+#            → supervise.wait.found → supervise.reattach → supervise.reattach.ok → supervise.monitor
+#            →（再崩溃且次数用满）supervise.giveup reason=maxRestarts → exit 8
+```
+
+### 6.4 `--marker-optional` / `--marker-wait`：等不到标记也注入（P1 新增）
+
+**问题**：`--marker` 的语义是"等到标记才注入"，超时 exit 3。但同一份脚本可能既要跑
+"会设标记的 client"、又要跑"不重启/不设标记的 server"——后者永远等不到标记，脚本只能分叉。
+
+**用法**：`--marker-optional` 打开"超时后仍注入"，上限默认用 `--timeout`；`--marker-wait <秒>`
+单独指定上限（隐含 `--marker-optional`，`0` = 不等、直接注入）。
+
+```powershell
+# 等 READY=1 最多 20s；20s 内没等到也照常注入（日志 marker.timeout action=continue）
+& "$jdk\bin\java" -cp tools/jvmti-attach/build/classes starsword.attach.StarSwordAttach `
+    --match "<process-match>" --marker SOME_READY_PROP=1 --marker-optional --marker-wait 20 `
+    --lib C:\path\to\starsword_jvmti.dll --log .\starsword-attach.log
+```
+
+语义细节：
+
+- 默认（不传这两个参数）**行为完全不变**：标记超时 → ERROR `等待标记超时` + exit 3。
+- 超时后：WARN `marker.timeout pid=... prop=... waitedMs=... action=continue`，继续
+  `--probe`/加载；后续日志与正常路径一致。
+- 超时那一刻如果连 attach 连接都没有了（目标正在退出/已消失）→ 仍按 exit 3 结束
+  （没有可用目标时"继续注入"没有意义，日志会说明）。
+- `--once` 优先于 `--marker-optional`：`--once` 本来就"只读一轮标记、未命中立即 exit 3"。
+- 两者都需要配合 `--marker`（或旧写法 `--marker-prop`/`--marker-value`），否则参数错误 exit 2。
+- 与 `--supervise` 可组合：重附时同样按这套"超时后仍注入"语义走。
 
 ## 7. native 库定位与加载模式（重要实测坑）
 
@@ -322,6 +416,16 @@ tools\jvmti-attach\build.cmd          # 编译 + 自测（推荐）
 | i | 参数契约 | 未知选项 / `--help` / `--marker-value` 缺配套 | exit 2 / exit 0 / exit 2 |
 | j | **`--watch` 崩溃回退** | 短命目标（10s 后自行退出）+ `--watch 40`；长活目标 + `--watch 2`；`--watch` 缺值/`not-a-number`/`86401` | 窗口内死亡：exit 7、日志含 `watch.died`+`action=abort`+`pid`+`aliveMs`；窗口结束存活：exit 0、日志含 `watch.ok`、实际等满窗口；参数非法：exit 2（`--help` 也含 `--watch` 与退出码 7） |
 | k | **`--wait-target` 常驻等待目标出现** | 先起等待进程（`--match <唯一token> --wait-target 30 --interval 200`），确认它已轮询 3 次仍存活后再起 dummy 目标；另测目标已存在、`--once`、等不到目标超时、参数非法 | 目标出现后日志 `wait.target.found at +Xms`、found→attach `<2s`、exit 0；目标已存在首次尝试即命中；`--once` 只扫 1 次后 exit 3；超时 exit 3 + `等待目标出现超时`；非整数 exit 2；`--help` 含 `--wait-target` |
+| l | **P1 新参数契约（离线，不需要 attach）** | 进程内 `AttachOptions.parse` 断言 `--marker-optional`/`--marker-wait`/`--supervise` 解析与隐含关系；`StarSwordAttach.superviseGiveUpReason` 状态机纯函数；CLI 参数错误（缺 `--marker`/非整数/越界/`--supervise`+`--watch`/`--supervise`+`--list`）；`--help` | exit 2 且错误信息含"配合"/"需要整数"/"超出范围"/"不能同时使用"；`--help` 含 `--supervise`、`--marker-optional`、`--marker-wait`、`supervise.giveup`、退出码 8；状态机返回 null/`maxRestarts`/`once`；`EXIT_SUPERVISE_GIVEUP=8` 且 ≠ `EXIT_WATCH_DIED=7` |
+| m | **`--marker-optional` / `--marker-wait`（跨进程）** | dummy 目标永不设标记 + `--marker READY=1 --marker-optional --marker-wait 2 --probe`；另测目标在 8s 后才设标记、`--marker-wait 1`；对照：同样目标不带 optional | 前两例 exit 0 + 日志 `marker.timeout action=continue` + probe 正常（第二例还要求**没有**"标记命中"）；对照例仍 exit 3 + `等待标记超时` |
+| n | **`--supervise` 常驻监护 + 换 PID 重附（跨进程）** | 目标 A 注入成功后 kill → 起同 displayName 的目标 B → 再 kill B（`--max-restarts 1`）；另测 `--once`、以及死亡后无新目标（`--timeout 2`） | 日志 `supervise.start`/`.died`/`.wait.found`/`.reattach`/`.reattach.ok`/`.monitor`，重附日志含新旧 PID；耗尽 → `supervise.giveup reason=maxRestarts` + **exit 8**（且无 `watch.died`）；`--once` → `reason=once` + exit 8；无新目标 → `reason=noTarget` + `supervise.wait.timeout` + exit 8 |
+
+> **实测基线（2026-12-09，P1 完成时）**：在**普通（非沙箱）Windows 终端**用
+> `cmd /c tools\jvmti-attach\build.cmd` 实跑 → **`自测通过 145 项` + `ATTACH SELFTEST OK` +
+> `[build] SelfTest exit=0`**（含 m) `--marker-optional` 与 n) `--supervise` 的全部跨进程用例）。
+> 其中 l) 的 25 项是纯离线参数/状态机用例，不依赖 attach；m/n 需要能真正跨进程 attach 的终端。
+> 若在受限沙箱/CI 容器里跑，`VirtualMachine.list()` 可能恒空、attach 报"拒绝访问"，
+> 表现是 a/b 起的大量跨进程用例失败——那是环境限制，不是代码回归，请在普通终端复跑。
 
 成功时最后会打印：
 
@@ -371,5 +475,12 @@ M0 把"能 attach、能等对时机、能区分通道、能说清失败"做扎�
   `Agent_OnAttach` 返回什么，看目标侧独立日志。
 - **自动发现可能歧义**：同机多个候选 JVM 同时存在时，工具会打印所有候选并选评分最高的一个；
   生产使用建议显式 `--pid` 或更窄的 `--match`（日志会明确写出选择了谁）。
+- **`--supervise` 的新 PID 匹配靠 displayName/`--match`**：只用 `--pid` 时无法定位重启后的新
+  PID（PID 必然变化），工具会退回默认候选词并打 WARN；目标是"重启后 displayName 稳定"的进程时
+  最可靠，displayName 会变的场景请显式给 `--match <稳定子串>`。
+- **`--supervise` 不会"重启目标"**：它只做"发现新 PID + 重新注入"；拉起目标进程仍是运行者/外层
+  脚本的事（崩溃后目标如果根本不会自动重启，只能得到 `supervise.giveup reason=noTarget` + exit 8）。
+- **`--supervise` 的 Ctrl+C 退出码不由工具控制**：JVM 关闭钩子只能保证日志先写
+  `supervise.stop reason=console`；退出码是 0xC000013A/130 这类系统值，脚本不要把它当 7/8 判断。
 - **通用性**：工具不内置任何目标属性名/类名/路径；目标就绪标记、native 库路径、options 全部由
   运行者声明。不修改目标 JVM 的启动参数/系统属性，也不写游戏日志。

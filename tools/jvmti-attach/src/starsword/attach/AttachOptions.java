@@ -42,6 +42,9 @@ public final class AttachOptions {
     /** --wait-target 允许的最大等待（24 小时）。 */
     public static final long MAX_WAIT_TARGET_SECONDS = 86_400L;
 
+    /** --marker-wait 允许的最大等待（24 小时）。 */
+    public static final long MAX_MARKER_WAIT_SECONDS = 86_400L;
+
     private Integer pid;
     private List<String> matchTokens;
     private Path lib;
@@ -63,6 +66,12 @@ public final class AttachOptions {
     private long watchSeconds = DEFAULT_WATCH_SECONDS;
     /** 常驻等待目标出现在 VirtualMachine.list() 里的上限（秒）；0 = 关闭（候选发现只扫一次）。 */
     private long waitTargetSeconds = DEFAULT_WAIT_TARGET_SECONDS;
+    /** 等待就绪标记超时后仍继续注入（默认关闭，保持旧语义：超时 exit 3）。 */
+    private boolean markerOptional;
+    /** 等待就绪标记的上限（秒）；null = 未显式指定（用 --timeout）。 */
+    private Long markerWaitSeconds;
+    /** 注入成功后常驻监护目标、换 PID 自动重附（默认关闭）。 */
+    private boolean supervise;
     private Path logFile = Paths.get("starsword-attach.log");
     private boolean skipWait;
     private boolean probe;
@@ -121,6 +130,14 @@ public final class AttachOptions {
                     options.once = true;
                     continue;
                 }
+                case "--marker-optional" -> {
+                    options.markerOptional = true;
+                    continue;
+                }
+                case "--supervise" -> {
+                    options.supervise = true;
+                    continue;
+                }
                 default -> {
                     // 需要值的选项走下面统一取值
                 }
@@ -156,6 +173,12 @@ public final class AttachOptions {
                         parseLong("--watch", value, 0L, MAX_WATCH_SECONDS);
                 case "--wait-target" -> options.waitTargetSeconds =
                         parseLong("--wait-target", value, 0L, MAX_WAIT_TARGET_SECONDS);
+                case "--marker-wait" -> {
+                    options.markerWaitSeconds = parseLong("--marker-wait", value,
+                            0L, MAX_MARKER_WAIT_SECONDS);
+                    // 显式给了 --marker-wait 即隐含"超时后仍注入"语义（两种写法等价）
+                    options.markerOptional = true;
+                }
                 case "--log" -> options.logFile = Paths.get(requireNonBlank("--log", value));
                 default -> throw new UsageException("未知选项: " + key);
             }
@@ -165,6 +188,17 @@ public final class AttachOptions {
         }
         if (options.markerValue != null && options.markerProp == null) {
             throw new UsageException("--marker-value 需要配合 --marker 或 --marker-prop 使用");
+        }
+        if (options.markerProp == null && (options.markerOptional || options.markerWaitSeconds != null)) {
+            throw new UsageException("--marker-optional/--marker-wait 需要配合 --marker <属性[=值]> 使用"
+                    + "（没有 --marker 时本来就会立即注入，不需要这两个开关）");
+        }
+        if (options.supervise && options.watchSeconds() > 0L) {
+            throw new UsageException("--supervise 与 --watch 不能同时使用：--watch 是有限窗口的崩溃回退监护"
+                    + "（窗口内目标消失 → exit 7），--supervise 是常驻监护 + 换 PID 自动重附（耗尽 → exit 8）");
+        }
+        if (options.supervise && options.listOnly) {
+            throw new UsageException("--supervise 与 --list 不能同时使用（--list 只列候选后退出）");
         }
         return options;
     }
@@ -304,6 +338,42 @@ public final class AttachOptions {
         return waitTargetSeconds;
     }
 
+    /**
+     * 等待就绪标记超时后是否仍然注入（{@code --marker-optional} / {@code --marker-wait}）。
+     *
+     * <p>默认 {@code false}：marker 等不到 → exit 3（旧行为完全不变）。为 {@code true} 时
+     * 超时只打 WARN 日志 {@code marker.timeout action=continue} 并继续注入，便于同一脚本
+     * 同时跑"有 marker 的目标"和"没有 marker 的目标"。
+     */
+    public boolean markerOptional() {
+        return markerOptional;
+    }
+
+    /**
+     * 显式 {@code --marker-wait} 指定的秒数；{@code null} = 未指定（用 --timeout 作为上限）。
+     */
+    public Long markerWaitSeconds() {
+        return markerWaitSeconds;
+    }
+
+    /**
+     * 等待就绪标记实际上限（秒）：显式 {@code --marker-wait} 优先，否则用 {@code --timeout}。
+     *
+     * <p>只有 {@link #markerOptional()} 为 true 时这个上限才是"超时后继续注入"的语义；
+     * 为 false 时行为与旧版一致（{@code --timeout} 超时 exit 3）。
+     */
+    public long markerWaitLimitSeconds() {
+        if (markerWaitSeconds != null) {
+            return markerWaitSeconds;
+        }
+        return timeoutSeconds;
+    }
+
+    /** 注入成功后是否常驻监护目标、目标换 PID 后自动重附（{@code --supervise}）。 */
+    public boolean supervise() {
+        return supervise;
+    }
+
     public Path logFile() {
         return logFile;
     }
@@ -341,6 +411,10 @@ public final class AttachOptions {
         builder.append(" once=").append(once);
         builder.append(" maxRestarts=").append(maxRestarts);
         builder.append(" watch=").append(watchSeconds).append("s");
+        builder.append(" supervise=").append(supervise);
+        builder.append(" markerOptional=").append(markerOptional);
+        builder.append(" markerWait=").append(markerWaitSeconds == null
+                ? "<未指定，用 timeout>" : markerWaitSeconds + "s");
         builder.append(" waitTarget=").append(waitTargetSeconds).append("s");
         builder.append(" skipWait=").append(skipWait);
         builder.append(" probe=").append(probe);
@@ -381,6 +455,11 @@ public final class AttachOptions {
                 "                         只给属性名 = \"存在即可\"；不传 = 不等待，立即 attach",
                 "  --marker-prop <名>     --marker <名> 的等价旧写法（保留兼容）",
                 "  --marker-value <值>    --marker <名=值> 的等价旧写法（需配合 --marker/--marker-prop）",
+                "  --marker-optional      等标记超时后仍然注入（默认关闭：超时 exit 3）；上限用 --timeout，",
+                "                         可再配 --marker-wait 单独指定；日志 marker.timeout action=continue",
+                "  --marker-wait <秒>     等标记的上限（范围 0.." + MAX_MARKER_WAIT_SECONDS
+                        + "，隐含 --marker-optional）；",
+                "                         不传时用 --timeout；0 = 不等、直接注入",
                 "  --timeout <秒>         等待上限（默认 " + DEFAULT_TIMEOUT_SECONDS + "；别名 --attach-timeout）",
                 "  --interval <毫秒>      轮询间隔（默认 " + DEFAULT_INTERVAL_MILLIS + "，最小 50；别名 --poll-interval）",
                 "  --delay <毫秒>         attach 前先等待（默认 0；给目标重启/启动留时间）",
@@ -397,6 +476,13 @@ public final class AttachOptions {
                 "                         并用时监控\"最终成功注入的那个 PID\"：PID 变化/进程消失都算 died",
                 "                         窗口内目标消失 → 日志 ERROR watch.died（action=abort）+ 退出码 7",
                 "                         窗口结束仍存活 → 日志 INFO watch.ok + 退出码 0",
+                "  --supervise            注入成功后不退出，常驻监护：目标 PID 死亡 → 轮询 --match/--pid 规则",
+                "                         找回新 PID → 自动重新 attach + 注入（每次打 supervise.* 日志）",
+                "                         已重附次数受 --max-restarts 限制（默认 " + DEFAULT_MAX_RESTARTS
+                        + "）；找回新 PID 的等待上限用 --timeout",
+                "                         达到上限/等不到新目标 → 日志 ERROR supervise.giveup + 退出码 8",
+                "                         Ctrl+C 退出由 JVM/控制台决定（日志 supervise.stop reason=console）",
+                "                         与 --watch 互斥；--once 时目标死亡即 giveup（不重附）",
                 "",
                 "加载:",
                 "  --lib <路径>           显式指定 native 库（Windows .dll / Linux .so / macOS .dylib）",
@@ -418,7 +504,9 @@ public final class AttachOptions {
                 "  3  找不到目标（PID 不存在/无匹配候选/--wait-target 等待目标出现超时/等待标记超时/跟随次数耗尽）",
                 "  4  attach 失败（权限不足、self-attach 被拒、jdk.attach 缺失或不可用）",
                 "  5  native 库加载失败（库不存在、架构不符、Agent_OnAttach 返回非 0），且未成功回退",
-                "  7  --watch 监护窗口内目标进程消失/崩溃（崩溃回退护栏；与 0/2/3/4/5 不冲突）");
+                "  7  --watch 监护窗口内目标进程消失/崩溃（崩溃回退护栏；与 0/2/3/4/5 不冲突）",
+                "  8  --supervise 结束但未能继续监护：目标死亡且 --max-restarts 耗尽 / 等新目标超时 /",
+                "     --once 下目标死亡（与 --watch 的 7 区分；Ctrl+C 由 JVM/控制台决定退出码）");
     }
 
     /** 参数错误（对应退出码 2）。 */

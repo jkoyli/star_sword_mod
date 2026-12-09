@@ -14,6 +14,7 @@
  *  M1 的"回读校验"放在 Agent_OnAttach / VMInit 之后（见 ss_agent.c）。
  */
 #include "ss_hook.h"
+#include "ss_baseline.h"
 #include "ss_dump.h"
 #include "ss_log.h"
 #include "ss_patch.h"
@@ -252,6 +253,48 @@ void JNICALL ss_class_file_load_hook(jvmtiEnv *jvmti_env,
                 ss_log(SS_LEVEL_WARN, "patch.reject",
                        "seq=%lld mode=%s name=%s expectedOrigSha12=%.12s actualSha12=%.12s refuse=1",
                        seq, mode, dotted, patch->orig_sha, sha);
+            }
+        }
+    }
+
+    /* ---- 2.5) M-E 基线恢复：verify 线程用 restore_pending 标记要恢复的类 ----
+     * 检测（agent 线程里的方法字节码指纹比对）在 ss_verify.c 完成；这里只负责在
+     * retransform 回调中把**基线整类字节**作为 replacement 顶回去（只 Allocate + memcpy，
+     * 不做重转换、不做字节码回读）。
+     * patchdir 条目优先（补丁类由上面的 patch.reapply/patch.apply 管），本分支只处理
+     * 没有可用补丁条目的纯基线类；restore_pending 由 verify 线程置 1、这里消费后清 0。
+     */
+    if (!replaced && is_redefined && patch == NULL && !name_null && name[0] != '['
+        && g_ss_baseline_count > 0) {
+        ss_baseline_entry *base = ss_baseline_find(name_slash);
+
+        if (base != NULL && base->usable && base->restore_pending) {
+            jvmtiError berr = JVMTI_ERROR_NONE;
+            unsigned char *mem = NULL;
+
+            berr = (*jvmti_env)->Allocate(jvmti_env, (jlong)base->bytes_len, &mem);
+            if (berr == JVMTI_ERROR_NONE && mem != NULL
+                && new_class_data != NULL && new_class_data_len != NULL) {
+                memcpy(mem, base->bytes, base->bytes_len);
+                *new_class_data = mem;
+                *new_class_data_len = (jint)base->bytes_len;
+                replaced = 1;
+                base->restore_pending = 0;
+                (void)ss_atomic_inc64(&base->restore_count);
+                (void)ss_atomic_inc64(&g_ss.restore_applied);
+                {
+                    long long rc = base->restore_count;
+                    if (rc <= 10 || (rc % 100) == 0) {
+                        ss_log(SS_LEVEL_INFO, "restore.apply",
+                               "seq=%lld mode=%s name=%s len=%ld baselineSha12=%.12s "
+                               "restoreCount=%lld",
+                               seq, mode, dotted, (long)base->bytes_len,
+                               base->expected_sha, rc);
+                    }
+                }
+            } else {
+                ss_log(SS_LEVEL_ERROR, "restore.apply.failed",
+                       "seq=%lld name=%s err=%d action=keepOriginal", seq, dotted, (int)berr);
             }
         }
     }

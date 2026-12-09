@@ -1,10 +1,10 @@
 # 交接文档：JVMTI + native 通道（2026-12-08 第三轮：P0 / M3 早注入完成）
 
-> 给下一个会话：**M4/M5（jniops / watchdog / --watch）已完成离线 e2e；P0（M3 早注入闭环）已在真机完成
-> 方法层 + 行为层验收**（版本 `0.2.0-m4m5`）。**下一轮主线：客户端实机做完整行为级验收（pig2mod 在专用服
-> 启动链路不兼容，详见 §8.1 执行状态）→ P1（isOtherMOD 残余反制 / M5 真机 / --supervise / marker 可选化）
-> → native 攻击面 A1–A3**。完整路线与实测结论见 §8。
-> 先读本页 §0–§4，再按 §5 跑回归、§6 看真机操作、§7 看坑、§8 接任务。
+> 给下一个会话：**M0–M5 机制全部完成；M-A 混合通道已在客户端实机闭环（C7，pig2 关/开均 PASS）；
+> ext2/ext3 补丁集已收敛到 5 类/11 方法并在实机验证；P1（`--supervise`/`--marker` 可选化/M5 redefine）已完成；
+> 下一步是 M-E-a（基线/检测/恢复，进行中）→ 分发形态（E6 env premain）→ A1–A3 native 攻击面**。
+> **先读 §13 + §14（最新进展与结论）**，再按 §5 跑回归、§7 看坑；§8–§12 是历史路线与评估，仍有效但部分结论已被
+> §14.2 修正（尤其 §8.2 的 redefine 假设、"接受一次重启"路线）。
 
 ---
 
@@ -185,6 +185,9 @@ patchdir/
 
 `--pid/--list/--match`、`--marker <属性[=值]>`（无默认=立即）、`--timeout/--interval/--delay/--max-restarts/--once`、
 `--probe [--props-prefix]`、`--lib <路径或库名>`、`--lib-dir`、`--lib-options`、`--java-agent-jar/--agent-options/--fallback`、`--log`。
+**2026-12-09 新增**：`--supervise`（注入后监护，目标死亡→发现新 PID→自动重附；giveup 退出码 **8**，与 `--watch` 的 7 区分）、
+`--marker-optional` / `--marker-wait <秒>`（等标记超时后**仍注入**，`marker.timeout action=continue`；`--marker-wait` 隐含 optional）。
+自测基线 **145 项**（非沙箱终端实测全绿；需要真实 attach 的用例在受限上下文会失败，属环境限制）。
 
 ### 3.5 离线 patch 工具
 
@@ -214,12 +217,12 @@ spec 行：internalName TAB kind(boolean|int) TAB value TAB methodName TAB metho
 
 ## 5. 一键回归（本机，全部 exit 0；数字是当前基线）
 
-> **2026-12-09 Phase 0 更新**（工程债清理 + 基线重定）：
-> - attach 自测基线由 78 → **95 项**（`--wait-target` 系列新增；本文旧稿误写 78）。
-> - **跨进程用例（attach / --wait-target / 真机）不能在 DSH 沙箱内跑**：沙箱会拒绝对其它进程的
->   `VirtualMachine.attach`（"拒绝访问"）、且 `VirtualMachine.list()` 看不到共享 hsperfdata；表现是
->   `ATTACH SELFTEST FAILED` 且 `wait.target.try #N candidates=0`——这是环境限制，不是代码回归。
->   需要在普通（非沙箱）终端复跑。
+> **2026-12-09 晚 最终基线**（本机，Lead 在 danger-full-access 会话实测）：
+> attach **145** / patch **1935** / selfcheck **421** / M0 **19** / M2 **40** / dump **24** / check **11** /
+> jniops **66** / watchdog **92**（5 用例，attach 与 startup 两种注入模式均 92）/ **verify(M-E-a) 77**（4 用例，两种注入模式）。
+> 跨进程用例（attach / `--wait-target` / 真机）在**受限于 attach 的上下文**（含部分子代理会话）仍会失败
+> （`VirtualMachine.attach` 拒绝访问、`list()` 恒空）——这是环境限制，不是代码回归；在 unrestricted 会话可全绿。
+> （旧稿数字：attach 78/95、patch 1866、selfcheck 330/344/356、jniops 45、watchdog 32。）
 > - 新增 **`gradlew stageNative` / `distJar`**：DLL 自动打进 jar 资源，产出 `dist/star_sword_mod-<ver>.JAR`
 >   （大写扩展名，源为 `reobfJar` 生产包）+ `.sha256` 记录。**不要再手工 `jar --update`**。
 > - `tools/agent-channel-selftest.ps1` 已接入 `HybridChannelSelfTest` / `NativeLibExtractionSelfTest`
@@ -227,15 +230,16 @@ spec 行：internalName TAB kind(boolean|int) TAB value TAB methodName TAB metho
 > - 新增 `tools/mc-client-verify.ps1`（客户端一键：mods 备份/部署/启动/日志监控/证据/自动恢复）。
 
 ```powershell
-cmd /c tools\jvmti-attach\build.cmd                                                      # ATTACH SELFTEST OK（95 项，需非沙箱）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1            # PATCH SELFTEST OK（1866 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1 # SS_JYMTI SELFCHECK OK（330 项）
+cmd /c tools\jvmti-attach\build.cmd                                                      # ATTACH SELFTEST OK（145 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1            # PATCH SELFTEST OK（1935 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1 # SS_JYMTI SELFCHECK OK（421 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m0-selftest.ps1     # M0（19 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m2-selftest.ps1     # M2（40 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-dump-selftest.ps1   # DUMP（24 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-check-selftest.ps1  # CHECK（11 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-jniops-selftest.ps1 # JNIOPS（45 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1 # WATCHDOG（32 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-jniops-selftest.ps1 # JNIOPS（66 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1 # WATCHDOG（92 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1  # M-E（77 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest.ps1      # AGENT CHANNEL SELFTEST OK（含 hybrid/extraction/dist jar）
 # 构建 + 分发产物（DLL 自动内嵌，输出 dist/<ver>.JAR + .sha256）：
 $env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'; .\gradlew.bat distJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle
@@ -490,10 +494,17 @@ pig2mod 装好后，用 jniops TSV（按 PROTOCOL §4.6 的 ref 链）做两件�
 ### 8.2 P1（M3 之后，按需）
 
 > **本轮已做**：`PatchTool` 新增 spec `kind=void`（方法 Code → 单条 `return` 的空实现；
-> 拒绝 `<init>/<clinit>`、descriptor 必须 `)V`），`PATCH SELFTEST OK` 由 1797 → **1866 项**。
-> 因此 `MyLib2.checkForgeVersion()V` / `MyHelper.unregisterEventSubscriptionByOtherBadMOD()V` 这类
-> void 反制方法现在可直接空实现（但注意版本门补丁要求 attach 早于 `MyLib2.<clinit>`，窗口约 1 s）。
-> 其余 P1（M5 真机 defineClasses 覆盖、`--supervise`、`--marker` 可选化）尚未做。
+> 拒绝 `<init>/<clinit>`、descriptor 必须 `)V`），`PATCH SELFTEST OK` 由 1797 → **1866**，
+> 后续新增 `kind=identity`/`null` → **1935 项**。
+> **2026-12-09 晚 P1 全部完成**：
+> - **M5 redefineClasses 覆盖路径**：离线 e2e 新增 5 用例（retransform on/off + redefine control/on/off），
+>   `WATCHDOG` 自测 32 → **92 项**，startup 与 attach 两种注入模式实测全绿。**实测修正**：JDK17 HotSpot 上
+>   `Instrumentation.redefineClasses` **会经过 ClassFileLoadHook**，`patch.reapply` 同步顶回 → 不存在
+>   "redefine 期间行为短暂变回原值"的窗口（watchdog 关闭时同样成立）；对"redefine 绕过 hook 的 VM"
+>   保留 watchdog 下一周期恢复的自动断言分支。
+> - **`--supervise`**（注入后监护换 PID 重附，giveup→退出码 8）与 **`--marker-optional`/`--marker-wait`**
+>   （等标记超时仍注入）已实现，attach 自测 95 → **145 项**（非沙箱实测全绿）。
+> - `PatchTool kind=void` 证据见 `_research/04-证据/logs/2026-12-08-真机-M3-pig2mod早注入与补丁.md`。
 
 - **PatchTool 扩展 spec kind**：`void`（空方法体），可选 `object:null`/字符串常量。这样
   `MyHelper.unregisterEventSubscriptionByOtherBadMOD`、`MyLib2.killOtherXform*`、
@@ -1135,6 +1146,80 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
 > - 写作用域外残留：`docs/jvmti-native.md`（5 行，由 task-25 处理）；`docs/borrowed-from-stardome-editor.md`
 >   属另一条并发线（文件名即他模组名），**本线不动，交该线/用户决定是否迁到 `_research`**。
 > - `docs/handover-*.md` / `docs/review-*.md` 例外保留历史证据引用（见上）。
+
+---
+
+## 14. 2026-12-09 晚（第二轮）· M-A 闭环 / ext3 最小集 / M5 redefine / attach P1 / 重启停滞根因
+
+> 本轮由 Lead + 智能体团队（attach-p1 / native-m5 / patch-convergence / m-e-a）执行；工作区除本轮改动外已提交
+> （基线提交 `7a7c1d1`）。共享任务板：task-1（attach P1）✅、task-2（M5 redefine）✅、task-3（ext3 收敛）✅、
+> task-4（M-E-a）进行中。
+
+### 14.1 已完成并实测
+
+| 项 | 结果 | 证据/产物 |
+| --- | --- | --- |
+| **M-A 混合通道闭环（C7）** | ✅ pig2 关/开两种会话：产品路径 `native` helper exit=0 → `NATIVE_ACTIVE` → **`方法层通道 -> NATIVE + Java 钩子（hybrid…）`**；Java agent 7 类 retransform + watchdog 启动；pig2-on **in-world +153 s / alive +194 s / overlay 逐帧 / 0 crash / 无自重启** | `_research/04-证据/logs/2026-12-09-客户端-C7-混合通道.md`；会话 `C:\mcv\client\evidence\20261209-C7-pig2off-hybrid`、`…-C7-pig2on-inworld` |
+| **ext2→ext3 最小集收敛（实机）** | ✅ **5 类 / 11 方法**（ext 核心 9 行 + `MyMixin.editClassNodeMethods/editMethods`）：`patch.load` 5 类、`patch.apply` 全成功、`patch.reapply` refuse=0、`patch.reject`=0；回读两方法 len=1 `b1`；**Entity=184,202 B**；A-only lost=8（与 ext2 三组逐条相同的 hash/序号 artifacts）；结构未被劫持 | `_research/06-工具与代码/jvmti-对抗验收/E2-patchdir-ext3-mixin-min.tsv` + `native/patch/build/e2-candidates/patchdir-ext3-mixin-min`；证据 `…-E2-扩展补丁集.md` §9 |
+| **M5 redefineClasses 覆盖路径** | ✅ WATCHDOG 自测 32→**92 项**（5 用例：retransform on/off、redefine control/on/off；`-Injection attach|startup` 两种模式均实测 92/92）。**实测修正**：JDK17 HotSpot 上 redefine **会经过 CFH**，`patch.reapply` 同步顶回 → 无 transient 窗口 | `native/starsword_jvmti/selftest/run-watchdog-selftest.ps1`、`TamperAgent.java`（v2 双入口）、`README.md` §11.7/§13.7 |
+| **attach P1** | ✅ `--supervise`（监护换 PID 重附，giveup→退出码 8）+ `--marker-optional/--marker-wait`（超时仍注入）；自测 95→**145 项**（非沙箱 Lead 实测全绿，含新跨进程用例） | `tools/jvmti-attach/`（4 文件） |
+| **重启停滞根因（新发现）** | ✅ 线程栈定位：对手判脏自重启后，其 java-agent transformer 在 `MyCheck$C.dec`（`Cipher.getInstance`）**自旋**（31 s 内 19.75 s CPU）卡住 jerotesvillage 模组构造 → ModLoader 永不完成；另有 `MyHelper.preventForgeEventAttack` 线程自旋。**与本模组无关（mod 日志未开始写）** | `_research/04-证据/logs/2026-12-09-客户端-C7-混合通道.md` §3/§3.1；归档 `_research/04-证据/dumps/2026-12-09-restart-stall/` |
+| **离线基线（本机）** | attach **145** / patch **1935** / selfcheck **356** / M0 **19** / M2 **40** / dump **24** / check **11** / jniops **66** / watchdog **92** | 见 §5 |
+| **M-E-a（基线/检测/恢复）** | ✅ **本轮完成**：native 新增 `baselinedir`/`verify`/`restore`（协议 **v0.3.0-me**）；`verify` 周期 `GetBytecodes` 方法字节码多重集指纹 vs 首探捕获基线，drift 时 `RetransformClasses` + hook 回放基线整类字节；事件 `baseline.*`/`verify.*`/`restore.*`；**自测 77 项（4 用例，startup/attach 两种模式）**；实测恢复延迟 **454 ms @ verify=500**；watchdog 92 项无回归。已知限制：方法体粒度、不跨重启、字段级不在闭环 | `native/starsword_jvmti/selftest/run-verify-selftest.ps1`；`PROTOCOL.md` §4.8；`README.md` §11.8 |
+| **dist 产物** | 若 DLL 变更需 `gradlew distJar` 重建（M-E-a 后 DLL 163,673 B / sha `91818167…`） | `dist/star_sword_mod-2.3.30.JAR` + `.sha256` |
+
+### 14.2 关键新结论
+
+1. **M-A 交付形态成立**：`.JAR`（大写扩展名躲对手扫描）+ 内嵌 DLL 自提取自附加 + native 反腐蚀 + hybrid Java 钩子，
+   在对手在场的客户端里稳定工作（C7-on 完整 PASS）。唯一人工项：星辉剑打 Flashfur 断根观感（用户侧）。
+2. **mixin 剥离可用最小集关闭**：5 类/11 方法即可（比 ext2 少 4 方法，改动面更小）。"扫描端"与"Mixin 编辑端"断任一端都生效；
+   本轮选更小的编辑端。
+3. **`redefineClasses` 在本机 VM 上不是 watchdog 的下一个周期兜底项**：hook 第一层就同步拦截（watchdog 关也成立）。
+   → 交接 §8.2 旧表述已修正；watchdog 仍是对"绕过 hook 的 VM"的兜底。
+4. **"接受一次重启"分发路线在本对手版本下不可行**：f07 的 provider 计数判脏在本 mod 集下恒触发
+   （非白名单 `changyuanfazheService`），重启后对手 transformer 自旋卡死。
+   → **分发首选 E6 env premain（`JAVA_TOOL_OPTIONS` + 路径含 compat 片段）或外部早注入 patcher**；
+   所有 `-Scenario adversary` 实机轮**必须显式** `-ExtraJvmArgs "-DPig2.hukkatsu=true"`（harness 不再内置；ext3 报告命令已修正）。
+5. **`-DPig2.hukkatsu=true` 是"实验/分发的前提开关"而非可选优化**：不传则 +10~12 s 必重启（现在已知重启会卡死）。
+
+### 14.3 现场状态（本轮结束时）
+
+- 客户端未运行；mods 已由 harness 自动恢复（`C:\mcv\mods-archive\mc-client-verify-20261209-*` 为各轮备份）；
+  服务端未触碰（`mcserver status = not running` 未变）。
+- `dist/star_sword_mod-2.3.30.JAR` 已随 M-E-a 重建：**2,248,964 B**、jar sha256 `04752653…e9b3b5`、
+  内嵌 DLL sha256 `91818167…6acd`（163,673 B，协议 0.3.0-me）；`dist/star_sword_mod-2.3.30.sha256` 同步更新。
+- 工作区未提交改动（本轮）：`tools/jvmti-attach/*`（4 文件）、`native/starsword_jvmti/*`（M5 redefine + **M-E-a**：
+  `ss_baseline.*`/`ss_verify.*`/`ss_hook.c`/`ss_options.*`/`ss_types.h`/`ss_agent.c`/`ss_util.*` + `PROTOCOL.md`/`README.md`/
+  `selftest/*`/`selfcheck.ps1`）、`_research/`（5 个证据/分析文件 + 1 个 restart-stall dump 目录）、
+  `docs/{jvmti-native,handover-*}.md`、`native/README.md`、`dist/*`。
+
+### 14.4 下一轮（按优先级）
+
+1. **M-E-a 收尾已完成** → 下一项 **M-E-b**（结构/事件不变量：`Launcher.launchPlugins`/`transformStore`/事件订阅数基线化 + 恢复）
+   或 **真机 E4**（人为篡改→恢复时延/次数、30 min 长跑误报/开销）。
+2. **Phase 2 分发工程化（E6 env premain / 外部 patcher）**：
+   - E6 路径已有 `tools/starsword-premain-setup.ps1` + `docs/e6-env-premain-deployment.md`；agent jar 已有 `Premain-Class`，
+     但**"premain 如何带 patchdir 注入 native agent"尚未工程化**（当前 agent jar 不含 DLL，premain 只装 Java 钩子）；
+     下一步要么 premain 触发 helper 加载 DLL（需定位 DLL：config 路径/从 mods `.JAR` 提取），要么走外部 patcher。
+   - 注意本环境必须 `-DPig2.hukkatsu=true`（或用户侧等价开关）才能避免重启卡死。
+3. **ext3 下一刀（可选）**：`E2-patchdir-ext3-mixin-min-single.tsv`（仅 `editClassNodeMethods` 单方法）实机对照，
+   预期与 11 方法一致（分析见 `E2-ext3-min-analysis.md` §6）。
+4. **distJar 重建**（本轮已随 M-E-a 执行：新 DLL 自动内嵌 + `agent-channel-selftest` 复跑）。
+5. **A1–A3 native 攻击面**（§8.4，双通道；A1 调度器 / A2 句柄集合 / A3-L5 原语包）。
+6. **用户人工验收项**：pig2 开 + 2.3.30，进世界后星辉剑打 Flashfur 验断根；观察面板文字/闪电是否恢复。
+
+### 14.5 给下一个会话的第一组命令
+
+```powershell
+git status --short
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1            # 421 项
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1 # 92 项
+cmd /c tools\jvmti-attach\build.cmd                                                                 # 145 项（需可 attach 的上下文）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1   # M-E（77 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1                      # 1935 项
+# 客户端（需 unrestricted；pwsh 管道禁止，用文件重定向）：
+# -Scenario adversary -AdversaryJarRegex '<runner-regex>' -ExtraJvmArgs "-DPig2.hukkatsu=true" ...
+```
 
 
 

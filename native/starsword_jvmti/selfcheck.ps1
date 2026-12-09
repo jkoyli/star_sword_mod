@@ -79,6 +79,8 @@ $requiredFiles = @(
     'src/ss_hook.h',   'src/ss_hook.c',
     'src/ss_jniops.h', 'src/ss_jniops.c',
     'src/ss_watchdog.h','src/ss_watchdog.c',
+    'src/ss_baseline.h','src/ss_baseline.c',
+    'src/ss_verify.h',  'src/ss_verify.c',
     'src/ss_agent.c',
     'selftest/README.md',
     'selftest/run-m0-selftest.ps1',
@@ -86,6 +88,7 @@ $requiredFiles = @(
     'selftest/run-check-selftest.ps1',
     'selftest/run-jniops-selftest.ps1',
     'selftest/run-watchdog-selftest.ps1',
+    'selftest/run-verify-selftest.ps1',
     'selftest/src/starsword/selftest/DummyMain.java',
     'selftest/src/starsword/selftest/Sample.java',
     'selftest/src/starsword/selftest/SampleAux.java',
@@ -131,7 +134,7 @@ $textFiles = @('CMakeLists.txt', 'README.md', 'PROTOCOL.md', 'build-win.ps1', 'b
     'selfcheck.ps1', 'selftest/README.md', 'selftest/run-m0-selftest.ps1',
     'selftest/run-m2-selftest.ps1', 'selftest/run-dump-selftest.ps1',
     'selftest/run-check-selftest.ps1', 'selftest/run-jniops-selftest.ps1',
-    'selftest/run-watchdog-selftest.ps1')
+    'selftest/run-watchdog-selftest.ps1', 'selftest/run-verify-selftest.ps1')
 foreach ($rel in $textFiles) {
     $null = Read-TextStrict $rel
 }
@@ -511,20 +514,20 @@ Check ($readme -match 'SS_JYMTI JNIOPS SELFTEST OK') 'README 说明 JNIOPS 真�
 Check ($readme -match 'watchdog' -and $readme -match 'patch\.reapply') 'README 说明 M5 watchdog 与 patch.reapply 回放'
 Check ($readme -match 'SS_JYMTI WATCHDOG SELFTEST OK') 'README 说明 WATCHDOG 真实联调期望输出'
 Check ($readme -match '--watch' -and $readme -match 'watch\.died') 'README 说明 attach 崩溃回退 --watch / watch.died'
-Check ($protocol -match 'jnioplayat' -and $protocol -match 'watchdog') 'PROTOCOL options 表含 jniops/jniopsAt/watchdog'
+Check ($protocol -match 'jnioplayat' -and $protocol -match 'watchdog' -and $protocol -match 'baselinedir' -and $protocol -match 'verify' -and $protocol -match 'restore') 'PROTOCOL options 表含 jniops/jniopsAt/watchdog + M-E baselinedir/verify/restore'
 
 Check (($protocol -match 'ts=') -and ($protocol -match 'ERROR\|WARN\|INFO\|DEBUG') -and ($protocol -match 'thread="')) 'PROTOCOL 定义日志行格式'
 Check ($protocol -match 'manifest\.tsv' -and $protocol -match 'origClassSha256Hex' -and $protocol -match 'patchedClassSha256Hex') 'PROTOCOL 定义 manifest.tsv 四列格式'
 Check ($protocol -match 'Agent_OnAttach' -and $protocol -match '返回 0') 'PROTOCOL 给出 attach 成功/失败判据'
 Check ($protocol -match 'can_get_loaded_classes.*无需能力位|无需能力位') 'PROTOCOL 澄清 can_get_loaded_classes 不是能力位'
-Check ($protocol -match '0\.2\.0-m4m5') 'PROTOCOL 标注协议版本与代码版本一致'
+Check ($protocol -match '0\.3\.0-me') 'PROTOCOL 标注协议版本与代码版本一致'
 Check ($protocol -match 'com\.example\.') 'PROTOCOL 示例使用中性占位符（com.example.*）'
 Check ($protocol -match 'sampleprefixes.*空') 'PROTOCOL 说明 sampleprefixes 默认空'
 Check ($protocol -match 'hook\.count') 'PROTOCOL 记录 hook.count（未配置前缀时的 DEBUG 计数）'
-Check ($hText['ss_types.h'] -match '"0\.2\.0-m4m5"') 'ss_types.h 版本号与 PROTOCOL 一致'
+Check ($hText['ss_types.h'] -match '"0\.3\.0-me"') 'ss_types.h 版本号与 PROTOCOL 一致'
 
 # 日志事件名与 PROTOCOL 交叉核对（新增 event 必须写进 PROTOCOL，否则解析器会漏）
-$eventMatches = [regex]::Matches($cAll, '"(?<ev>(?:agent|options|sha256|patch|caps|event|hook|log|classes|retransform|m1|vm|dump|check|jniops|watchdog)\.[a-z0-9._-]+)"')
+$eventMatches = [regex]::Matches($cAll, '"(?<ev>(?:agent|options|sha256|patch|caps|event|hook|log|classes|retransform|m1|vm|dump|check|jniops|watchdog|baseline|verify|restore)\.[a-z0-9._-]+)"')
 $events = @($eventMatches | ForEach-Object { $_.Groups['ev'].Value } | Sort-Object -Unique)
 Check ($events.Count -ge 20) ("提取到 {0} 个日志 event 名（>=20）" -f $events.Count)
 $missingEvents = @()
@@ -830,6 +833,102 @@ Check ($tamper -match 'retransformClasses') 'TamperAgent 用 retransformClasses 
 Check ($tamperAttach -match 'VirtualMachine\.attach' -and $tamperAttach -match 'loadAgent') 'TamperAttachMain 用 Attach API loadAgent 加载 tamper agent'
 Check ($wdTarget -match 'READY' -and $wdTarget -match 'STATE GUARD') 'WatchdogTargetMain 打印 READY/RESULT/STATE 供外部断言'
 Check ($selfTestReadmeText -match 'WATCHDOG' -and $selfTestReadmeText -match 'patch\.reapply') 'selftest/README 说明 WATCHDOG 用例与 patch.reapply 断言'
+# M5 redefine 覆盖路径（2026-12-09 新增）：tamper 用 Instrumentation.redefineClasses 覆盖已补丁方法
+Check ($tamper -match 'redefineClasses' -and $tamper -match 'ClassDefinition') 'TamperAgent 用 Instrumentation.redefineClasses 覆盖已补丁类（ClassDefinition）'
+Check ($tamper -match 'premain' -and $tamper -match 'agentmain') 'TamperAgent 同时支持 -javaagent 启动期（premain）与 attach（agentmain）两种加载方式'
+Check ($tamper -match 'mode=retransform|"retransform"\.equals' -and $tamper -match 'redefine') 'TamperAgent 支持 mode=retransform / mode=redefine 两条覆盖路径'
+Check ($tamper -match 'marker' -and $tamper -match 'waitForMarker') 'TamperAgent premain 模式等 marker 文件后再篡改（保证先补丁后覆盖的时序）'
+Check ($runWd -match 'mode=redefine') 'WATCHDOG 联调把 mode=redefine 传给 tamper agent'
+Check ($runWd -match 'redefine-control' -and $runWd -match 'redefine-on' -and $runWd -match 'redefine-off') 'WATCHDOG 联调含 redefine 控制组 + watchdog 开/关三个用例'
+Check ($runWd -match "Injection" -and $runWd -match 'startup' -and $runWd -match 'agentpath') 'WATCHDOG 联调支持 -Injection startup（-agentpath/-javaagent 启动期注入，无需跨进程 attach）'
+Check ($runWd -match 'behaviorAfter=' -and $runWd -match 'redefineSupported=true') 'WATCHDOG 联调断言 redefine 真的执行（behaviorBefore/After + redefineSupported）'
+Check ($runWd -match 'transient' -and $runWd -match 'patch\.reapply') 'WATCHDOG 联调按实测分支断言 redefine 后 transient revert / 同步 patch.reapply 拦截'
+Check ($runWd -match 'Can-Redefine-Classes') 'WATCHDOG 联调的 tamper agent jar 声明 Can-Redefine-Classes'
+Check ($selfTestReadmeText -match 'redefine' -and $selfTestReadmeText -match 'redefineClasses') 'selftest/README 说明 redefine 覆盖路径与断言'
+Check ($readme -match 'redefineClasses' -and $readme -match 'redefine') 'README 说明 M5 redefine 覆盖路径与实测结论'
+
+# ===========================================================================
+# 11.7 M-E 类字节基线 / 周期完整性检测 / 自动恢复 静态契约
+# ===========================================================================
+$blText = $cText['ss_baseline.c']
+if ($null -eq $blText) { $blText = '' }
+$blHeader = $hText['ss_baseline.h']
+if ($null -eq $blHeader) { $blHeader = '' }
+$vfText = $cText['ss_verify.c']
+if ($null -eq $vfText) { $vfText = '' }
+$vfHeader = $hText['ss_verify.h']
+if ($null -eq $vfHeader) { $vfHeader = '' }
+$runVf = Read-Text 'selftest/run-verify-selftest.ps1'
+if ($null -eq $runVf) { $runVf = '' }
+
+# --- 基线加载（ss_baseline）---
+Check (($blText + $blHeader) -match 'ss_baseline_load_dir') 'ss_baseline 提供 ss_baseline_load_dir（agent 初始化期加载）'
+Check ($blText -match 'manifest\.tsv') 'ss_baseline 读取 baselineDir/manifest.tsv'
+Check ($blText -match 'ss_read_file_all' -and $blText -match 'SS_BASELINE_MAX_BYTES') 'ss_baseline 读取基线整类字节并限制单条上限'
+Check ($blText -match 'ss_sha256_hex_of' -and $blText -match 'ss_hex_equal') 'ss_baseline 用 SHA-256 校验基线文件与 manifest 一致'
+Check ($blText -match 'baseline\.load\.reject' -and $blText -match 'shaMismatch') '基线条目不可读/指纹不符被拒绝（只跳过不崩）'
+Check ($blText -match 'baseline\.limit' -and $blText -match 'SS_MAX_BASELINE_ENTRIES') '基线条目数上限 + baseline.limit'
+Check ($blText -match 'ss_baseline_find' -and $blText -match 's_index_slot') 'ss_baseline_find 走 O(1) 哈希索引（hook 热路径可用）'
+Check ($blText -match 'ss_baseline_free' -and $blText -match 'free\(') '基线字节在卸载/释放路径 free'
+Check (($typesText) -match 'SS_MAX_BASELINE_ENTRIES\s+512') '常量 SS_MAX_BASELINE_ENTRIES=512'
+Check ($typesText -match 'typedef struct ss_baseline_entry' -and $typesText -match 'restore_pending' -and $typesText -match 'capture_sha') 'ss_types 定义 ss_baseline_entry（含 restore_pending/capture_sha）'
+
+# --- 周期检测（ss_verify）---
+Check (($vfText + $vfHeader) -match 'ss_verify_start') 'ss_verify 提供 ss_verify_start（agent post-init 调用）'
+Check ($vfText -match 'RunAgentThread') 'verify 用 JVMTI RunAgentThread 起常驻 agent 线程'
+Check ($vfText -match 'ss_sleep_ms') 'verify 用 ss_sleep_ms 周期睡眠（不持锁）'
+Check ($vfText -match 'GetLoadedClasses' -and $vfText -match 'GetClassSignature') 'verify 用 GetLoadedClasses + GetClassSignature 定位基线类'
+Check ($vfText -match 'GetBytecodes' -and $vfText -match 'GetClassMethods') 'verify 用 GetClassMethods + GetBytecodes 计算方法字节码指纹'
+Check ($vfText -match 'ss_vf_fingerprint' -and $vfText -match 'qsort') '方法指纹做排序聚合（与方法返回顺序无关）'
+Check ($vfText -match 'verify\.capture') '首次探测捕获运行期基线（verify.capture）'
+Check ($vfText -match 'verify\.drift' -and $vfText -match 'verify\.tick' -and $vfText -match 'verify\.error') '检测事件 verify.tick/verify.drift/verify.error 已实现'
+Check ($vfText -match 'RetransformClasses' -and $vfText -match 'IsModifiableClass') 'restore 前检查 IsModifiableClass 再 RetransformClasses'
+Check ($vfText -match 'restore\.start' -and $vfText -match 'restore\.done' -and $vfText -match 'restore\.fail') '恢复事件 restore.start/restore.done/restore.fail 已实现'
+Check ($vfText -match 'restore_pending') 'restore 通过 restore_pending 标记交给 hook 替换'
+Check ($vfText -match 'shutting_down') 'verify 线程在 VM 退出（shutting_down）时退出'
+Check ($vfText -notmatch 'SuspendThread|StopThread') 'verify 不使用 SuspendThread/StopThread'
+Check ($vfText -notmatch 'RedefineClasses\s*\(') 'verify 不调用 RedefineClasses（只用 RetransformClasses）'
+Check ($vfText -match 'g_ss_opts\.restore') 'restore=0 时只检测不恢复'
+
+# --- hook 恢复路径 ---
+Check ($hookText -match 'ss_baseline_find' -and $hookText -match 'restore_pending') 'hook 在 retransform 回调里命中 restore_pending 的基线类'
+Check ($hookText -match 'restore\.apply') 'hook 用基线整类字节替换并记 restore.apply'
+Check ($hookText -match 'base->bytes' -and $hookText -match 'Allocate') 'hook 只 Allocate+memcpy 基线字节（不做重活）'
+Check ($hookText -match 'patch == NULL') '补丁条目优先（patch 存在时不走基线恢复，避免互顶）'
+
+# --- options / 接线 ---
+Check ($optText -match 'SS_KEY_BASELINEDIR' -and $optText -match 'SS_KEY_VERIFY' -and $optText -match 'SS_KEY_RESTORE') 'options 解析 baselinedir/verify/restore'
+Check ($optText -match '"baselinedir"' -and $optText -match '"verify"' -and $optText -match '"restore"') 'options key 名 baselinedir/verify/restore 与 PROTOCOL/脚本一致'
+Check ($optText -match 'opts->verify_ms = 0' -and $optText -match 'opts->restore = 1') 'verify 默认 0（关）、restore 默认 1'
+Check ($optText -match 'SS_VERIFY_MIN_MS' -and $optText -match 'SS_VERIFY_MAX_MS') 'verify 范围钳制 500..3600000'
+Check ($typesText -match 'baseline_dir' -and $typesText -match 'verify_ms' -and $typesText -match 'int  restore') 'ss_types 定义 baseline_dir/verify_ms/restore options 字段'
+Check ($cAll -match 'ss_baseline_load_dir\(g_ss_opts\.baseline_dir\)') 'agent 初始化期加载 baselineDir'
+Check ($cAll -match 'ss_verify_start\(g_ss\.jvmti\)') 'agent 在 post-init 阶段启动 verify 线程'
+Check ($cAll -match 'ss_baseline_free\(\)') 'agent 在卸载路径释放基线字节'
+Check ($cAll -match 'baselineEntries=%d' -and $cAll -match 'verifyMs=%d') 'agent.ready 带 baselineEntries/verifyMs/restore 状态'
+Check ($cAll -match 'baseline_entries' -and $typesText -match 'verify_drifts' -and $typesText -match 'restore_applied') 'ss_agent_state 含 M-E 计数器'
+
+# --- selftest 脚本 ---
+Check ($runVf -match 'Start-Process') 'VERIFY 联调用 Start-Process 起外部进程'
+Check ($runVf -match 'baselineDir|baseline\$|baseline\\' -and $runVf -match 'manifest\.tsv') 'VERIFY 联调生成 baselineDir/manifest.tsv'
+Check ($runVf -match 'baselinedir=' -and $runVf -match 'verify=' -and $runVf -match 'restore=') 'VERIFY 联调把 baselinedir=/verify=/restore= 传给 agent'
+Check ($runVf -match 'verify\.drift') 'VERIFY 联调断言 verify.drift'
+Check ($runVf -match 'restore\.done' -and $runVf -match 'restore\.apply') 'VERIFY 联调断言 restore.done/restore.apply'
+Check ($runVf -match 'verify-on' -and $runVf -match 'drift-no-restore' -and $runVf -match 'verify-off' -and $runVf -match 'no-baseline') 'VERIFY 联调含 恢复/只检测/关闭检测/无基线 四组用例'
+Check ($runVf -match 'Can-Retransform-Classes') 'VERIFY 联调的 tamper agent jar 声明 Can-Retransform-Classes'
+Check ($runVf -match "Injection" -and $runVf -match 'startup' -and $runVf -match 'agentpath') 'VERIFY 联调支持 -Injection startup（-agentpath/-javaagent 启动期注入）'
+Check ($runVf -match 'SS_JYMTI VERIFY SELFTEST OK') 'VERIFY 脚本输出 SS_JYMTI VERIFY SELFTEST OK'
+Check ($runVf -match 'mode=retransform') 'VERIFY 联调复用 TamperAgent 的 mode=retransform 覆盖路径'
+
+# --- 文档契约 ---
+Check ($protocol -match '4\.8 类字节基线') 'PROTOCOL 记录 M-E 契约（§4.8）'
+foreach ($ev in @('baseline.load', 'baseline.done', 'verify.start', 'verify.capture', 'verify.tick', 'verify.drift', 'verify.error', 'restore.start', 'restore.apply', 'restore.done', 'restore.fail')) {
+    Check ($protocol -match [regex]::Escape($ev)) ("PROTOCOL 事件表含 {0}" -f $ev)
+}
+Check ($readme -match 'M-E' -and $readme -match 'baselineDir' -and $readme -match 'verify\.capture' -and $readme -match 'restore\.done') 'README 说明 M-E（baselineDir/verify/restore）'
+Check ($readme -match 'SS_JYMTI VERIFY SELFTEST OK') 'README 说明 VERIFY 真实联调期望输出'
+Check ($readme -match '11\.8 M-E') 'README 有 M-E 专门章节（§11.8）'
+Check ($selfTestReadmeText -match 'M-E' -and $selfTestReadmeText -match 'verify\.drift' -and $selfTestReadmeText -match 'restore\.done') 'selftest/README 说明 M-E 用例与断言'
 
 # ===========================================================================
 # 汇总

@@ -36,6 +36,9 @@ enum ss_opt_key {
     SS_KEY_JNIOPSTREPEAT,
     SS_KEY_JNIOPSTREPEATCOUNT,
     SS_KEY_WATCHDOG,
+    SS_KEY_BASELINEDIR,
+    SS_KEY_VERIFY,
+    SS_KEY_RESTORE,
     SS_KEY_COUNT
 };
 
@@ -45,7 +48,7 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "maxperclass", "maxtotal", "selftest", "checkclasses", "checkdelay",
     "jniops", "jnioplayat", "jniopswaitclass", "jniopstries", "jniopsinterval",
     "jniopsrepeat", "jniopsrepeatcount",
-    "watchdog"
+    "watchdog", "baselinedir", "verify", "restore"
 };
 
 /* 把 raw 值两侧的成对双引号去掉（agent options 不是 shell 命令行，但 attach 器可能带引号） */
@@ -132,6 +135,15 @@ void ss_options_defaults(ss_options *opts)
      * 非 0 时单位毫秒，是"对已补丁类做一次 RetransformClasses 校验"的周期。
      */
     opts->watchdog_ms = 0;
+
+    /*
+     * M-E 类字节基线默认**关闭**：baselineDir= 为空 = 不加载基线、不起检测线程。
+     * verify=0 时不周期检测；restore 默认 1（检测到 drift 后用基线字节恢复），
+     * 但只有 baselineDir 非空且 verify 非 0 时才可能触发恢复。
+     */
+    opts->baseline_dir[0] = '\0';
+    opts->verify_ms = 0;
+    opts->restore = 1;
 }
 
 static void ss_opt_record_unknown(ss_options *opts, const char *key)
@@ -422,6 +434,23 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
             }
             opts->watchdog_ms = wd;
         }
+        break;
+    case SS_KEY_BASELINEDIR:
+        /* 基线目录（运行者本地）；空值等价于关闭 */
+        ss_strlcpy(opts->baseline_dir, value, sizeof(opts->baseline_dir));
+        break;
+    case SS_KEY_VERIFY:
+        /* 毫秒，0（关）或 500..3600000；非 0 但过小时钳到下限 */
+        {
+            int vm = ss_parse_int(value, opts->verify_ms, 0, SS_VERIFY_MAX_MS);
+            if (vm > 0 && vm < SS_VERIFY_MIN_MS) {
+                vm = SS_VERIFY_MIN_MS;
+            }
+            opts->verify_ms = vm;
+        }
+        break;
+    case SS_KEY_RESTORE:
+        opts->restore = ss_parse_bool(value, opts->restore);
         break;
     default:
         break;

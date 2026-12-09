@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import starsword.attach.AttachApi;
+import starsword.attach.AttachOptions;
 import starsword.attach.Diag;
 import starsword.attach.StarSwordAttach;
 
@@ -53,6 +54,17 @@ import starsword.attach.StarSwordAttach;
  *   <li>k) {@code --wait-target} 常驻等待目标出现：先起等待进程、再起目标 → 目标一出现就被发现并
  *       attach（日志 {@code wait.target.found at +Xms}，found→attach &lt; 2s）；目标已存在时立即继续；
  *       {@code --once} 只扫一次；超时 exit 3；参数非法 exit 2；{@code --help} 含本选项。</li>
+ *   <li>l) P1 新参数契约（<b>可离线</b>）：{@code --marker-optional}/{@code --marker-wait} 解析与
+ *       隐含关系、{@code --supervise} 解析、{@code --supervise} 与 {@code --watch}/{@code --list}
+ *       互斥、参数错误 exit 2、{@code --help} 含新选项与退出码 8；以及
+ *       {@link StarSwordAttach#superviseGiveUpReason} 状态机纯函数断言。</li>
+ *   <li>m) {@code --marker-optional}/{@code --marker-wait}（跨进程）：目标永不设标记 / 标记晚于
+ *       {@code --marker-wait} 出现 → 超时后仍注入 exit 0 + 日志 {@code marker.timeout action=continue}；
+ *       不带本参数时仍按旧行为 exit 3。</li>
+ *   <li>n) {@code --supervise}（跨进程）：注入成功后常驻监护，目标死亡 → {@code supervise.died} →
+ *       发现新匹配 PID → {@code supervise.reattach.ok} 自动重附；重附次数耗尽 →
+ *       {@code supervise.giveup reason=maxRestarts} + exit 8（与 {@code --watch} 的 exit 7 区分）；
+ *       另测 {@code --once} → giveup reason=once、等不到新目标 → giveup reason=noTarget。</li>
  * </ol>
  *
  * <p>所有子进程都在 finally 里 {@code destroyForcibly}，不留残进程。自测产物（目标控制台日志、
@@ -142,6 +154,12 @@ public final class SelfTest {
                 SelfTest::testWatch);
         runTest("k: --wait-target 常驻等待目标出现（先等待再起目标 / once / 超时）",
                 SelfTest::testWaitTarget);
+        runTest("l: P1 新参数解析 / --help / --supervise 状态机（可离线跑）",
+                SelfTest::testP1Options);
+        runTest("m: --marker-optional/--marker-wait 超时后仍注入（跨进程）",
+                SelfTest::testMarkerOptional);
+        runTest("n: --supervise 常驻监护 + 换 PID 自动重附（跨进程）",
+                SelfTest::testSupervise);
         return 0;
     }
 
@@ -892,6 +910,413 @@ public final class SelfTest {
     }
 
     // ------------------------------------------------------------------
+    // l) P1 新参数契约（可离线跑：全部在参数解析阶段结束，不依赖跨进程 attach）
+    // ------------------------------------------------------------------
+
+    /**
+     * l) P1 新参数契约（<b>不需要目标进程/attach</b>，沙箱里也能跑）：
+     * <ul>
+     *   <li>{@code --marker-optional} / {@code --marker-wait} 的解析与默认上限关系；</li>
+     *   <li>{@code --supervise} 解析、与 {@code --watch}/{@code --list} 的互斥；</li>
+     *   <li>参数错误统一 exit 2（缺 --marker / 非整数 / 越界）；</li>
+     *   <li>{@code --help} 含新选项与退出码 8；</li>
+     *   <li>{@link StarSwordAttach#superviseGiveUpReason} 的状态机纯函数与退出码常量。</li>
+     * </ul>
+     */
+    private static void testP1Options() throws Exception {
+        // 1) 纯解析（进程内，不碰 attach API）
+        AttachOptions optional = AttachOptions.parse(
+                new String[]{"--marker", "READY=1", "--marker-optional"});
+        check("--marker-optional 解析为 markerOptional=true", optional.markerOptional(), "");
+        check("--marker-optional 默认上限沿用 --timeout（"
+                        + AttachOptions.DEFAULT_TIMEOUT_SECONDS + "s）",
+                optional.markerWaitLimitSeconds() == AttachOptions.DEFAULT_TIMEOUT_SECONDS,
+                "实际=" + optional.markerWaitLimitSeconds() + "s");
+        check("--marker-optional 不影响 marker 期望值解析",
+                "READY".equals(optional.markerProp()) && "1".equals(optional.markerValue()), "");
+
+        AttachOptions markerWait = AttachOptions.parse(
+                new String[]{"--marker", "READY", "--marker-wait", "7"});
+        check("--marker-wait 7 解析为上限 7s", markerWait.markerWaitLimitSeconds() == 7L,
+                "实际=" + markerWait.markerWaitLimitSeconds() + "s");
+        check("--marker-wait 隐含 --marker-optional 语义", markerWait.markerOptional(), "");
+        check("--marker-wait 0 = 不等标记（上限 0s）",
+                AttachOptions.parse(new String[]{"--marker", "R", "--marker-wait", "0"})
+                        .markerWaitLimitSeconds() == 0L, "");
+
+        AttachOptions supervise = AttachOptions.parse(
+                new String[]{"--supervise", "--max-restarts", "2"});
+        check("--supervise 解析成功且沿用 --max-restarts",
+                supervise.supervise() && supervise.maxRestarts() == 2,
+                "supervise=" + supervise.supervise() + " maxRestarts=" + supervise.maxRestarts());
+
+        // 2) --supervise 状态机（纯函数，生产代码实际调用）
+        check("supervise 状态机：未耗尽 continue",
+                StarSwordAttach.superviseGiveUpReason(1, 2, false) == null, "");
+        check("supervise 状态机：达到 --max-restarts 放弃（reason=maxRestarts）",
+                "maxRestarts".equals(StarSwordAttach.superviseGiveUpReason(2, 2, false)), "");
+        check("supervise 状态机：--once 时目标死亡即放弃（reason=once）",
+                "once".equals(StarSwordAttach.superviseGiveUpReason(0, 9, true)), "");
+        check("supervise 放弃退出码=8，且与 --watch 的 7 区分",
+                StarSwordAttach.EXIT_SUPERVISE_GIVEUP == 8
+                        && StarSwordAttach.EXIT_WATCH_DIED == 7,
+                "giveup=" + StarSwordAttach.EXIT_SUPERVISE_GIVEUP
+                        + " watch=" + StarSwordAttach.EXIT_WATCH_DIED);
+
+        // 3) 参数错误（parse 阶段就结束，不需要目标进程）
+        CliResult optionalWithoutMarker = runCli("p1-optional-no-marker",
+                logsDir.resolve("p1-optional-no-marker.log"), "--marker-optional");
+        check("--marker-optional 缺 --marker 时 exit=2", optionalWithoutMarker.exitCode == 2,
+                "实际 exit=" + optionalWithoutMarker.exitCode);
+        check("缺 --marker 的错误信息说明需要配合 --marker",
+                optionalWithoutMarker.consoleText.contains("配合")
+                        && optionalWithoutMarker.consoleText.contains("--marker"),
+                abbreviate(optionalWithoutMarker.consoleText));
+
+        CliResult waitWithoutMarker = runCli("p1-wait-no-marker",
+                logsDir.resolve("p1-wait-no-marker.log"), "--marker-wait", "5");
+        check("--marker-wait 缺 --marker 时 exit=2", waitWithoutMarker.exitCode == 2,
+                "实际 exit=" + waitWithoutMarker.exitCode);
+
+        CliResult badWait = runCli("p1-wait-bad-value",
+                logsDir.resolve("p1-wait-bad-value.log"),
+                "--marker", "READY", "--marker-wait", "not-a-number");
+        check("--marker-wait 非整数 exit=2", badWait.exitCode == 2,
+                "实际 exit=" + badWait.exitCode);
+        check("--marker-wait 非整数输出'需要整数'",
+                badWait.consoleText.contains("需要整数"), abbreviate(badWait.consoleText));
+
+        CliResult outOfRangeWait = runCli("p1-wait-out-of-range",
+                logsDir.resolve("p1-wait-out-of-range.log"),
+                "--marker", "READY", "--marker-wait", "86401");
+        check("--marker-wait 越界（86401）exit=2", outOfRangeWait.exitCode == 2,
+                "实际 exit=" + outOfRangeWait.exitCode);
+        check("--marker-wait 越界输出'超出范围'",
+                outOfRangeWait.consoleText.contains("超出范围"), abbreviate(outOfRangeWait.consoleText));
+
+        CliResult conflictWatch = runCli("p1-supervise-watch-conflict",
+                logsDir.resolve("p1-supervise-watch-conflict.log"),
+                "--supervise", "--watch", "5");
+        check("--supervise 与 --watch 互斥 exit=2", conflictWatch.exitCode == 2,
+                "实际 exit=" + conflictWatch.exitCode);
+        check("互斥错误信息说明两种监护的区别",
+                conflictWatch.consoleText.contains("不能同时使用")
+                        && conflictWatch.consoleText.contains("--watch"),
+                abbreviate(conflictWatch.consoleText));
+
+        CliResult conflictList = runCli("p1-supervise-list-conflict",
+                logsDir.resolve("p1-supervise-list-conflict.log"),
+                "--supervise", "--list");
+        check("--supervise 与 --list 互斥 exit=2", conflictList.exitCode == 2,
+                "实际 exit=" + conflictList.exitCode);
+
+        // 4) --help 说明
+        CliResult help = runCli("p1-help", logsDir.resolve("p1-help.log"), "--help");
+        check("--help 返回 exit=0", help.exitCode == 0, "实际 exit=" + help.exitCode);
+        check("--help 含 --supervise 与 supervise.giveup / 退出码 8",
+                help.consoleText.contains("--supervise")
+                        && help.consoleText.contains("supervise.giveup")
+                        && help.consoleText.contains("8  --supervise"),
+                abbreviate(help.consoleText));
+        check("--help 含 --marker-optional 与 --marker-wait",
+                help.consoleText.contains("--marker-optional")
+                        && help.consoleText.contains("--marker-wait")
+                        && help.consoleText.contains("marker.timeout"),
+                abbreviate(help.consoleText));
+        check("--help 的退出码表同时列出 7（--watch）与 8（--supervise）",
+                help.consoleText.contains("7  --watch") && help.consoleText.contains("8  --supervise"),
+                abbreviate(help.consoleText));
+    }
+
+    // ------------------------------------------------------------------
+    // m) --marker-optional / --marker-wait（跨进程）
+    // ------------------------------------------------------------------
+
+    /**
+     * m) {@code --marker-optional} / {@code --marker-wait}：
+     * <ul>
+     *   <li>目标<b>永不</b>设置标记 → 等满 {@code --marker-wait} 后仍然注入（exit 0，
+     *       日志 {@code marker.timeout action=continue}，probe 正常）；</li>
+     *   <li>目标会设置标记但<b>晚于</b> {@code --marker-wait} → 同样超时后继续注入
+     *       （证明是"超时仍注入"而不是"提前命中"）；</li>
+     *   <li>对照：不带本参数时，同样目标仍按旧行为 exit 3（缺省不变）。</li>
+     * </ul>
+     */
+    private static void testMarkerOptional() throws Exception {
+        // m-1: 标记永不出现 → 超时后仍注入
+        Map<String, String> neverEnvironment = new LinkedHashMap<>();
+        neverEnvironment.put("ATTACH_SELFTEST_MARKER_DELAY_MS", "600000");
+        Process never = startTarget("marker-optional-never", neverEnvironment,
+                "--selftest-target", "marker-optional-never");
+        try {
+            long pid = never.pid();
+            Path log = logsDir.resolve("marker-optional-never.log");
+            long began = System.currentTimeMillis();
+            CliResult result = runCli("marker-optional-never", log,
+                    "--pid", String.valueOf(pid),
+                    "--marker", "READY=1",
+                    "--marker-optional",
+                    "--marker-wait", "2",
+                    "--interval", "200",
+                    "--probe");
+            long elapsed = System.currentTimeMillis() - began;
+            check("标记永不出现 + --marker-optional：仍注入成功 exit=0", result.exitCode == 0,
+                    "实际 exit=" + result.exitCode + " " + abbreviate(result.text()));
+            check("日志记录 marker.timeout action=continue",
+                    result.logText.contains("marker.timeout")
+                            && result.logText.contains("action=continue"),
+                    abbreviate(result.logText));
+            check("确实等满了 --marker-wait 窗口（总耗时 >= 1500ms）",
+                    elapsed >= 1500L, "实际耗时=" + elapsed + "ms");
+            check("超时后仍正常 probe（probe OK + pid 正确）",
+                    result.logText.contains("probe OK") && result.logText.contains("pid=" + pid),
+                    abbreviate(result.logText));
+            check("参数摘要同步 markerOptional=true / markerWait=2s",
+                    result.logText.contains("markerOptional=true")
+                            && result.logText.contains("markerWait=2s"),
+                    abbreviate(result.logText));
+        } finally {
+            stopTarget(never);
+        }
+
+        // m-2: 目标会设标记，但晚于 --marker-wait → 超时后继续注入；确认没有"标记命中"
+        Map<String, String> lateEnvironment = new LinkedHashMap<>();
+        lateEnvironment.put("ATTACH_SELFTEST_MARKER_PROP", "READY");
+        lateEnvironment.put("ATTACH_SELFTEST_MARKER_VALUE", "1");
+        lateEnvironment.put("ATTACH_SELFTEST_MARKER_DELAY_MS", "8000");
+        Process late = startTarget("marker-optional-late", lateEnvironment,
+                "--selftest-target", "marker-optional-late");
+        try {
+            long pid = late.pid();
+            CliResult result = runCli("marker-optional-late",
+                    logsDir.resolve("marker-optional-late.log"),
+                    "--pid", String.valueOf(pid),
+                    "--marker", "READY=1",
+                    "--marker-wait", "1",
+                    "--interval", "200",
+                    "--probe");
+            check("标记比 --marker-wait 晚出现：超时后仍注入 exit=0", result.exitCode == 0,
+                    "实际 exit=" + result.exitCode + " " + abbreviate(result.text()));
+            check("日志含 marker.timeout 且没有'标记命中'（证明不是提前命中）",
+                    result.logText.contains("marker.timeout")
+                            && !result.logText.contains("标记命中"),
+                    abbreviate(result.logText));
+        } finally {
+            stopTarget(late);
+        }
+
+        // m-3: 对照——同样目标/参数，不带 --marker-optional/--marker-wait 仍是旧行为 exit 3
+        Map<String, String> controlEnvironment = new LinkedHashMap<>();
+        controlEnvironment.put("ATTACH_SELFTEST_MARKER_DELAY_MS", "600000");
+        Process control = startTarget("marker-optional-control", controlEnvironment,
+                "--selftest-target", "marker-optional-control");
+        try {
+            CliResult result = runCli("marker-optional-control",
+                    logsDir.resolve("marker-optional-control.log"),
+                    "--pid", String.valueOf(control.pid()),
+                    "--marker", "READY=1",
+                    "--timeout", "1",
+                    "--interval", "200",
+                    "--probe");
+            check("对照：不带 optional 开关时目标标记永不出现仍 exit=3（默认行为未变）",
+                    result.exitCode == 3, "实际 exit=" + result.exitCode);
+            check("对照：日志含'等待标记超时'、且没有 marker.timeout（没有走继续注入）",
+                    result.logText.contains("等待标记超时")
+                            && !result.logText.contains("marker.timeout"),
+                    abbreviate(result.logText));
+        } finally {
+            stopTarget(control);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // n) --supervise（跨进程）
+    // ------------------------------------------------------------------
+
+    /**
+     * n) {@code --supervise} 常驻监护 + 换 PID 自动重附：
+     * <ul>
+     *   <li><b>主场景</b>：注入成功后目标退出 → {@code supervise.died} → 起一个同 displayName 的
+     *       新目标 → {@code supervise.reattach.ok}；再让新目标退出且已用满 {@code --max-restarts}
+     *       → {@code supervise.giveup reason=maxRestarts} + <b>exit 8</b>（与 {@code --watch} 的 7 区分）；</li>
+     *   <li>{@code --once}：目标退出即 giveup（{@code reason=once}），不重附；</li>
+     *   <li><b>等不到新目标</b>：目标退出后没有新 PID → {@code supervise.giveup reason=noTarget}。</li>
+     * </ul>
+     * 注入载体优先用真实 native 库/ java agent，缺失时用 {@code --probe}（监护逻辑不依赖通道，
+     * 与 {@code --watch} 用例同一套 {@link #watchSuccessArguments(String)} 思路）。
+     */
+    private static void testSupervise() throws Exception {
+        // n-1: 主场景——died → 换 PID 重附 → 再 died 时已耗尽 --max-restarts → exit 8
+        String token = "supervise-" + Long.toHexString(System.nanoTime());
+        Map<String, String> firstEnvironment = new LinkedHashMap<>();
+        firstEnvironment.put("ATTACH_SELFTEST_MARKER_DELAY_MS", "600000");
+        Process first = startTarget("supervise-1", firstEnvironment, "--selftest-target", token);
+        Process second = null;
+        CliHandle cli = null;
+        try {
+            long firstPid = first.pid();
+            Path log = logsDir.resolve("supervise.log");
+            List<String> arguments = new ArrayList<>(List.of(
+                    "--match", token,
+                    "--supervise",
+                    "--max-restarts", "1",
+                    "--timeout", "30",
+                    "--interval", "200"));
+            arguments.addAll(List.of(superviseSuccessArguments()));
+            cli = startCli("supervise", log, arguments.toArray(new String[0]));
+
+            check("注入成功后进入常驻监护（日志 supervise.start）",
+                    waitForFileContains(log, "supervise.start", 30_000L),
+                    "日志=" + abbreviate(readTextIfExists(log)));
+            check("supervise 监护的是首次注入的 PID " + firstPid,
+                    readTextIfExists(log).contains("supervise.start pid=" + firstPid),
+                    abbreviate(readTextIfExists(log)));
+
+            // 模拟目标进程退出（崩溃/被关）
+            stopTarget(first);
+            check("目标退出后记录 supervise.died",
+                    waitForFileContains(log, "supervise.died", 20_000L),
+                    "日志=" + abbreviate(readTextIfExists(log)));
+
+            // 同 displayName 的新进程出现 → 应被自动发现并重附
+            Map<String, String> secondEnvironment = new LinkedHashMap<>();
+            secondEnvironment.put("ATTACH_SELFTEST_MARKER_DELAY_MS", "600000");
+            second = startTarget("supervise-2", secondEnvironment, "--selftest-target", token);
+            long secondPid = second.pid();
+            check("发现新匹配 PID 并自动重附成功（supervise.reattach.ok）",
+                    waitForFileContains(log, "supervise.reattach.ok", 30_000L),
+                    "日志=" + abbreviate(readTextIfExists(log)));
+            check("重附日志含新旧 PID（" + firstPid + " -> " + secondPid + "）",
+                    readTextIfExists(log).contains("supervise.reattach oldPid=" + firstPid)
+                            && readTextIfExists(log).contains("newPid=" + secondPid),
+                    abbreviate(readTextIfExists(log)));
+            check("重附后重新进入监护（supervise.monitor）",
+                    waitForFileContains(log, "supervise.monitor pid=" + secondPid, 10_000L),
+                    abbreviate(readTextIfExists(log)));
+
+            // 再次死亡且已用满 --max-restarts=1 → giveup + exit 8
+            stopTarget(second);
+            CliResult result = finishCli(cli);
+            cli = null;
+            check("重附次数耗尽后 exit=8（与 --watch 的 exit 7 区分）", result.exitCode == 8,
+                    "实际 exit=" + result.exitCode + " " + abbreviate(result.text()));
+            check("日志含 supervise.giveup reason=maxRestarts",
+                    result.logText.contains("supervise.giveup")
+                            && result.logText.contains("reason=maxRestarts"),
+                    abbreviate(result.logText));
+            check("supervise 日志事件齐全（died/reattach/reattach.ok/giveup）",
+                    result.logText.contains("supervise.died")
+                            && result.logText.contains("supervise.reattach oldPid=")
+                            && result.logText.contains("supervise.reattach.ok")
+                            && result.logText.contains("supervise.giveup"),
+                    abbreviate(result.logText));
+            check("没有 --watch 的 watch.died（两种监护退出码/日志区分）",
+                    !result.logText.contains("watch.died"), abbreviate(result.logText));
+        } finally {
+            stopTarget(first);
+            if (second != null) {
+                stopTarget(second);
+            }
+            stopCli(cli);
+        }
+
+        // n-2: --once：目标死亡即 giveup（reason=once），不重附
+        String onceToken = "supervise-once-" + Long.toHexString(System.nanoTime());
+        Map<String, String> onceEnvironment = new LinkedHashMap<>();
+        onceEnvironment.put("ATTACH_SELFTEST_MARKER_DELAY_MS", "600000");
+        Process onceTarget = startTarget("supervise-once", onceEnvironment,
+                "--selftest-target", onceToken);
+        CliHandle onceCli = null;
+        try {
+            Path log = logsDir.resolve("supervise-once.log");
+            List<String> arguments = new ArrayList<>(List.of(
+                    "--match", onceToken,
+                    "--supervise",
+                    "--once",
+                    "--interval", "200"));
+            arguments.addAll(List.of(superviseSuccessArguments()));
+            onceCli = startCli("supervise-once", log, arguments.toArray(new String[0]));
+            check("--once + --supervise：注入成功后进入监护",
+                    waitForFileContains(log, "supervise.start", 30_000L),
+                    "日志=" + abbreviate(readTextIfExists(log)));
+            stopTarget(onceTarget);
+            CliResult result = finishCli(onceCli);
+            onceCli = null;
+            check("--once + --supervise：目标死亡后 exit=8", result.exitCode == 8,
+                    "实际 exit=" + result.exitCode + " " + abbreviate(result.text()));
+            check("--once + --supervise：giveup reason=once",
+                    result.logText.contains("supervise.giveup")
+                            && result.logText.contains("reason=once"),
+                    abbreviate(result.logText));
+        } finally {
+            stopTarget(onceTarget);
+            stopCli(onceCli);
+        }
+
+        // n-3: 目标退出后没有新 PID → 等 --timeout 后 giveup reason=noTarget
+        String noTargetToken = "supervise-notarget-" + Long.toHexString(System.nanoTime());
+        Map<String, String> noTargetEnvironment = new LinkedHashMap<>();
+        noTargetEnvironment.put("ATTACH_SELFTEST_MARKER_DELAY_MS", "600000");
+        Process noTarget = startTarget("supervise-notarget", noTargetEnvironment,
+                "--selftest-target", noTargetToken);
+        CliHandle noTargetCli = null;
+        try {
+            Path log = logsDir.resolve("supervise-notarget.log");
+            List<String> arguments = new ArrayList<>(List.of(
+                    "--match", noTargetToken,
+                    "--supervise",
+                    "--max-restarts", "2",
+                    "--timeout", "2",
+                    "--interval", "200"));
+            arguments.addAll(List.of(superviseSuccessArguments()));
+            noTargetCli = startCli("supervise-notarget", log, arguments.toArray(new String[0]));
+            check("等不到新目标场景：注入成功后进入监护",
+                    waitForFileContains(log, "supervise.start", 30_000L),
+                    "日志=" + abbreviate(readTextIfExists(log)));
+            stopTarget(noTarget);
+            CliResult result = finishCli(noTargetCli);
+            noTargetCli = null;
+            check("等不到新目标：exit=8", result.exitCode == 8,
+                    "实际 exit=" + result.exitCode + " " + abbreviate(result.text()));
+            check("等不到新目标：giveup reason=noTarget + wait.timeout",
+                    result.logText.contains("reason=noTarget")
+                            && result.logText.contains("supervise.wait.timeout"),
+                    abbreviate(result.logText));
+        } finally {
+            stopTarget(noTarget);
+            stopCli(noTargetCli);
+        }
+    }
+
+    /**
+     * 为 --supervise 用例选择"成功注入"的参数（目标靠 {@code --match} 发现，所以<b>不能</b>带
+     * {@code --pid}）：优先已构建 native 库（真实注入），其次 java agent 回退，两者都没有时退回
+     * {@code --probe}——监护/重附逻辑本身不依赖注入通道，与 {@code --watch} 用例同思路。
+     */
+    private static String[] superviseSuccessArguments() {
+        List<String> arguments = new ArrayList<>();
+        if (nativeLibrary != null) {
+            arguments.add("--lib");
+            arguments.add(nativeLibrary.toAbsolutePath().toString());
+            return arguments.toArray(new String[0]);
+        }
+        if (agentJar != null && Files.isRegularFile(agentJar)) {
+            Path missing = baseDir.resolve("no-such-native-dir")
+                    .resolve("starsword_jvmti_absent.dll").toAbsolutePath().normalize();
+            arguments.add("--lib");
+            arguments.add(missing.toString());
+            arguments.add("--fallback");
+            arguments.add("--java-agent-jar");
+            arguments.add(agentJar.toAbsolutePath().toString());
+            arguments.add("--agent-options");
+            arguments.add("mode=probe,watchdog=0");
+            return arguments.toArray(new String[0]);
+        }
+        arguments.add("--probe");
+        return arguments.toArray(new String[0]);
+    }
+
+    // ------------------------------------------------------------------
     // 环境准备
     // ------------------------------------------------------------------
 
@@ -1151,6 +1576,22 @@ public final class SelfTest {
             process.destroyForcibly();
         } catch (Throwable t) {
             process.destroyForcibly();
+        }
+    }
+
+    /** 停掉一个 CLI 子进程（用例失败/异常时兜底，避免留下常驻的 --supervise 进程）。 */
+    private static void stopCli(CliHandle handle) {
+        if (handle == null) {
+            return;
+        }
+        try {
+            if (!handle.process.isAlive()) {
+                return;
+            }
+            handle.process.destroyForcibly();
+            handle.process.waitFor(5, TimeUnit.SECONDS);
+        } catch (Throwable ignored) {
+            // best effort
         }
     }
 

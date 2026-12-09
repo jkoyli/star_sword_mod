@@ -4,7 +4,8 @@
 > **机器可解析契约**。agent 是通用工具：所有"目标"都由运行者通过 options / patchDir 声明，
 > 本文不包含任何第三方模组名、方法名或真实字节指纹。
 >
-> 版本：`0.2.0-m4m5`（与 `ss_types.h` 的 `SS_AGENT_VERSION` 一致；M4 = jniops，M5 = watchdog）。
+> 版本：`0.3.0-me`（与 `ss_types.h` 的 `SS_AGENT_VERSION` 一致；M4 = jniops，M5 = watchdog，
+> M-E = 类字节基线 + 周期完整性检测 + 自动恢复）。
 
 ## 1. 为什么需要独立协议
 
@@ -66,6 +67,9 @@ value        := 两侧空白/成对双引号会被去掉
 | `jniopsrepeat` | int | `0`（关） | `0` 或 `100..600000` 毫秒；同一 attach 内多时刻快照的**轮间隔**（非 0 但过小时钳到 100）。`0` = 只执行一轮，行为与旧版完全一致 |
 | `jniopsrepeatcount` | int | `1` | `1..64`；同一 attach 内的**总执行次数**（含第一轮）。仅在 `jniopsrepeat>0` 时生效，`jniopsrepeat=0` 时忽略 |
 | `watchdog` | int | `0`（关） | `0` 或 `100..3600000` 毫秒；对 patchdir 中**已成功应用**的类做周期 RetransformClasses 防覆盖（见 §4.7）；0 = 不创建线程，行为与旧版一致 |
+| `baselinedir` | 路径 | **空（关闭）** | `< 1024` 字节；M-E 类字节基线目录（`manifest.tsv` + `<点号内部名>.class`，见 §4.8）；空 = 不加载基线，行为与旧版一致 |
+| `verify` | int | `0`（关） | `0` 或 `500..3600000` 毫秒；M-E 周期完整性检测间隔（对基线类做 `GetBytecodes` 指纹比对）；0 = 不创建线程，行为与旧版一致 |
+| `restore` | bool | `1` | M-E：检测到 drift 时是否用基线整类字节自动恢复；`0` = 只检测并记 `verify.drift`、不调用 `RetransformClasses`；仅在 `baselinedir` 非空且 `verify>0` 时有意义 |
 
 > `sampleprefixes` 默认空：agent 不内置任何目标前缀。不配置时 hook 只做计数，
 > DEBUG 级别每 1000 次回调写一条 `hook.count`，不写逐条 `hook.callback`。
@@ -100,6 +104,7 @@ jniops=D:/spec/jniops.tsv,jniopsAt=10
 jniops=D:/spec/jniops.tsv,jniopsAt=10,jniopsWaitClass=com.example.Target,com.example.Other,jniopsTries=0,jniopsInterval=1000
 jniops=D:/spec/jniops.tsv,jniopsAt=2,jniopsRepeat=2000,jniopsRepeatCount=4
 patchDir=D:/spec,watchdog=2000
+baselineDir=D:/baseline,verify=1000,restore=1
 ss_log=legacy.log,ss_selftest=off
 ```
 
@@ -219,6 +224,25 @@ ss_log=legacy.log,ss_selftest=off
 | `watchdog.skip` | DEBUG/WARN | `name` `reason=notFound`/`notModifiable`/`retransformFailed` `err`；`GetLoadedClasses` 失败时 `name=-` | 某个已补丁类本 tick 未重转换（只跳过，不中断） |
 | `watchdog.done` | INFO | `ticks` `retransformed` `failed` | watchdog 线程退出汇总（VM 退出时静默，可能没有本行） |
 | `patch.reapply` | INFO | `seq` `mode` `name` `patchedLen` `reapplyCount` `refuse=0` | **M5 防覆盖命中**：对"已成功应用补丁"的类在 retransform 回调里直接回放缓存补丁字节（对手的覆盖被顶回去）。`reapplyCount<=10` 或每 100 次打印一条 |
+| `baseline.disabled` | DEBUG/WARN | `reason=noBaselineDir`/`sha256SelftestFailed`/`noEntries` | M-E 基线未启用（默认）/加载后无可用条目（不致命） |
+| `baseline.manifest.missing` | WARN | `path` | baselineDir 下没有 manifest.tsv（降级为无基线） |
+| `baseline.manifest.badline` | WARN | `line` `fields`/`reason` | baseline manifest 行格式错误（跳过该行） |
+| `baseline.load` | INFO | `name` `len` `sha12` | 成功加载一条基线（文件 SHA 与 manifest 一致） |
+| `baseline.load.reject` | WARN | `name` `reason=classFileUnreadable`/`shaMismatch` `expectedSha12`/`actualSha12` | 基线条目被拒（跳过该条，不中断） |
+| `baseline.limit` | WARN | `maxEntries` `line`/`entries` | 基线/索引容量到顶（只加载上限内条目） |
+| `baseline.done` | INFO | `dir` `entries` `rejects` | 基线加载汇总 |
+| `verify.disabled` | DEBUG/WARN | `reason=notConfigured`/`noBaselineEntries`/`noGetBytecodesCapability`/`noJvmtiEnv`/`newThreadObjectFailed`/`runAgentThreadFailed` | M-E 周期检测未启用/启动失败；`notConfigured`（`verify=0`）为默认 DEBUG |
+| `verify.start` | INFO | `intervalMs` `baselines` `restore` `maxMethods` `mode=RunAgentThread` | verify 常驻线程已启动 |
+| `verify.capture` | INFO | `name` `methods` `sha12` `baselineLen` | 某个基线类**首次探测**：用 `GetBytecodes` 捕获运行期方法字节码聚合指纹（后续比对基准） |
+| `verify.tick` | INFO/DEBUG | `tick` `intervalMs` `targets` `checked` `ok` `drift` `errors` `restores` `missing` `skippedPatch` `elapsedMs` `loadedTotal` | 一个检测周期；首 tick 或本周期发生 drift/restore 时 INFO，其余 DEBUG |
+| `verify.drift` | WARN | `name` `methods` `expectedSha12` `actualSha12` `driftCount` | 方法字节码指纹与捕获基线不一致（检测命中）。`driftCount<=10` 或每 100 次打印一条 |
+| `verify.error` | WARN/DEBUG | `name` `reason=getClassMethodsFailed`/`noCodeMethods`/`notLoaded`；`GetLoadedClasses` 失败时 `step=GetLoadedClasses` `err` `errName` | 探测失败/类未加载（只跳过，不中断；`notLoaded` 每个类只记一次 DEBUG） |
+| `verify.skip` | DEBUG | `name` `reason=patchManaged` | 该基线类同时有可用补丁条目：由 patch.reapply 负责，基线检测跳过 |
+| `restore.start` | INFO | `name` `reason=verifyDrift` `expectedSha12` `actualSha12` `methods` | 即将对 drift 类做 `RetransformClasses`（restore=1） |
+| `restore.apply` | INFO | `seq` `mode=retransform` `name` `len` `baselineSha12` `restoreCount` | **hook 内**用基线整类字节替换（恢复真正发生）。`restoreCount<=10` 或每 100 次打印一条 |
+| `restore.apply.failed` | ERROR | `seq` `name` `err` `action=keepOriginal` | hook 内申请替换字节失败（原样放行） |
+| `restore.done` | INFO | `name` `ok=1` `applied` `baselineLen` `baselineSha12` `elapsedMs` | 恢复完成（retransform 返回且 hook 确实回放成功） |
+| `restore.fail` | WARN | `name` `reason=noRetransformCapability`/`notModifiable`/`retransformFailed`/`hookNotApplied` `err`/`errName`/`baselineLen` `elapsedMs` | 恢复失败（只记日志，下个周期重试） |
 | `vm.init` | INFO | `ok=1` `phase=live` | OnLoad 模式 VMInit 回调 |
 | `vm.death` | INFO | `hookCallbacks` `patched` `rejects` `dumpFiles` `dumpFailures` | VMDeath（随后关闭日志） |
 
@@ -550,6 +574,63 @@ event=patch.reapply seq=106 mode=retransform name=com.example.Target patchedLen=
 event=watchdog.tick tick=2 targets=1 retransformed=1 failed=0
 ```
 
+### 4.8 类字节基线 + 周期完整性检测 + 自动恢复（M-E）
+
+> 用途：给"本模组/模板类"建立类字节基线，运行期周期核对方法字节码是否被外部
+> redefine/retransform 篡改；`restore=1`（默认）时用基线整类字节自动顶回。
+> `baselineDir` 为空或 `verify=0`（默认）时**不加载基线/不创建线程**，行为与旧版一致。
+
+**基线目录结构（运行者本地声明，仓库不放真实目标）：**
+
+```text
+baselineDir/
+├─ manifest.tsv                       # UTF-8 无 BOM、无表头；每行 2 个 TAB 字段
+│                                     #   internalName <TAB> sha256Hex
+└─ <点号内部名>.class                 # 基线整类字节（恢复时的 replacement）
+```
+
+- `internalName` 点号/斜杠均可；`sha256Hex` = `.class` 文件字节的 SHA-256（加载期校验，
+  不一致记 `baseline.load.reject reason=shaMismatch` 并跳过该条，不中断整体加载）；
+- 上限 512 条（`SS_MAX_BASELINE_ENTRIES`）、单条字节上限 16 MiB；超限记 `baseline.limit`；
+- 全部条目加载失败时记 `baseline.disabled reason=noEntries`，verify 不会启动。
+
+**检测语义（重要，与 M2 的"retransform 回读字节"结论一致）：**
+
+- 检测对象是**方法字节码**（JVMTI `GetBytecodes` 返回的 Code 属性数组），不是整类文件字节；
+- 比对基准是**运行期捕获**：每个基线类**第一次**被 verify 线程探测到时，把"方法字节码
+  多重集指纹"记为 `verify.capture`（每个方法 = `SHA-256(name + ':' + desc + ':' +
+  SHA-256(bytecodes))`，按十六进制串排序后再整体 SHA-256 ⇒ 与 `GetClassMethods` 顺序无关），
+  之后每 `verify` 毫秒重算并与它比对；
+- 不直接用"整类字节 SHA-256 vs manifest"作检测，因为 HotSpot 的 `RetransformClasses` 回读字节
+  会被 JVM 重新构造常量池（跨进程不稳定/与磁盘 class 不同，见 README §15.9），会把合法重构误判成
+  drift。manifest 的 SHA-256 只用于**加载期校验基线文件没被改坏**；
+- 因此检测覆盖的是**运行期方法体篡改**（redefine/retransform 改方法体）；字段/注解/常量池层面的
+  篡改、以及"verify 首探之前就已被篡改"的类不在本闭环内（后者可通过重启前先加载基线类缓解）；
+- 同时存在可用补丁条目（patchdir 命中该类的类）时**补丁优先**，基线检测跳过（`verify.skip
+  reason=patchManaged`），避免基线字节与补丁字节互顶。
+
+**恢复语义：**
+
+- `restore=1` 且检测到 drift：verify 线程对该类调用 `RetransformClasses`（`restore.start`），
+  并给基线条目置一次性 `restore_pending` 标记；ClassFileLoadHook 在 retransform 回调里看到该标记后
+  `Allocate` + 复制**基线整类字节**作为 replacement（`restore.apply`），失败只记
+  `restore.apply.failed` 原样放行；本线程随后记 `restore.done`（成功）或 `restore.fail`（失败/被拒）；
+- `restore=0`：只检测（`verify.drift`），不调用 `RetransformClasses`，篡改会保持（对照证据）；
+- 恢复完成后下一次检测应回到 `ok`（`verify.tick ... drift=0`），恢复不修改运行期捕获基线。
+
+示例（中性占位符）：
+
+```text
+event=baseline.load name=com.example.Target len=378 sha12=<12hex>
+event=baseline.done dir=D:/baseline entries=1 rejects=0
+event=verify.start intervalMs=1000 baselines=1 restore=1 maxMethods=200 mode=RunAgentThread
+event=verify.capture name=com.example.Target methods=4 sha12=<12hex> baselineLen=378
+event=verify.drift name=com.example.Target methods=4 expectedSha12=<12hex> actualSha12=<12hex> driftCount=1
+event=restore.start name=com.example.Target reason=verifyDrift expectedSha12=<12hex> actualSha12=<12hex> methods=4
+event=restore.apply seq=277 mode=retransform name=com.example.Target len=378 baselineSha12=<12hex> restoreCount=1
+event=restore.done name=com.example.Target ok=1 applied=1 baselineLen=378 baselineSha12=<12hex> elapsedMs=0
+```
+
 ## 5. 能力位说明
 
 | 需求 | 能力位 | 说明 |
@@ -559,6 +640,8 @@ event=watchdog.tick tick=2 targets=1 retransformed=1 failed=0
 | M5 watchdog 防覆盖 | `can_retransform_classes` | 必需；缺失时 `watchdog.disabled reason=noRetransformCapability`（hook 层回放仍可工作） |
 | M2 redefine | `can_redefine_classes` | 预留给"不触发 retransform 链"的写法 |
 | M1 字节码回读 | `can_get_bytecodes` | `GetBytecodes` 必需 |
+| M-E 周期完整性检测 | `can_get_bytecodes` | 检测必需（缺失时 `verify.disabled reason=noGetBytecodesCapability`） |
+| M-E 自动恢复 | `can_retransform_classes` | 恢复必需（缺失时 `restore.fail reason=noRetransformCapability`，检测仍可工作） |
 | 对象反查/早期返回 | `can_tag_objects` / `can_force_early_return` | 可选，失败不致命 |
 | 已加载类枚举 | **无需能力位** | `GetLoadedClasses` 不需要 capability；`jvmti.h` 中不存在 `can_get_loaded_classes` 位 |
 
@@ -570,6 +653,9 @@ event=watchdog.tick tick=2 targets=1 retransformed=1 failed=0
   `jniops.run` 为 jniops 多时刻快照（`jniopsrepeat`/`jniopsrepeatcount`）的补充事件，
   `options.parse`/`jniops.start` 只追加 `jniopsRepeatMs`/`jniopsRepeatCount`、
   `repeatMs`/`repeatCount` 字段、`jniops.done` 只追加 `run` 字段，旧 event 语义不变；
+  - 0.3.0-me 新增 M-E：`baseline.*`、`verify.*`、`restore.*` 事件与 `baselinedir`/`verify`/`restore`
+    三个 options；`agent.ready` 只追加 `baselineEntries`/`verifyMs`/`restore` 字段，
+    `options.parse` 只追加 `baselineDir`/`verifyMs`/`restore` 字段，旧 event 语义不变；
 - 解析器遇到未知 event 应忽略并计数，不要报错；
 - `manifest.tsv` 算法标识缺失时默认按 SHA-256；
 - dump 导出产物（§4.3）是**只增不改**的离线输入：`dump-index.tsv` 只追加，`.class`/sidecar

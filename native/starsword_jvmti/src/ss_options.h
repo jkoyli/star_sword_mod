@@ -5,7 +5,8 @@
  *   log=starsword_jvmti.log,patchDir=D:/spec,samplePrefixes=com.example.,
  *   retransform=com.example.Target,maxPerClass=3,
  *   dumpDir=D:/dump,dumpClasses=com.example.,maxDumpClass=2,maxDumpFiles=200,
- *   checkClasses=com.example.Target,com.example.Other,checkDelay=30
+ *   checkClasses=com.example.Target,com.example.Other,checkDelay=30,
+ *   baselineDir=D:/baseline,verify=1000,restore=1
  *
  * 语法（详见 PROTOCOL.md §2）：
  *   - 顶层分隔符是 ',' 或 ';'；

@@ -72,9 +72,9 @@
 
 | 组件 | 纯 JDK 环境（本机已验证） | 真实目标进程 |
 | --- | --- | --- |
-| `tools/jvmti-attach` | ✅ 编译 + **78 项自测**（dummy JVM attach / 无 marker 立即注入 / 标记等待 / PID 跟随 / `--once` / 加载失败 / java 回退 / **`--watch` died→7、alive→0** / 退出码 / 真实 DLL 走 `mode=path`） | 同（进程外 attach） |
-| `native/patch` | ✅ 编译 + **1866 项自测**（纯合成类：spec/patch/verify/javap/URLClassLoader 真加载/版本锁/拒绝用例；不依赖任何第三方 jar） | 同 |
-| `native/starsword_jvmti` | ✅ **GCC16 构建 DLL 成功**（151,239 B）；✅ 普通 JDK17 测试 JVM 真实 attach：`M0` 19 项 + `M2` 40 项 + `DUMP` 24 项 + `CHECK` 11 项 + **`JNIOPS` 45 项** + **`WATCHDOG` 32 项**全过；selfcheck **330 项** | 生产/客户端环境需实测 hook 顺序与稳定性 |
+| `tools/jvmti-attach` | ✅ 编译 + **145 项自测**（dummy JVM attach / 无 marker 立即注入 / 标记等待 / **`--marker-optional`/`--marker-wait` 超时仍注入** / PID 跟随 / `--once` / 加载失败 / java 回退 / **`--watch` died→7、alive→0** / **`--supervise` 监护换 PID 重附、giveup→8** / 退出码 / 真实 DLL 走 `mode=path`） | 同（进程外 attach） |
+| `native/patch` | ✅ 编译 + **1935 项自测**（纯合成类：spec/patch/verify/javap/URLClassLoader 真加载/版本锁/拒绝用例；kind 支持 `boolean/int/void/null/identity`；不依赖任何第三方 jar） | 同 |
+| `native/starsword_jvmti` | ✅ **GCC16 构建 DLL 成功**（163,673 B）；✅ 普通 JDK17 测试 JVM 真实 attach：`M0` 19 项 + `M2` 40 项 + `DUMP` 24 项 + `CHECK` 11 项 + **`JNIOPS` 66 项** + **`WATCHDOG` 92 项** + **`M-E verify` 77 项**全过；selfcheck **421 项** | 生产/客户端环境需实测 hook 顺序与稳定性 |
 
 **真实联调（本机、不依赖游戏/任何模组）**：
 
@@ -148,15 +148,16 @@ mod 侧自动走 native 通道（`通道选择 request=NATIVE` → helper exit=0
 ### 5.1 本机可跑的自测（全部 exit 0）
 
 ```powershell
-cmd /c tools\jvmti-attach\build.cmd                                                        # ATTACH SELFTEST OK（78 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1              # PATCH SELFTEST OK（1866 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1   # SS_JYMTI SELFCHECK OK（330 项）
+cmd /c tools\jvmti-attach\build.cmd                                                        # ATTACH SELFTEST OK（145 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1              # PATCH SELFTEST OK（1935 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1   # SS_JYMTI SELFCHECK OK（421 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m0-selftest.ps1  # M0（19 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m2-selftest.ps1  # M2（40 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-dump-selftest.ps1 # DUMP（24 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-check-selftest.ps1 # CHECK（11 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-jniops-selftest.ps1 # JNIOPS（45 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1 # WATCHDOG（32 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-jniops-selftest.ps1 # JNIOPS（66 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1 # WATCHDOG（92 项，5 用例）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1 # M-E（77 项，4 用例）
 ```
 
 > `tools/jvmti-attach/build.ps1` 在本机某些策略下会被"未签名脚本"拦（与脚本本身无关）；
@@ -170,7 +171,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 # 真正的工具链：C:\Users\luoxi\AppData\Local\native-toolchain（GCC16/Ninja/CMake，免安装）
 powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\luoxi\AppData\Local\native-toolchain\build-jvmti.ps1"
 # 产物：C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll
-#       （本机实测 151,239 B / sha256 2a4f7fec...da55；导出 Agent_OnLoad/Agent_OnAttach/JNI_OnLoad）
+#       （本机实测 163,673 B / sha256 91818167...6acd（0.3.0-me，含 M-E-a）；导出 Agent_OnLoad/Agent_OnAttach/JNI_OnLoad）
+#       注：每次重链接 sha 会变（PE 时间戳），功能看行为/自测
 # 也可用仓库内脚本：native\starsword_jvmti\build-win.ps1（MSVC）或 build-linux.sh（gcc/clang）
 ```
 
@@ -216,26 +218,46 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\luoxi\AppData\Loca
   `bool:/int:/long:/float:/double:/string:/ref:/null`；日志看 `jniops.config`/`jniops.start`/
   `jniops.op`/`jniops.op.fail`/`jniops.done`。类查找用 `GetLoadedClasses`（不用 FindClass），
   对象结果用 JNI 全局引用表；全部异常捕获、绝不崩 JVM。自测：
-  `native\starsword_jvmti\selftest\run-jniops-selftest.ps1`（32 项，输出 `SS_JYMTI JNIOPS SELFTEST OK`）。
+  `native\starsword_jvmti\selftest\run-jniops-selftest.ps1`（66 项，输出 `SS_JYMTI JNIOPS SELFTEST OK`）。
 - **M5 watchdog 防覆盖**：`--lib-options "... ,patchdir=<dir>,watchdog=2000"`。两层保护：
   (1) hook 对"曾成功应用补丁"的类在任何 retransform 回调里直接回放缓存补丁字节（`patch.reapply`）；
   (2) watchdog 常驻线程每 `<ms>` 对已补丁类做一次 `RetransformClasses`（`watchdog.start`/`tick`）。
   默认 `watchdog=0` 关闭，行为与 M2 一致。自测：`native\starsword_jvmti\selftest\run-watchdog-selftest.ps1`
-  （32 项：tamper java agent 覆盖 → `patch.reapply` 顶回 → 行为仍为补丁值；关闭时覆盖生效作对比）。
-  崩溃回退：attach 器 `--watch <秒>`，窗口内目标消失 → `watch.died` + 退出码 7。
+  （**92 项 / 5 用例**：retransform on/off、**redefine control/on/off**；支持 `-Injection attach|startup`，
+  startup 用 `-agentpath` + `-javaagent`，不依赖跨进程 attach）。
+  **实测修正**：JDK17 HotSpot 上 `Instrumentation.redefineClasses` **会经过 ClassFileLoadHook**，
+  `patch.reapply` 在 redefine 调用线程内同步顶回 → 不存在"行为短暂变回原值"的窗口；watchdog 关闭时同样成立
+  （hook 第一层拦截）。对"redefine 绕过 hook 的 VM"保留 watchdog 下个周期恢复的自动断言分支。
+  崩溃回退：attach 器 `--watch <秒>`，窗口内目标消失 → `watch.died` + 退出码 7；
+  注入后监护换 PID 重附用 `--supervise`（giveup → 退出码 8）。
 - 两者的事件/字段/文件格式机器契约见 [`native/starsword_jvmti/PROTOCOL.md`](../native/starsword_jvmti/PROTOCOL.md)
   §4.6（jniops）与 §4.7（watchdog）；本机使用手册见 [`native/starsword_jvmti/README.md`](../native/starsword_jvmti/README.md) §11.6/§11.7/§13.6/§13.7。
+
+### 5.6 M-E-a 基线完整性检测与恢复（本机离线端到端已通过）
+
+- **options**：`baselinedir=<dir>`（`manifest.tsv` 两列 `internalName<TAB>sha256` + `<点号名>.class` 整类字节）、
+  `verify=<ms>`（0=关 / 500..3600000）、`restore=0|1`（默认 1）。
+- **机制**：`RunAgentThread` 周期用 `GetBytecodes` 计算"方法字节码多重集指纹"（per-method `SHA256(name:desc:SHA(bytecodes))`
+  排序后整体 SHA-256）→ 与**首探运行期捕获**的基线比对；drift 时 `restore_pending` + `RetransformClasses`，
+  由 `ClassFileLoadHook` 回放 `baselinedir` 的整类字节（补丁类优先，不互顶）。
+- **事件**：`baseline.disabled|manifest.missing|manifest.badline|load|load.reject|limit|done`、
+  `verify.disabled|start|capture|tick|drift|error|skip`、`restore.start|apply|apply.failed|done|fail`。
+- **自测**：`native\starsword_jvmti\selftest\run-verify-selftest.ps1`（77 项，4 用例，`-Injection startup|attach`）。
+- **已知限制**：检测粒度为方法体；基线为运行期首探捕获（不跨重启）；字段级/首探前篡改不在闭环；
+  Win32 外部窗口按 §12.11 C 未做；结构/事件不变量属 M-E-b。
+- 机器契约：`PROTOCOL.md` §4.8（M-E）。
 
 ## 6. 验收标准（对齐目标档案 §7.5）
 
 | 里程碑 | 验收 | 当前 |
 | --- | --- | --- |
-| M0 | attach 器可 attach 任意 JVM；原生 agent 打印类数/能力位/hook 回调；不崩 | ✅ 已验证：78 项 attach 自测 + M0 19 项联调；**真机 Forge 服务端（MC 1.20.1/Forge 47.4.29）mod 自动走 native 通道成功，`/starsword agent status` 显示 NATIVE/NATIVE_ACTIVE，真实 MC 类 hook.callback 正常**（见 §5.0） |
+| M0 | attach 器可 attach 任意 JVM；原生 agent 打印类数/能力位/hook 回调；不崩 | ✅ 已验证：145 项 attach 自测 + M0 19 项联调；**真机 Forge 服务端 mod 自动走 native 通道成功，`/starsword agent status` 显示 NATIVE/NATIVE_ACTIVE，真实 MC 类 hook.callback 正常**（见 §5.0） |
 | M1 | 无害类 retransform，`GetBytecodes` 证明字节已改；hook 顺序有记录 | ✅ **真机完成**：`retransform.begin/done ok=1` 无 NPE；dump 运行期字节与磁盘对比证明 hook 在 Mixin/ModLauncher 之后；发现并记录"retransform 字节跨进程仅常量池差异"→补丁应以加载期字节为基线（见 §5.0 与证据文档） |
 | M2 | patchDir 命中 → 目标方法行为改变；错指纹拒绝 | ✅ **真机完成**：加载期 dump→patchdir→`patch.apply`→`checkclasses` 延迟回读证明目标方法 Code 由 `04ac` 变 `03ac`、对照方法不变；错指纹 `patch.reject`（合成类 + 真机复现均验证） |
-| M3 | 应用"总开关"类补丁，使目标按预期行为改变 | 🟡 **真机方法层+行为层已验**（目标模组早注入 dump→patchdir→`patch.apply`→`checkclasses` 回读 `03ac`；jniops 证明判定方法 `true→false`）；但目标模组在**专用服启动链路不兼容**（版本门 + JVM 内部改写崩溃），事件/面板等完整行为验收需客户端实机（见 §5.0 真机 M3 + 证据文档） |
-| M4 | native 攻击执行器（JNI 写字段/调方法） | ✅ **本机离线端到端完成**：`jniops=<TSV>` 声明 6 类操作，`jniops.op`/`jniops.op.fail`/`jniops.done` 全断言；目标 `STATE` 被真实改写（静态/实例字段 + 静态/实例方法调用）；错类名安全跳过；32 项自测全绿。真机对真实目标待 M3/目标模组前置 |
-| M5 | 常驻 hook + 防覆盖 + 崩溃回退 | ✅ **本机离线端到端完成**：`watchdog=<ms>` + hook `patch.reapply` 回放；tamper java agent 覆盖后被顶回、最终行为仍为补丁值；关闭时覆盖生效（对比证据）；attach `--watch` died→退出码 7；32 项自测全绿。真机复测待环境 |
+| M3 | 应用"总开关"类补丁，使目标按预期行为改变 | ✅ **客户端完整行为验收完成**（C7）：pig2 关/开两种会话下产品路径 `hybrid`（native + Java 钩子）均工作、进世界、overlay 逐帧、0 crash；早注入 + load 期 patchdir 命中 + `patch.reapply` 顶回；**补丁集已实机收敛到 5 类/11 方法最小集**（mixin 剥离关闭，Entity 184,202 B）。见 `_research/04-证据/logs/2026-12-09-客户端-C7-混合通道.md` 与 `2026-12-09-客户端-E2-扩展补丁集.md` §9 |
+| M4 | native 攻击执行器（JNI 写字段/调方法） | ✅ **本机离线端到端完成**：`jniops=<TSV>` 声明 6 类操作，`jniops.op`/`jniops.op.fail`/`jniops.done` 全断言；目标 `STATE` 被真实改写（静态/实例字段 + 静态/实例方法调用）；错类名安全跳过；66 项自测全绿；含 `jniopsrepeat` 多轮快照 |
+| M5 | 常驻 hook + 防覆盖 + 崩溃回退 | ✅ **本机离线端到端完成**：`watchdog=<ms>` + hook `patch.reapply` 回放；tamper java agent（retransform / **redefineClasses**）覆盖后被顶回、最终行为仍为补丁值；关闭时覆盖生效（对比证据）；attach `--watch` died→7、`--supervise` giveup→8；**92 项自测全绿**（startup 与 attach 两种注入模式均实测） |
+| M-E-a | 类字节基线 + 周期完整性检测 + 自动恢复 | ✅ **本机离线端到端完成**（协议 v0.3.0-me）：`baselinedir=<dir>` 基线（manifest + 整类字节）+ `verify=<ms>` 周期 `GetBytecodes` 方法字节码指纹检测 + `restore` 经 ClassFileLoadHook 回放基线字节；事件 `baseline.*`/`verify.*`/`restore.*`；**77 项自测全绿**（4 用例：verify-on / drift-no-restore / verify-off / no-baseline；恢复延迟 ~454 ms @ verify=500）；watchdog 92 项无回归。已知限制：方法体粒度、首探捕获基线不跨重启、字段级篡改不在闭环 |
 
 > **下一步路线（2026-12-08 第二轮评审，详见交接文档 §8）**：机制已够用、不再加机制。
 > 优先把 **M3 落到真实目标**（对抗实现）：P0-1 现场准备 + 早注入可行性（运行者本地 marker 参数，形如
