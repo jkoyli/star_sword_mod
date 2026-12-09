@@ -510,12 +510,14 @@ static void ss_run_post_init(void)
     ss_log(SS_LEVEL_INFO, "agent.ready",
            "phase=live hookCallbacks=%lld patchEntries=%d retransformTargets=%d dumpEnabled=%d "
            "checkTargets=%d checkDelay=%d jniopsOps=%d jniopsDelay=%d watchdogMs=%d "
-           "baselineEntries=%d verifyMs=%d restore=%d invariantEntries=%d invariantMs=%d",
+           "baselineEntries=%d verifyMs=%d restore=%d invariantEntries=%d invariantMs=%d "
+           "invariantRestore=%d invariantRestoreMax=%d",
            g_ss.hook_callbacks, g_ss_patch_count, g_ss_opts.retransform_count,
            ss_dump_enabled(), g_ss_opts.check_class_count, g_ss_opts.check_delay,
            g_ss_opts.jniops_file[0] != '\0' ? 1 : 0, g_ss_opts.jniops_delay,
            g_ss_opts.watchdog_ms, g_ss_baseline_count, g_ss_opts.verify_ms,
-           g_ss_opts.restore, g_ss.invariant_entries, g_ss_opts.invariant_ms);
+           g_ss_opts.restore, g_ss.invariant_entries, g_ss_opts.invariant_ms,
+           g_ss_opts.invariant_restore, g_ss_opts.invariant_restore_max);
     ss_report_loaded_classes();
     ss_do_retransform_targets();
     /* 延迟回读：checkClasses 非空时用 RunAgentThread 起独立 agent 线程（不阻塞本线程） */
@@ -593,7 +595,8 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            "selftest=%d logLevel=%d patchDir=%s dumpDir=%s dumpClasses=%d "
            "maxDumpPerClass=%d maxDumpFiles=%d checkClasses=%d checkDelay=%d "
            "jniops=%s jniopsDelay=%d jniopsRepeatMs=%d jniopsRepeatCount=%d watchdogMs=%d "
-           "baselineDir=%s verifyMs=%d restore=%d invariants=%s invariantMs=%d",
+           "baselineDir=%s verifyMs=%d restore=%d invariants=%s invariantMs=%d "
+           "invariantRestore=%d invariantRestoreMax=%d",
            g_ss_opts.max_per_class, g_ss_opts.max_total, g_ss_opts.prefix_count,
            g_ss_opts.retransform_count, g_ss_opts.selftest, g_ss_opts.log_level,
            g_ss_opts.patch_dir[0] != '\0' ? g_ss_opts.patch_dir : "<empty>",
@@ -606,7 +609,8 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            g_ss_opts.baseline_dir[0] != '\0' ? g_ss_opts.baseline_dir : "<empty>",
            g_ss_opts.verify_ms, g_ss_opts.restore,
            g_ss_opts.invariants_file[0] != '\0' ? g_ss_opts.invariants_file : "<empty>",
-           g_ss_opts.invariant_ms);
+           g_ss_opts.invariant_ms, g_ss_opts.invariant_restore,
+           g_ss_opts.invariant_restore_max);
     for (i = 0; i < g_ss_opts.prefix_count && i < 16; i++) {
         ss_log(SS_LEVEL_INFO, "options.prefix", "index=%d prefix=%s", i, g_ss_opts.prefixes[i]);
     }
@@ -788,8 +792,10 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
            "hookCallbacks=%lld patched=%lld rejects=%lld dumpFiles=%lld dumpFailures=%lld",
            g_ss.hook_callbacks, g_ss.hook_patched, g_ss.hook_rejects,
            g_ss.dump_files, g_ss.dump_failures);
-    /* M-E-b：卸载时汇总不变量检测计数（线程未启动则什么都不记） */
+    /* M-E-b/M-E-c：卸载时汇总不变量检测/恢复计数（线程未启动则什么都不记），
+     * 并尽量释放基线对象全局引用（拿不到 JNIEnv 时交给进程退出回收）。 */
     ss_invariant_done();
+    ss_invariant_free();
     ss_patch_free(g_ss_patches, g_ss_patch_count);
     g_ss_patch_count = 0;
     ss_baseline_free();

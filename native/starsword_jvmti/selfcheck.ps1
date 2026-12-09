@@ -1022,6 +1022,73 @@ Check ($readme -match 'SS_JYMTI INVARIANT SELFTEST OK') 'README 说明 INVARIANT
 Check ($selfTestReadmeText -match 'M-E-b' -and $selfTestReadmeText -match 'invariant\.drift' -and $selfTestReadmeText -match 'invariant\.recovered') 'selftest/README 说明 M-E-b 用例与断言'
 
 # ===========================================================================
+# 11.10 M-E-c 不变量 drift 自动恢复 静态契约
+# ===========================================================================
+Check ($optText -match 'SS_KEY_INVARIANTRESTORE' -and $optText -match 'SS_KEY_INVARIANTRESTOREMAX') 'options 解析 invariantrestore/invariantrestoremax'
+Check ($optText -match '"invariantrestore"' -and $optText -match '"invariantrestoremax"') 'options key 名 invariantrestore/invariantrestoremax 与 PROTOCOL/脚本一致'
+Check ($optText -match 'opts->invariant_restore = 1') 'invariantrestore 默认 1（有 restore 列即自动恢复）'
+Check ($optText -match 'opts->invariant_restore_max = SS_INVARIANT_RESTORE_DEFAULT_MAX') 'invariantrestoremax 默认 3（SS_INVARIANT_RESTORE_DEFAULT_MAX）'
+Check ($optText -match 'SS_INVARIANT_RESTORE_MAX_LIMIT') 'invariantrestoremax 上限钳制到 SS_INVARIANT_RESTORE_MAX_LIMIT'
+Check ($typesText -match 'invariant_restore' -and $typesText -match 'invariant_restore_max') 'ss_types 定义 invariant_restore/invariant_restore_max options 字段'
+Check ($typesText -match 'SS_INVARIANT_MAX_RESTORE_ACTIONS' -and $typesText -match 'SS_INVARIANT_RESTORE_FAIL_STREAK' -and $typesText -match 'SS_INVARIANT_RESTORE_SPEC_LEN') 'ss_types 定义 restore 动作数/连续失败/文本上限常量'
+Check ($typesText -match 'invariant_restore_attempts' -and $typesText -match 'invariant_restore_ok' -and $typesText -match 'invariant_restore_limits') 'ss_agent_state 含 M-E-c 恢复计数器'
+
+# --- restore spec 解析 / 基线捕获 ---
+Check ($invText -match 'typedef struct ss_inv_restore_action' -and $invText -match 'SS_INV_OP_SET_STATIC_FIELD' -and $invText -match 'SS_INV_OP_SET_INSTANCE_FIELD') 'ss_invariant 定义 restore 动作结构（含 set* op）'
+Check ($invText -match 'ss_inv_parse_restore_action') 'ss_invariant 提供 restore spec 解析'
+Check ($invText -match '"setstaticfield"' -and $invText -match '"setinstancefield"' -and $invText -match '"callstatic"' -and $invText -match '"callinstance"') 'restore spec 支持 set*/call* 四类写动作'
+Check ($invText -match '"baseline"' -and $invText -match 'arg_baseline_mask') 'restore spec 支持 value=baseline / aN=baseline'
+Check ($invText -match 'ss_inv_is_restore_op' -and $invText -match 'col5') '第 5 列若以恢复 op 名开头则视为 restore（向后兼容旧 5 列）'
+Check ($invText -match 'char \*fields\[6\]' -and $invText -match 'restore_spec') '不变量文件解析支持第 6 列 restore'
+Check ($invText -match "== '\|'") 'restore 多动作支持 | 分隔（避免 descriptor 里的分号被误切）'
+Check ($invText -match 'ss_inv_parse_scalar_baseline' -and $invText -match 'baseline_repr') '标量基线以 typed repr 保存并在恢复时解析'
+Check ($invText -match 'baseline_global' -and $invText -match 'NewGlobalRef') '对象/字符串基线以 JNI 全局引用保存'
+Check ($invText -match 'baseline_captured' -and $invText -match '!e->baseline_captured') '基线只在首次成功求值时捕获一次'
+Check ($invText -match '"invariant\.baseline"') '基线捕获事件 invariant.baseline 已实现'
+Check ($invText -match 'invariant_baselines') '基线捕获计入 g_ss 计数'
+
+# --- 恢复执行 / 复探 / 上限 ---
+Check ($invText -match 'ss_inv_apply_restore') 'ss_invariant 提供 restore 动作执行（异常隔离）'
+Check ($invText -match 'ss_inv_action_value' -and $invText -match 'ss_inv_vt_assignable' -and $invText -match 'badBaseline') 'baseline 值类型兼容性检查（badBaseline）'
+Check ($invText -match '"invariant\.restore"' -and $invText -match 'before=%s after=%s baseline=%s') '恢复事件 invariant.restore 带 before/after/baseline'
+Check ($invText -match 'ss_inv_try_restore' -and $invText -match 'ss_inv_eval\(ctx, e, after') '恢复后立即复探同一 probe（ss_inv_eval）'
+Check ($invText -match '"invariant\.restore\.fail"') '恢复动作失败事件 invariant.restore.fail 已实现'
+Check ($invText -match '"invariant\.restore\.limit"' -and $invText -match 'maxAttempts' -and $invText -match 'consecutiveFailures') '恢复上限事件 invariant.restore.limit（次数/连续失败）'
+Check ($invText -match 'invariant_restore_max > 0' -and $invText -match 'restore_attempts >= g_ss_opts\.invariant_restore_max') '恢复次数受 invariantrestoremax 约束（0 = 不恢复）'
+Check ($invText -match 'SS_INVARIANT_RESTORE_FAIL_STREAK' -and $invText -match 'restore_fail_streak') '连续失败达到阈值停止该行恢复'
+Check ($invText -match 'g_ss_opts\.invariant_restore' -and $invText -match 'e->restore_action_count > 0') '只有声明 restore 且全局开启时才尝试恢复'
+Check ($invText -match 'g_ss\.shutting_down' -and $invText -notmatch 'SuspendThread|StopThread') '恢复路径在 VM 退出时静默且不使用 SuspendThread/StopThread'
+Check ($invText -match '"invariant\.done"' -and $invText -match 'restoreAttempts=%lld') 'invariant.done 汇总恢复计数'
+Check ($invText -match 'ss_invariant_free' -and $invText -match 'DeleteGlobalRef') 'ss_invariant_free 释放基线全局引用'
+Check ($cAll -match 'ss_invariant_free\(\)') 'agent 卸载路径调用 ss_invariant_free'
+Check ($cAll -match 'invariantRestore=%d' -and $cAll -match 'invariantRestoreMax=%d') 'agent.ready/options.parse 带 M-E-c 配置字段'
+
+# --- selftest 脚本 / 夹具（M-E-c 用例）---
+Check ($runInv -match 'Invoke-RestoreCase') 'INVARIANT 联调有 M-E-c 恢复用例函数'
+Check ($runInv -match 'value=baseline' -and $runInv -match 'restore\.tsv') 'INVARIANT 联调生成 value=baseline 恢复声明'
+Check ($runInv -match "'restore-ok'" -and $runInv -match "'restore-collection'" -and $runInv -match "'restore-disabled'" -and $runInv -match "'restore-limit'" -and $runInv -match "'restore-badspec'") 'INVARIANT 联调含 5 组 M-E-c 用例'
+Check ($runInv -match 'invariant\.baseline' -and $runInv -match 'invariant\.restore ok=1' -and $runInv -match 'invariant\.restore\.limit') 'INVARIANT 联调断言 baseline/restore/limit 事件'
+Check ($runInv -match 'invariantrestore=' -and $runInv -match 'invariantrestoremax=') 'INVARIANT 联调把 invariantrestore=/invariantrestoremax= 传给 agent'
+Check ($runInv -match '-RestoreFlag 0' -and $runInv -match '-RestoreMax 1') 'INVARIANT 联调覆盖 restore-disabled/-limit 参数'
+Check ($runInv -match 'REPLACED' -and $runInv -match 'go\.replace') 'INVARIANT 联调用 go.replace 制造整只引用替换'
+Check ($runInv -match 'no RESTORED|never reverted|RESTORED 行') 'INVARIANT 联调证明目标自身未还原（恢复是 native 侧做的）'
+Check ($runInv -match 'LinkedHashMap' -and $runInv -match 'after=object:java\.util\.LinkedHashMap') 'INVARIANT 联调断言整只 map 引用恢复后的运行时类'
+Check ($invTarget -match 'REPLACED' -and $invTarget -match 'go\.replace' -and $invTarget -match 'HashMap') 'InvariantTargetMain 支持 replace 变体（整只 map 引用替换）'
+Check ($invHolder -match 'LinkedHashMap' -and $invHolder -match 'Map<String, Object> map') 'Holder.map 声明为 Map 且初值 LinkedHashMap（可观察整只引用替换）'
+Check ($runInv -match 'SS_JYMTI INVARIANT SELFTEST OK') 'INVARIANT 脚本输出包含 M-E-c 用例的 OK 行'
+
+# --- 文档契约（M-E-c）---
+Check ($protocol -match 'restore 动作（M-E-c' -or $protocol -match 'restore 动作') 'PROTOCOL §4.9 记录 M-E-c restore 动作契约'
+Check ($protocol -match 'invariantrestore' -and $protocol -match 'invariantrestoremax') 'PROTOCOL options 表含 invariantrestore/invariantrestoremax'
+Check ($protocol -match 'invariant\.baseline' -and $protocol -match 'invariant\.restore\.limit' -and $protocol -match 'invariant\.restore\.fail') 'PROTOCOL 事件表含 M-E-c 新事件'
+Check ($protocol -match 'value=baseline' -and $protocol -match '首次成功探测') 'PROTOCOL 说明 value=baseline 语义'
+Check ($readme -match '11\.9\.1 M-E-c' -and $readme -match 'invariant\.baseline' -and $readme -match 'invariant\.restore') 'README 说明 M-E-c 自动恢复（§11.9.1）'
+Check ($readme -match 'invariantrestoremax' -and $readme -match 'invariant\.restore\.limit') 'README 说明恢复上限与 restore.limit'
+Check ($readme -match '153 项' -or $readme -match '153') 'README 记录 INVARIANT 联调实测项数'
+Check ($selfTestReadmeText -match 'M-E-c' -and $selfTestReadmeText -match 'invariant\.restore' -and $selfTestReadmeText -match 'restore-collection') 'selftest/README 说明 M-E-c 恢复用例'
+Check ($selfTestReadmeText -match '153 项' -or $selfTestReadmeText -match '153') 'selftest/README 记录实测项数'
+
+# ===========================================================================
 # 汇总
 # ===========================================================================
 Write-Host ''

@@ -1,6 +1,6 @@
 package starsword.selftest.inv;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -20,8 +20,11 @@ public final class Holder {
     /** Structural identity target: declared type Object so the runtime class is observable. */
     public static Object marker = new A();
 
-    /** Map whose size is used as a structural invariant. */
-    public static HashMap<String, Object> map = new HashMap<String, Object>();
+    /** Map whose runtime class and size are used as structural invariants.
+     *  Declared as the Map interface and initialized to a LinkedHashMap so an "whole
+     *  collection reference replaced by a different implementation" tamper is observable
+     *  through the {@code object:<runtime class>} value encoding. */
+    public static Map<String, Object> map = new LinkedHashMap<String, Object>();
 
     /** Scalar counter invariant. */
     public static int counter = 7;

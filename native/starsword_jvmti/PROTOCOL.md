@@ -72,6 +72,8 @@ value        := 两侧空白/成对双引号会被去掉
 | `restore` | bool | `1` | M-E：检测到 drift 时是否用基线整类字节自动恢复；`0` = 只检测并记 `verify.drift`、不调用 `RetransformClasses`；仅在 `baselinedir` 非空且 `verify>0` 时有意义 |
 | `invariants` | 路径 | **空（关闭）** | `< 1024` 字节；M-E-b 结构/事件不变量数据文件（运行者本地 TSV，见 §4.9）；空 = 不读文件、不起检测线程，行为与旧版一致 |
 | `invariantms` | int | `2000` | `0` 或 `500..3600000` 毫秒；M-E-b 周期检测间隔；`0` = 关闭；仅在 `invariants` 非空时有意义 |
+| `invariantrestore` | bool | `1` | M-E-c：`1`（默认）= 文件里声明了 restore 列即自动恢复；`0` = 全局只检测不恢复 |
+| `invariantrestoremax` | int | `3` | M-E-c：每行最多恢复次数（`0..1000`）；`0` = 该行只报告不恢复；达到上限/连续失败 3 次后停止该行恢复并记 `invariant.restore.limit` |
 
 > `sampleprefixes` 默认空：agent 不内置任何目标前缀。不配置时 hook 只做计数，
 > DEBUG 级别每 1000 次回调写一条 `hook.count`，不写逐条 `hook.callback`。
@@ -98,6 +100,10 @@ value        := 两侧空白/成对双引号会被去掉
 > `invariants` 默认空 = **不启用结构/事件不变量检测**（不读文件、不创建检测线程，行为与旧版完全一致）。
 > 非空时初始化期解析声明文件，post-init 阶段用 `RunAgentThread` 起常驻线程，每 `invariantms`
 > 毫秒执行一轮探测；`invariantms=0` 也可显式关闭。单行失败只记 `invariant.error`，不崩 JVM。见 §4.9。
+>
+> `invariantrestore` 默认 1 = **只有当行里声明了 restore 列才自动恢复**（没写 restore 的旧文件行为完全不变）；
+> `invariantrestore=0` 或 `invariantrestoremax=0` 时只检测不恢复。恢复是**写操作**（setfield/call），
+> 要求不变量文件可信；有每行次数上限与连续失败保护（见 §4.9）。
 
 ### 2.3 示例（中性占位符）
 
@@ -253,12 +259,16 @@ ss_log=legacy.log,ss_selftest=off
 | `invariant.disabled` | DEBUG/WARN | `reason=noFile`/`badFile`/`badInterval`/`noJvmtiEnv`/`newThreadObjectFailed`/`runAgentThreadFailed` `path`/`skipped` | M-E-b 未启用/启用失败（不致命）；`noFile`（未配置）为 DEBUG |
 | `invariant.config` | INFO | `file` `entries` `skipped` | invariants 文件解析完成（`entries` = 有效行数，`skipped` = 坏行数） |
 | `invariant.limit` | WARN | `maxEntries` `line` | 不变量条目数到顶（只加载上限内条目） |
-| `invariant.start` | INFO | `entries` `intervalMs` `mode=RunAgentThread` | 不变量周期检测线程已启动 |
+| `invariant.start` | INFO | `entries` `intervalMs` `restore=0/1` `restoreMax` `mode=RunAgentThread` | 不变量周期检测线程已启动（`restore`/`restoreMax` 为 M-E-c 自动恢复配置摘要） |
 | `invariant.tick` | INFO/DEBUG | `round` `intervalMs` `checks` `ok` `drift` `error` `recovered` `tookMs` `hookCallbacks` `patchApplies` `watchdogTicks` `loadedTotal` | 一轮检测汇总；首轮/有 drift/recovered/error 时 INFO，其余 DEBUG；末尾 4 项是健康计数器（hook 回调/补丁应用/watchdog tick/已加载类） |
 | `invariant.drift` | WARN | `round` `name` `expected` `actual` `prevActual` `line` | 不变量从 ok/unknown **翻转为 drift**（只在状态翻转时记一次，避免每轮刷屏）；`prevActual` 为上一轮实际值（首轮为 `-`） |
-| `invariant.recovered` | INFO | `round` `name` `actual` `prevActual` | 不变量从 drift **恢复为 ok**（状态翻转时记一次） |
-| `invariant.error` | WARN/DEBUG | `round` `name` `reason=notFound`/`exception`/`refInvalid`/`badProbe` `line`；`GetLoadedClasses` 失败时 `reason=exception step=GetLoadedClasses err` | 单条 probe 失败（只跳过该条，其它行继续）；同一行持续失败只在首次翻转时记 |
-| `invariant.done` | INFO | `rounds` `checks` `drifts` `recovered` `errors` | 卸载汇总（Agent_OnUnload；线程未启动则不记） |
+| `invariant.recovered` | INFO | `round` `name` `actual` `prevActual` | 不变量从 drift **恢复为 ok**（状态翻转时记一次）；M-E-c 自动恢复成功后由下一轮 tick 自然产生 |
+| `invariant.error` | WARN/DEBUG | `round` `name` `reason=notFound`/`exception`/`refInvalid`/`badProbe` `line`；`GetLoadedClasses` 失败时 `reason=exception step=GetLoadedClasses err`；文件解析坏行带 `round=0 detail=badName`/`badMatcher`/`badRestore`/`expectedTooLong` | 单条 probe/行失败（只跳过该行，其它行继续）；同一行持续失败只在首次翻转时记。`detail=badRestore` 表示 restore 列语法坏，该行仍有检测能力但不恢复 |
+| `invariant.baseline` | INFO | `name` `actual` `line`；捕获失败时 `ok=0 reason=globalRefFailed`（DEBUG） | **M-E-c**：某行首次成功求值时捕获恢复基线（仅声明了 restore 的行），只记一次 |
+| `invariant.restore` | INFO | `name` `ok=0/1` `before` `after` `baseline` `attempt` `tookMs` | **M-E-c**：执行 restore 动作后立即复探的结果；`ok=1` 表示复探回到 matcher 期望（下一轮 tick 会记 `invariant.recovered`）；`before/after` 是复探前后的 actual 值 |
+| `invariant.restore.fail` | WARN | `name` `reason=notFound`/`exception`/`refInvalid`/`badSpec`/`badBaseline`/`baselineUnavailable`/`badValue` `attempt` | **M-E-c**：restore 动作执行失败（只记日志并计入连续失败，不崩 JVM） |
+| `invariant.restore.limit` | WARN | `round` `name` `reason=maxAttempts`/`consecutiveFailures` `attempts` `failStreak` `max` | **M-E-c**：该行达到恢复次数上限/连续失败上限，之后不再尝试恢复（只记一次） |
+| `invariant.done` | INFO | `rounds` `checks` `drifts` `recovered` `errors` `baselines` `restoreAttempts` `restoreOk` `restoreFail` `restoreLimits` | 卸载汇总（Agent_OnUnload；线程未启动则不记） |
 | `vm.init` | INFO | `ok=1` `phase=live` | OnLoad 模式 VMInit 回调 |
 | `vm.death` | INFO | `hookCallbacks` `patched` `rejects` `dumpFiles` `dumpFailures` | VMDeath（随后关闭日志） |
 
@@ -647,16 +657,17 @@ event=restore.apply seq=277 mode=retransform name=com.example.Target len=378 bas
 event=restore.done name=com.example.Target ok=1 applied=1 baselineLen=378 baselineSha12=<12hex> elapsedMs=0
 ```
 
-### 4.9 结构/事件不变量周期检测（invariants）——M-E-b
+### 4.9 结构/事件不变量周期检测 + drift 自动恢复（invariants）——M-E-b / M-E-c
 
 > 用途：把"运行期结构身份 / 对象成员 / 事件与计数状态"变成**运行者声明的数据文件**，由
-> native agent 周期核对（只检测、不恢复）。`invariants` 为空或 `invariantms=0` 时**不读文件、
-> 不创建线程**，行为与旧版一致。代码零目标名：所有目标/期望值都来自运行者本地文件。
+> native agent 周期核对（M-E-b）；M-E-c 再按文件里的 restore 列**自动恢复**（恢复动作也是
+> 运行者声明的写动作）。`invariants` 为空或 `invariantms=0` 时**不读文件、不创建线程**，
+> 行为与旧版一致。代码零目标名：所有目标/期望值/恢复动作都来自运行者本地文件。
 
-**不变量文件格式（UTF-8 无 BOM，TSV，`#` 整行注释、空行忽略，每行 4~5 列）：**
+**不变量文件格式（UTF-8 无 BOM，TSV，`#` 整行注释、空行忽略，每行 4~6 列）：**
 
 ```text
-name <TAB> probe <TAB> matcher <TAB> expected [<TAB> flags]
+name <TAB> probe <TAB> matcher <TAB> expected [<TAB> flags] [<TAB> restore]
 ```
 
 | 列 | 约定 |
@@ -665,7 +676,11 @@ name <TAB> probe <TAB> matcher <TAB> expected [<TAB> flags]
 | `probe` | 一条**只读探测**：`<op> key=value ...`，op 名/值编码复用 §4.6（`getstaticfield`/`getinstancefield`/`callstatic`/`callinstance`；`set*` 视为 `badProbe`） |
 | `matcher` | `equals` / `notEquals` / `contains` / `notContains` / `present` / `absent` / `regex` |
 | `expected` | 期望字符串（`present`/`absent` 可空；与 `actual` 共用 §4.6 值编码） |
-| `flags`（可选） | 目前支持 `once`（只在第 1 轮检查一次） |
+| `flags`（可选，列 5） | 目前支持 `once`（只在第 1 轮检查一次）；可空 |
+| `restore`（可选，列 6） | **M-E-c 恢复动作**：与 probe 同语法的写动作（见下）；空 = 该行只检测不恢复 |
+
+> **向后兼容**：若列 5 以恢复 op 名（`setstaticfield` / `setinstancefield` / `callstatic` /
+> `callinstance`）开头，则视为 restore 列（旧写法"不写 flags 直接写 restore"）；否则列 5 按 flags 解析。
 
 probe 的 key：
 
@@ -691,44 +706,83 @@ matcher 语义：
 `double:N`、`string:<内容>`、`object:<点号运行时类名>`、`null`、`none`。
 因此"结构身份"可以直接写成 `matcher=equals expected=object:com.example.Impl`（判定对象**运行时类**）。
 
+**restore 动作（M-E-c，列 6；与 probe 同语法）：**
+
+| 项 | 约定 |
+| --- | --- |
+| 允许 op | `setstaticfield` / `setinstancefield`（主要）；`callstatic` / `callinstance`（高级，运行者自担风险）；`get*` 不允许（`badProbe`） |
+| key | 与 probe 相同：`class=`（static）、`name=ref:<别名>`（instance）、`member=`、`desc=`；set* 用 `value=`；call* 用 `a0..a7=` |
+| `value=baseline` / `aN=baseline` | **本行首次成功探测捕获的基线值**（对象存 JNI 全局引用，标量存 typed 值）；目标类型必须与基线类型兼容，否则 `invariant.restore.fail reason=badBaseline` |
+| `value=ref:<别名>` / `aN=ref:<别名>` | 引用当轮 ref 表里的对象（行间共享；恢复动作在该行 probe 之后执行，可用本行及之前行 `save=` 的别名） |
+| 其它值 | 与 §4.6 一致（`int:N`/`bool:true`/`string:...`/`null`…） |
+| 多个动作 | 用 `|` 或"后面紧跟恢复 op 名的 `;`"分隔（JVM descriptor 本身含 `;`，因此分号只在后接 op 名时才当分隔符），最多 4 个；按声明顺序执行，遇第一个失败即停止 |
+
+**基线捕获（M-E-c）：** 声明了 restore 的行，在**首次成功求值**（非 error）时记录该行 probe 的
+返回/字段值为基线：标量存 `int:`/`bool:`/... typed 值（内部以 result 字符串保存），对象/字符串
+存 **JNI 全局引用**；只记一次 `invariant.baseline name=... actual=...`。没有 restore 列的行不捕获基线。
+
+**恢复流程（M-E-c）：**
+
+1. 某行 matcher 失败（drift）且该行有 restore，且 `invariantrestore=1`、`invariantrestoremax>0`、
+   该行未达上限：执行 restore 动作（异常隔离；动作失败记 `invariant.restore.fail name=... reason=...`）；
+2. **立即复探同一 probe**，记 `invariant.restore name=... ok=0|1 before=... after=... baseline=... attempt=N tookMs=...`；
+   只有复探回到 matcher 期望才算 `ok=1`；
+3. 复探成功后**下一轮 tick 自然**记 `invariant.recovered`（沿用状态翻转逻辑）；每轮每行最多尝试一次，
+   避免同一轮反复写；
+4. 上限：每行累计恢复次数 ≤ `invariantrestoremax`（默认 3；`0` = 该行只报告不恢复）；连续失败
+   `SS_INVARIANT_RESTORE_FAIL_STREAK`=3 次也停止；达到上限后该行不再尝试并只记一次
+   `invariant.restore.limit name=... reason=maxAttempts|consecutiveFailures attempts=N`；
+5. `invariantrestore=0`：全局只检测不恢复（有 drift、无 `invariant.restore` 事件）；
+6. 恢复动作之间/行之间不持锁，不阻塞其它不变量行；JNI 异常一律 `ExceptionClear`，绝不崩 JVM。
+
 **执行模型：**
 
 1. 初始化期解析文件（纯文件 IO），记 `invariant.config`；空/坏文件记 `invariant.disabled`，**不起线程**；
 2. post-init 阶段 `RunAgentThread` 起常驻线程，每 `invariantms` 毫秒执行一轮（与 verify/watchdog/jniops 线程互不阻塞）；
-3. 每轮：`GetLoadedClasses` 一次类快照 -> 逐行执行 probe（`save=` 建当轮 ref 表，对象用 JNI 局部引用保存、轮末统一释放）-> 用 matcher 比对 -> 记 `invariant.tick`；
+3. 每轮：`GetLoadedClasses` 一次类快照 -> 逐行执行 probe（`save=` 建当轮 ref 表，对象用 JNI 局部引用保存、轮末统一释放）-> 用 matcher 比对 ->（M-E-c）drift 且有 restore 则执行恢复并复探 -> 记 `invariant.tick`；
 4. 状态机：`unknown -> ok/drift/error`；**只有状态翻转**才记 `invariant.drift` / `invariant.recovered` / `invariant.error`（避免每轮刷屏）；每轮 tick 始终带计数；
 5. 单行失败只跳过该行（`invariant.error`），其它行继续；JNI 异常一律 `ExceptionClear`，绝不崩 JVM；
-6. VM 进入 `shutting_down` 时线程静默停止；`Agent_OnUnload` 记 `invariant.done` 汇总。
+6. VM 进入 `shutting_down` 时线程静默停止；`Agent_OnUnload` 记 `invariant.done` 汇总并尽量释放基线全局引用。
 
 **轮次语义与已知边界：**
 
 - `round` 从 1 开始；若首轮时目标类尚未加载，该行会先 `invariant.error reason=notFound`（只在首次翻转记），
-  类加载后自动转为 ok/drift（无需重新 attach）；
+  类加载后自动转为 ok/drift（无需重新 attach）；基线也只会在首次成功求值时才建立；
 - 检测的是**探测时的当前值**；`contains/regex` 依赖 `actual` 字符串（超长值会按缓冲 320 字节截断，
   且 `object:` 只给运行时类名、不给对象身份 hash——需要身份稳定性时用 `System.identityHashCode` 类探针 + `regex`/`equals`）；
-- 只读探测：`set*` 一律 `badProbe`（"攻击入口"仍由 §4.6 的 jniops 承载，两者职责分离）；
+- 只读探测：`set*` 一律 `badProbe`（写动作只允许出现在 restore 列；"攻击入口"仍由 §4.6 jniops 承载）；
+- **恢复是写操作（高风险）**：`callstatic/callinstance` 会执行任意声明方法，只应对可信的不变量文件、
+  在专用测试环境使用；有次数上限/连续失败保护，但**不能保证**恢复语义正确（只保证"动作执行 + 复探"）；
+- 基线捕获的是**整行 probe 的结果**：因此 restore 列的 `value=baseline` 目标类型应与 probe 结果类型兼容
+  （如 probe 读 `marker` 字段 -> restore 写 `marker` 字段；probe 读 map -> restore 写 map 引用）；
+  若要把"被替换的集合引用"恢复，probe 用 `getstaticfield ... member=<map> save=<别名>` 并把该行 restore
+  写成同字段 `setstaticfield ... member=<map> value=baseline`；
+- 基线对象全局引用在卸载时尽量释放；VM 正在退出时交给进程退出回收（最多每行 1 个，≤128 行）；
 - 不变量文件是**运行者本地数据**，仓库不携带真实目标；示例一律用中性占位符。
 
 示例（中性占位符；列间实际用 TAB 分隔，下面用空格对齐示意）：
 
 ```text
-# name                     probe                                                              matcher  expected
-marker.class              getstaticfield class=com.example.Holder member=marker desc=Ljava/lang/Object; save=marker   equals   object:com.example.Impl
+# name                     probe                                                              matcher  expected                          flags  restore
+marker.class              getstaticfield class=com.example.Holder member=marker desc=Ljava/lang/Object; save=marker   equals   object:com.example.Impl                  setstaticfield class=com.example.Holder member=marker desc=Ljava/lang/Object; value=baseline
 marker.identity           callstatic class=java.lang.System member=identityHashCode desc=(Ljava/lang/Object;)I a0=ref:marker   regex    ^int:[0-9]+$
-map.size                  getstaticfield class=com.example.Holder member=map desc=Ljava/util/HashMap; save=map   present
+map.object                getstaticfield class=com.example.Holder member=map desc=Ljava/util/Map; save=map   equals   object:java.util.LinkedHashMap            setstaticfield class=com.example.Holder member=map desc=Ljava/util/Map; value=baseline
 map.entry.count           callinstance name=ref:map member=size desc=()I                  equals   2
-counter                   getstaticfield class=com.example.Holder member=counter desc=I  equals   7
+counter                   getstaticfield class=com.example.Holder member=counter desc=I  equals   7                                       setstaticfield class=com.example.Holder member=counter desc=I value=baseline
 ```
 
 日志示例：
 
 ```text
 event=invariant.config file=D:/spec/invariants.tsv entries=5 skipped=0
-event=invariant.start entries=5 intervalMs=2000 mode=RunAgentThread
+event=invariant.start entries=5 intervalMs=2000 restore=1 restoreMax=3 mode=RunAgentThread
+event=invariant.baseline name=marker.class actual=object:com.example.Impl line=2
 event=invariant.tick round=1 intervalMs=2000 checks=5 ok=5 drift=0 error=0 recovered=0 tookMs=1 hookCallbacks=120 patchApplies=0 watchdogTicks=0 loadedTotal=812
 event=invariant.drift round=7 name=marker.class expected=object:com.example.Impl actual=object:com.example.Other prevActual=object:com.example.Impl line=2
+event=invariant.restore name=marker.class ok=1 before=object:com.example.Other after=object:com.example.Impl baseline=object:com.example.Impl attempt=1 tookMs=0
 event=invariant.tick round=7 intervalMs=2000 checks=5 ok=3 drift=2 error=0 recovered=0 tookMs=0 hookCallbacks=121 patchApplies=0 watchdogTicks=0 loadedTotal=812
 event=invariant.recovered round=9 name=marker.class actual=object:com.example.Impl prevActual=object:com.example.Other
+event=invariant.restore.limit round=9 name=other.row reason=maxAttempts attempts=3 failStreak=3 max=3
 ```
 
 ## 5. 能力位说明
@@ -743,6 +797,7 @@ event=invariant.recovered round=9 name=marker.class actual=object:com.example.Im
 | M-E 周期完整性检测 | `can_get_bytecodes` | 检测必需（缺失时 `verify.disabled reason=noGetBytecodesCapability`） |
 | M-E 自动恢复 | `can_retransform_classes` | 恢复必需（缺失时 `restore.fail reason=noRetransformCapability`，检测仍可工作） |
 | M-E-b 结构不变量检测 | **无需额外能力位** | 只用 JNI 字段读/方法调用 + `GetLoadedClasses`；`invariants` 为空时不起线程 |
+| M-E-c 不变量 drift 自动恢复 | **无需额外能力位** | 只用 JNI 字段写/方法调用（有次数上限与异常隔离）；`invariantrestore=0` 时只检测 |
 | 对象反查/早期返回 | `can_tag_objects` / `can_force_early_return` | 可选，失败不致命 |
 | 已加载类枚举 | **无需能力位** | `GetLoadedClasses` 不需要 capability；`jvmti.h` 中不存在 `can_get_loaded_classes` 位 |
 
@@ -760,6 +815,12 @@ event=invariant.recovered round=9 name=marker.class actual=object:com.example.Im
   - 0.3.0-me 同时新增 M-E-b：`invariant.*` 事件与 `invariants`/`invariantms` 两个 options；
     `agent.ready` 只追加 `invariantEntries`/`invariantMs` 字段、`options.parse` 只追加
     `invariants`/`invariantMs` 字段；不变量文件/事件均为本版新增，旧 event 语义不变；
+  - 0.3.0-me 再新增 M-E-c：不变量文件扩展第 6 列 restore（兼容旧 4~5 列文件）、
+    `invariantrestore`/`invariantrestoremax` 两个 options、`invariant.baseline` /
+    `invariant.restore` / `invariant.restore.fail` / `invariant.restore.limit` 事件；
+    `invariant.start` 只追加 `restore`/`restoreMax` 字段、`invariant.done` 只追加计数，
+    `agent.ready`/`options.parse` 只追加 `invariantRestore`/`invariantRestoreMax` 字段，
+    旧 event 语义不变；
 - 解析器遇到未知 event 应忽略并计数，不要报错；
 - `manifest.tsv` 算法标识缺失时默认按 SHA-256；
 - dump 导出产物（§4.3）是**只增不改**的离线输入：`dump-index.tsv` 只追加，`.class`/sidecar

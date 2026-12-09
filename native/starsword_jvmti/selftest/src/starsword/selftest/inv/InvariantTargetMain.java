@@ -18,10 +18,15 @@ import java.nio.file.Paths;
  *   <li>optionally mutate the holder state when {@code go.mutate} appears (simulated external
  *       structural tampering: replace marker with a B instance, add a map entry, zero the
  *       counter) and revert it when {@code go.restore} appears;</li>
+ *   <li>optionally <b>replace</b> the holder state when {@code go.replace} appears (M-E-c:
+ *       marker -> B instance, whole map reference -> a different implementation (empty HashMap),
+ *       counter -> 0); the agent's M-E-c restore column is expected to push the declared
+ *       baselines back, so this variant is never reverted by the target itself;</li>
  *   <li>print {@code DONE} at the end and stay alive briefly so the script can assert the log.</li>
  * </ol>
  *
- * <p>Arguments: {@code <loadMarker> <waitSeconds> <stateSeconds> [<mutateMarker>] [<restoreMarker>]}
+ * <p>Arguments:
+ * {@code <loadMarker> <waitSeconds> <stateSeconds> [<mutateMarker>] [<restoreMarker>] [<replaceMarker>]}
  */
 public final class InvariantTargetMain {
 
@@ -36,6 +41,7 @@ public final class InvariantTargetMain {
         int stateSeconds = (args.length > 2) ? Integer.parseInt(args[2]) : 20;
         Path mutateMarker = (args.length > 3 && !args[3].isEmpty()) ? Paths.get(args[3]) : null;
         Path restoreMarker = (args.length > 4 && !args[4].isEmpty()) ? Paths.get(args[4]) : null;
+        Path replaceMarker = (args.length > 5 && !args[5].isEmpty()) ? Paths.get(args[5]) : null;
 
         System.out.println("PID=" + ProcessHandle.current().pid());
         System.out.println("READY");
@@ -50,6 +56,7 @@ public final class InvariantTargetMain {
         long deadline = System.currentTimeMillis() + stateSeconds * 1000L;
         boolean mutated = false;
         boolean restored = false;
+        boolean replaced = false;
         while (System.currentTimeMillis() < deadline) {
             System.out.println("STATE " + Holder.state());
             System.out.flush();
@@ -66,6 +73,12 @@ public final class InvariantTargetMain {
                 System.out.println("RESTORED " + Holder.state());
                 System.out.flush();
             }
+            if (replaceMarker != null && !replaced && Files.exists(replaceMarker)) {
+                replace();
+                replaced = true;
+                System.out.println("REPLACED " + Holder.state());
+                System.out.flush();
+            }
             Thread.sleep(STATE_INTERVAL_MS);
         }
 
@@ -80,6 +93,13 @@ public final class InvariantTargetMain {
     private static void mutate() {
         Holder.marker = new B();
         Holder.map.put("k3", new A());
+        Holder.counter = 0;
+    }
+
+    /** M-E-c tamper: replace the whole structural references; the native agent should restore them. */
+    private static void replace() {
+        Holder.marker = new B();
+        Holder.map = new java.util.HashMap<String, Object>();
         Holder.counter = 0;
     }
 

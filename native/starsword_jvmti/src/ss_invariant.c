@@ -23,13 +23,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- 操作种类（只读；与 PROTOCOL §4.6 的 op 名一致） ---------------------- */
+/* ---- 操作种类（只读探测 + M-E-c 恢复写动作；与 PROTOCOL §4.6/§4.9 的 op 名一致） -- */
 enum ss_inv_op {
     SS_INV_OP_NONE = 0,
     SS_INV_OP_GET_STATIC_FIELD,
     SS_INV_OP_GET_INSTANCE_FIELD,
     SS_INV_OP_CALL_STATIC,
-    SS_INV_OP_CALL_INSTANCE
+    SS_INV_OP_CALL_INSTANCE,
+    SS_INV_OP_SET_STATIC_FIELD,      /* M-E-c：仅 restore spec 允许 */
+    SS_INV_OP_SET_INSTANCE_FIELD     /* M-E-c：仅 restore spec 允许 */
 };
 
 /* ---- matcher ------------------------------------------------------------- */
@@ -66,6 +68,25 @@ typedef enum ss_inv_vt {
     SS_INV_VT_OBJECT
 } ss_inv_vt;
 
+/* ---- M-E-c 恢复动作（restore 列；与 probe 同语法） ------------------------ */
+typedef struct ss_inv_restore_action {
+    int  op;                                    /* SS_INV_OP_SET_* / CALL_* */
+    char class_dot[SS_MAX_CLASS_NAME];          /* static 动作的目标类 */
+    char ref_alias[SS_INVARIANT_NAME_LEN];      /* instance 动作的对象别名（name=ref:<别名>） */
+    char member[SS_MAX_CLASS_NAME];             /* 字段名 / 方法名 */
+    char desc[SS_MAX_CLASS_NAME];               /* JVM descriptor */
+    int  argc;                                  /* call* 参数个数（set* 固定 1：value） */
+    char args[SS_JNIOPS_MAX_ARGS][SS_JNIOPS_ARG_LEN]; /* set: args[0]=value；call: a0.. */
+    unsigned int arg_baseline_mask;             /* bit i = args[i] 是 `baseline`（取本行基线值） */
+} ss_inv_restore_action;
+
+/* ---- 基线捕获用的探测上下文（M-E-c） ------------------------------------- */
+typedef struct ss_inv_capture {
+    int  want_object;      /* 1 = 本次探测若返回对象/字符串，需捕获全局引用 */
+    int  was_object;       /* 探测结果是否为对象/字符串 */
+    jobject global;        /* 捕获到的对象全局引用（NULL = 结果 null 或未捕获） */
+} ss_inv_capture;
+
 typedef struct ss_invariant_entry {
     char name[SS_INVARIANT_NAME_LEN];       /* 列 1：不变量名（日志 name=） */
     int  op;                                /* ss_inv_op */
@@ -80,7 +101,19 @@ typedef struct ss_invariant_entry {
     char expected[SS_INVARIANT_VALUE_LEN];  /* 列 4：期望字符串（present/absent 可空） */
     int  once;                              /* 可选 flags 列含 once：只检查第一轮 */
     int  line_no;                           /* 来源行号（仅日志） */
-    /* 运行期状态（只被 unique invariant 线程读写） */
+    /* M-E-c：restore 动作（列 6；0 个 = 只检测不恢复） */
+    int  restore_action_count;
+    ss_inv_restore_action restore_actions[SS_INVARIANT_MAX_RESTORE_ACTIONS];
+    /* M-E-c：首次成功探测捕获的基线（标量存 repr，对象/字符串存全局引用） */
+    int  baseline_captured;
+    ss_inv_vt baseline_vt;
+    char baseline_repr[SS_INVARIANT_VALUE_LEN];
+    jobject baseline_global;                /* 全局引用（仅 OBJECT/STRING；NULL 表示 null） */
+    /* M-E-c：恢复状态机 */
+    int  restore_attempts;                  /* 已执行恢复次数（含成功/失败） */
+    int  restore_fail_streak;               /* 连续恢复失败次数 */
+    int  restore_limit_hit;                 /* 1 = 已达到上限，停止该行恢复 */
+    /* 运行期检测状态（只被 unique invariant 线程读写） */
     int  state;                             /* ss_inv_state */
     char last_actual[SS_INVARIANT_VALUE_LEN];
     char prev_actual[SS_INVARIANT_VALUE_LEN];
@@ -99,7 +132,8 @@ typedef struct ss_inv_ctx {
     jclass *classes;
     ss_inv_alias aliases[SS_INVARIANT_MAX_REFS];
     int alias_count;
-    const char *reason;   /* 当前探测失败原因（notFound/exception/refInvalid/badProbe） */
+    const char *reason;   /* 当前探测失败原因（notFound/exception/refInvalid/badProbe/...） */
+    ss_inv_capture *capture; /* M-E-c：非 NULL 时捕获本次探测的对象结果（基线用） */
 } ss_inv_ctx;
 
 /* ---- 模块状态（初始化期写，之后只读） ------------------------------------ */
@@ -113,6 +147,7 @@ static int s_parse_skipped = 0;
 /* ---- 前向声明 ------------------------------------------------------------ */
 static void JNICALL ss_inv_thread(jvmtiEnv *jvmti_env, JNIEnv *env, void *arg);
 static void ss_inv_round(jvmtiEnv *jvmti_env, JNIEnv *env);
+static int ss_inv_match_final(const ss_invariant_entry *e, const char *actual);
 static JNIEnv *ss_inv_get_env(void);
 static jthread ss_inv_new_thread_obj(JNIEnv *env);
 
@@ -668,6 +703,15 @@ static int ss_inv_get_field(ss_inv_ctx *ctx, jclass cls, jobject obj, int is_sta
         if (e->save_alias[0] != '\0') {
             ss_inv_alias_set(ctx, e->save_alias, v);
         }
+        if (ctx->capture != NULL) {
+            ctx->capture->was_object = 1;
+            if (ctx->capture->want_object && v != NULL) {
+                ctx->capture->global = (*ctx->env)->NewGlobalRef(ctx->env, v);
+                if (ctx->capture->global == NULL) {
+                    (void)ss_inv_capture_exception(ctx);
+                }
+            }
+        }
         break;
     }
     default:
@@ -786,6 +830,15 @@ static int ss_inv_call(ss_inv_ctx *ctx, jclass cls, jobject obj, int is_static,
         if (e->save_alias[0] != '\0') {
             ss_inv_alias_set(ctx, e->save_alias, v);
         }
+        if (ctx->capture != NULL) {
+            ctx->capture->was_object = 1;
+            if (ctx->capture->want_object && v != NULL) {
+                ctx->capture->global = (*ctx->env)->NewGlobalRef(ctx->env, v);
+                if (ctx->capture->global == NULL) {
+                    (void)ss_inv_capture_exception(ctx);
+                }
+            }
+        }
         break;
     }
     default:
@@ -836,6 +889,589 @@ static int ss_inv_eval(ss_inv_ctx *ctx, const ss_invariant_entry *e,
     }
     ctx->reason = "badProbe";
     return -1;
+}
+
+/* ---- M-E-c：restore 动作解析 / 基线值 / 执行 ----------------------------- */
+
+/* 第 5/6 列是否像 restore spec（以恢复写动作 op 名开头）。 */
+static int ss_inv_is_restore_op(const char *s)
+{
+    if (s == NULL) {
+        return 0;
+    }
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (ss_starts_with(s, "setstaticfield") || ss_starts_with(s, "setinstancefield")
+        || ss_starts_with(s, "callstatic") || ss_starts_with(s, "callinstance")) {
+        return 1;
+    }
+    return 0;
+}
+
+/*
+ * 解析一个 restore 动作：`<op> key=value ...`，op ∈ setstaticfield / setinstancefield /
+ * callstatic / callinstance（get* 不允许）；成功 0，失败 -1。
+ * `value`（set*，1 个）或 `a0..a7`（call*）里的 token `baseline` 表示"取本行首次成功探测的基线值"；
+ * 其它 token 与 probe 一致（int:/bool:/string:/null/ref:<别名>）。
+ */
+static int ss_inv_parse_restore_action(char *text, ss_inv_restore_action *act)
+{
+    char *p = text;
+    int arg_count = 0;
+    int has_value_key = 0;
+
+    memset(act, 0, sizeof(*act));
+    if (text == NULL || text[0] == '\0') {
+        return -1;
+    }
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    {
+        char *op_start = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
+            p++;
+        }
+        if (*p != '\0') {
+            *p = '\0';
+            p++;
+        }
+        if (strcmp(op_start, "setstaticfield") == 0) {
+            act->op = SS_INV_OP_SET_STATIC_FIELD;
+        } else if (strcmp(op_start, "setinstancefield") == 0) {
+            act->op = SS_INV_OP_SET_INSTANCE_FIELD;
+        } else if (strcmp(op_start, "callstatic") == 0) {
+            act->op = SS_INV_OP_CALL_STATIC;
+        } else if (strcmp(op_start, "callinstance") == 0) {
+            act->op = SS_INV_OP_CALL_INSTANCE;
+        } else {
+            return -1;
+        }
+    }
+    while (*p != '\0') {
+        char *tok = NULL;
+        char *eq = NULL;
+        char key[SS_INVARIANT_NAME_LEN];
+        char *value = NULL;
+
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        tok = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
+            p++;
+        }
+        if (*p != '\0') {
+            *p = '\0';
+            p++;
+        }
+        eq = strchr(tok, '=');
+        if (eq == NULL || eq == tok) {
+            return -1;
+        }
+        *eq = '\0';
+        value = eq + 1;
+        ss_strlcpy(key, tok, sizeof(key));
+        if (strcmp(key, "class") == 0) {
+            if (value[0] == '\0' || strlen(value) >= SS_MAX_CLASS_NAME) {
+                return -1;
+            }
+            ss_strlcpy(act->class_dot, value, sizeof(act->class_dot));
+        } else if (strcmp(key, "name") == 0) {
+            if (!ss_starts_with(value, "ref:") || strlen(value + 4) >= SS_INVARIANT_NAME_LEN) {
+                return -1;
+            }
+            ss_strlcpy(act->ref_alias, value + 4, sizeof(act->ref_alias));
+        } else if (strcmp(key, "member") == 0) {
+            if (value[0] == '\0' || strlen(value) >= SS_MAX_CLASS_NAME) {
+                return -1;
+            }
+            ss_strlcpy(act->member, value, sizeof(act->member));
+        } else if (strcmp(key, "desc") == 0) {
+            if (value[0] == '\0' || strlen(value) >= SS_MAX_CLASS_NAME) {
+                return -1;
+            }
+            ss_strlcpy(act->desc, value, sizeof(act->desc));
+        } else if (strcmp(key, "value") == 0) {
+            if (arg_count != 0) {
+                return -1;
+            }
+            ss_strlcpy(act->args[0], value, sizeof(act->args[0]));
+            if (strcmp(value, "baseline") == 0) {
+                act->arg_baseline_mask |= 1u;
+            }
+            has_value_key = 1;
+            arg_count = 1;
+        } else if (key[0] == 'a' && key[1] >= '0' && key[1] <= '7' && key[2] == '\0') {
+            int idx = key[1] - '0';
+            if (idx > arg_count) {
+                return -1;
+            }
+            ss_strlcpy(act->args[idx], value, sizeof(act->args[idx]));
+            if (strcmp(value, "baseline") == 0) {
+                act->arg_baseline_mask |= (1u << idx);
+            }
+            if (idx == arg_count) {
+                arg_count++;
+            }
+        } else {
+            return -1;
+        }
+    }
+
+    /* 结构校验 */
+    if (act->op == SS_INV_OP_SET_STATIC_FIELD || act->op == SS_INV_OP_CALL_STATIC) {
+        if (act->class_dot[0] == '\0') {
+            return -1;
+        }
+    } else if (act->ref_alias[0] == '\0') {
+        return -1;
+    }
+    if (act->member[0] == '\0' || act->desc[0] == '\0') {
+        return -1;
+    }
+    if (act->op == SS_INV_OP_SET_STATIC_FIELD || act->op == SS_INV_OP_SET_INSTANCE_FIELD) {
+        ss_inv_vt vt = SS_INV_VT_VOID;
+        if (!has_value_key || arg_count != 1) {
+            return -1;
+        }
+        if (ss_inv_field_desc(act->desc, &vt) != 0 || vt == SS_INV_VT_VOID) {
+            return -1;
+        }
+    } else {
+        ss_inv_vt params[SS_JNIOPS_MAX_ARGS];
+        ss_inv_vt ret = SS_INV_VT_VOID;
+        int pc = ss_inv_method_desc(act->desc, params, &ret);
+        if (pc < 0 || pc != arg_count) {
+            return -1;
+        }
+    }
+    act->argc = arg_count;
+    return 0;
+}
+
+/* probe 结果的类型（字段类型 / 方法返回类型）；成功 0，失败 -1。 */
+static int ss_inv_probe_result_vt(const ss_invariant_entry *e, ss_inv_vt *vt)
+{
+    if (e->op == SS_INV_OP_GET_STATIC_FIELD || e->op == SS_INV_OP_GET_INSTANCE_FIELD) {
+        return ss_inv_field_desc(e->desc, vt);
+    }
+    if (e->op == SS_INV_OP_CALL_STATIC || e->op == SS_INV_OP_CALL_INSTANCE) {
+        ss_inv_vt params[SS_JNIOPS_MAX_ARGS];
+        ss_inv_vt ret = SS_INV_VT_VOID;
+        int pc = ss_inv_method_desc(e->desc, params, &ret);
+        if (pc < 0) {
+            return -1;
+        }
+        *vt = ret;
+        return 0;
+    }
+    return -1;
+}
+
+/* 标量基线 repr（`int:7` / `bool:true` / ...）→ 目标类型的 jvalue；失败 -1。 */
+static int ss_inv_parse_scalar_baseline(const char *repr, ss_inv_vt vt, jvalue *out)
+{
+    const char *p = repr;
+    char *end = NULL;
+
+    if (repr == NULL || out == NULL) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    if (vt == SS_INV_VT_BOOL) {
+        if (ss_starts_with(p, "bool:")) {
+            p += 5;
+        }
+        if (strcmp(p, "true") == 0) {
+            out->z = JNI_TRUE;
+            return 0;
+        }
+        if (strcmp(p, "false") == 0) {
+            out->z = JNI_FALSE;
+            return 0;
+        }
+        return -1;
+    }
+    if (vt == SS_INV_VT_LONG) {
+        if (ss_starts_with(p, "long:")) {
+            p += 5;
+        }
+        {
+            long long v = strtoll(p, &end, 10);
+            if (end == p) {
+                return -1;
+            }
+            out->j = (jlong)v;
+        }
+        return 0;
+    }
+    if (vt == SS_INV_VT_FLOAT) {
+        if (ss_starts_with(p, "float:")) {
+            p += 6;
+        }
+        {
+            double v = strtod(p, &end);
+            if (end == p) {
+                return -1;
+            }
+            out->f = (jfloat)v;
+        }
+        return 0;
+    }
+    if (vt == SS_INV_VT_DOUBLE) {
+        if (ss_starts_with(p, "double:")) {
+            p += 7;
+        }
+        {
+            double v = strtod(p, &end);
+            if (end == p) {
+                return -1;
+            }
+            out->d = (jdouble)v;
+        }
+        return 0;
+    }
+    if (vt == SS_INV_VT_BYTE || vt == SS_INV_VT_CHAR || vt == SS_INV_VT_SHORT
+        || vt == SS_INV_VT_INT) {
+        long v = 0;
+        if (ss_starts_with(p, "int:")) {
+            p += 4;
+        }
+        v = strtol(p, &end, 10);
+        if (end == p) {
+            return -1;
+        }
+        if (vt == SS_INV_VT_BYTE) {
+            out->b = (jbyte)v;
+        } else if (vt == SS_INV_VT_CHAR) {
+            out->c = (jchar)v;
+        } else if (vt == SS_INV_VT_SHORT) {
+            out->s = (jshort)v;
+        } else {
+            out->i = (jint)v;
+        }
+        return 0;
+    }
+    return -1;
+}
+
+/* 目标类型能否接受该基线类型（仅做保守检查，最终以 JNI 赋值异常为准）。 */
+static int ss_inv_vt_assignable(ss_inv_vt target, ss_inv_vt src)
+{
+    if (target == src) {
+        return 1;
+    }
+    if (target == SS_INV_VT_OBJECT
+        && (src == SS_INV_VT_OBJECT || src == SS_INV_VT_STRING)) {
+        return 1;
+    }
+    return 0;
+}
+
+/* 把 restore 动作第 arg_index 个值（set* 用 0；call* 用 0..N-1）解析成 jvalue。 */
+static int ss_inv_action_value(ss_inv_ctx *ctx, const ss_invariant_entry *e,
+                               const ss_inv_restore_action *act, int arg_index,
+                               ss_inv_vt vt, jvalue *out)
+{
+    const char *tok = act->args[arg_index];
+
+    memset(out, 0, sizeof(*out));
+    if ((act->arg_baseline_mask & (1u << arg_index)) != 0 || strcmp(tok, "baseline") == 0) {
+        if (!e->baseline_captured) {
+            ctx->reason = "baselineUnavailable";
+            return -1;
+        }
+        if (!ss_inv_vt_assignable(vt, e->baseline_vt)) {
+            ctx->reason = "badBaseline";
+            return -1;
+        }
+        if (e->baseline_vt == SS_INV_VT_OBJECT || e->baseline_vt == SS_INV_VT_STRING) {
+            out->l = e->baseline_global;
+            return 0;
+        }
+        if (ss_inv_parse_scalar_baseline(e->baseline_repr, vt, out) != 0) {
+            ctx->reason = "badBaseline";
+            return -1;
+        }
+        return 0;
+    }
+    if (ss_starts_with(tok, "ref:")) {
+        jobject obj = NULL;
+
+        if (vt != SS_INV_VT_OBJECT && vt != SS_INV_VT_STRING) {
+            ctx->reason = "badValue";
+            return -1;
+        }
+        obj = ss_inv_alias_get(ctx, tok + 4);
+        if (obj == NULL) {
+            ctx->reason = "refInvalid";
+            return -1;
+        }
+        out->l = obj;
+        return 0;
+    }
+    return ss_inv_parse_value(ctx, tok, vt, out);
+}
+
+/*
+ * 执行一行声明的全部 restore 动作（按声明顺序，遇到第一个失败即停止）。
+ * 成功 0；失败 -1（ctx->reason 写回）。所有 JNI 调用都做异常捕获，绝不崩 JVM。
+ */
+static int ss_inv_apply_restore(ss_inv_ctx *ctx, const ss_invariant_entry *e)
+{
+    int i = 0;
+
+    for (i = 0; i < e->restore_action_count; i++) {
+        const ss_inv_restore_action *act = &e->restore_actions[i];
+        int is_static = (act->op == SS_INV_OP_SET_STATIC_FIELD
+                         || act->op == SS_INV_OP_CALL_STATIC);
+        jclass cls = NULL;
+        jobject obj = NULL;
+
+        ctx->reason = "exception";
+        if (is_static) {
+            cls = ss_inv_find_class(ctx, act->class_dot);
+            if (cls == NULL) {
+                ctx->reason = "notFound";
+                return -1;
+            }
+        } else {
+            obj = ss_inv_alias_get(ctx, act->ref_alias);
+            if (obj == NULL) {
+                ctx->reason = "refInvalid";
+                return -1;
+            }
+            cls = (*ctx->env)->GetObjectClass(ctx->env, obj);
+            if (cls == NULL || ss_inv_capture_exception(ctx)) {
+                ctx->reason = "exception";
+                return -1;
+            }
+        }
+
+        if (act->op == SS_INV_OP_SET_STATIC_FIELD || act->op == SS_INV_OP_SET_INSTANCE_FIELD) {
+            ss_inv_vt vt = SS_INV_VT_VOID;
+            jfieldID fid = NULL;
+            jvalue val;
+
+            if (ss_inv_field_desc(act->desc, &vt) != 0 || vt == SS_INV_VT_VOID) {
+                ctx->reason = "badSpec";
+                return -1;
+            }
+            fid = is_static ? (*ctx->env)->GetStaticFieldID(ctx->env, cls, act->member, act->desc)
+                            : (*ctx->env)->GetFieldID(ctx->env, cls, act->member, act->desc);
+            if (fid == NULL) {
+                (void)ss_inv_capture_exception(ctx);
+                ctx->reason = "notFound";
+                return -1;
+            }
+            if (ss_inv_action_value(ctx, e, act, 0, vt, &val) != 0) {
+                return -1;
+            }
+            if (is_static) {
+                switch (vt) {
+                case SS_INV_VT_BOOL:   (*ctx->env)->SetStaticBooleanField(ctx->env, cls, fid, val.z); break;
+                case SS_INV_VT_BYTE:   (*ctx->env)->SetStaticByteField(ctx->env, cls, fid, val.b); break;
+                case SS_INV_VT_CHAR:   (*ctx->env)->SetStaticCharField(ctx->env, cls, fid, val.c); break;
+                case SS_INV_VT_SHORT:  (*ctx->env)->SetStaticShortField(ctx->env, cls, fid, val.s); break;
+                case SS_INV_VT_INT:    (*ctx->env)->SetStaticIntField(ctx->env, cls, fid, val.i); break;
+                case SS_INV_VT_LONG:   (*ctx->env)->SetStaticLongField(ctx->env, cls, fid, val.j); break;
+                case SS_INV_VT_FLOAT:  (*ctx->env)->SetStaticFloatField(ctx->env, cls, fid, val.f); break;
+                case SS_INV_VT_DOUBLE: (*ctx->env)->SetStaticDoubleField(ctx->env, cls, fid, val.d); break;
+                case SS_INV_VT_STRING:
+                case SS_INV_VT_OBJECT: (*ctx->env)->SetStaticObjectField(ctx->env, cls, fid, val.l); break;
+                default: break;
+                }
+            } else {
+                switch (vt) {
+                case SS_INV_VT_BOOL:   (*ctx->env)->SetBooleanField(ctx->env, obj, fid, val.z); break;
+                case SS_INV_VT_BYTE:   (*ctx->env)->SetByteField(ctx->env, obj, fid, val.b); break;
+                case SS_INV_VT_CHAR:   (*ctx->env)->SetCharField(ctx->env, obj, fid, val.c); break;
+                case SS_INV_VT_SHORT:  (*ctx->env)->SetShortField(ctx->env, obj, fid, val.s); break;
+                case SS_INV_VT_INT:    (*ctx->env)->SetIntField(ctx->env, obj, fid, val.i); break;
+                case SS_INV_VT_LONG:   (*ctx->env)->SetLongField(ctx->env, obj, fid, val.j); break;
+                case SS_INV_VT_FLOAT:  (*ctx->env)->SetFloatField(ctx->env, obj, fid, val.f); break;
+                case SS_INV_VT_DOUBLE: (*ctx->env)->SetDoubleField(ctx->env, obj, fid, val.d); break;
+                case SS_INV_VT_STRING:
+                case SS_INV_VT_OBJECT: (*ctx->env)->SetObjectField(ctx->env, obj, fid, val.l); break;
+                default: break;
+                }
+            }
+            if (ss_inv_capture_exception(ctx)) {
+                ctx->reason = "exception";
+                return -1;
+            }
+        } else {
+            ss_inv_vt params[SS_JNIOPS_MAX_ARGS];
+            ss_inv_vt ret = SS_INV_VT_VOID;
+            jvalue args[SS_JNIOPS_MAX_ARGS];
+            jmethodID mid = NULL;
+            int pc = 0;
+            int j = 0;
+
+            memset(params, 0, sizeof(params));
+            memset(args, 0, sizeof(args));
+            pc = ss_inv_method_desc(act->desc, params, &ret);
+            if (pc < 0 || pc != act->argc) {
+                ctx->reason = "badSpec";
+                return -1;
+            }
+            mid = is_static ? (*ctx->env)->GetStaticMethodID(ctx->env, cls, act->member, act->desc)
+                            : (*ctx->env)->GetMethodID(ctx->env, cls, act->member, act->desc);
+            if (mid == NULL) {
+                (void)ss_inv_capture_exception(ctx);
+                ctx->reason = "notFound";
+                return -1;
+            }
+            for (j = 0; j < pc; j++) {
+                if (ss_inv_action_value(ctx, e, act, j, params[j], &args[j]) != 0) {
+                    return -1;
+                }
+            }
+            switch (ret) {
+            case SS_INV_VT_VOID:
+                if (is_static) {
+                    (*ctx->env)->CallStaticVoidMethodA(ctx->env, cls, mid, args);
+                } else {
+                    (*ctx->env)->CallVoidMethodA(ctx->env, obj, mid, args);
+                }
+                break;
+            case SS_INV_VT_BOOL:
+                if (is_static) { (void)(*ctx->env)->CallStaticBooleanMethodA(ctx->env, cls, mid, args); }
+                else { (void)(*ctx->env)->CallBooleanMethodA(ctx->env, obj, mid, args); }
+                break;
+            case SS_INV_VT_BYTE:
+                if (is_static) { (void)(*ctx->env)->CallStaticByteMethodA(ctx->env, cls, mid, args); }
+                else { (void)(*ctx->env)->CallByteMethodA(ctx->env, obj, mid, args); }
+                break;
+            case SS_INV_VT_CHAR:
+                if (is_static) { (void)(*ctx->env)->CallStaticCharMethodA(ctx->env, cls, mid, args); }
+                else { (void)(*ctx->env)->CallCharMethodA(ctx->env, obj, mid, args); }
+                break;
+            case SS_INV_VT_SHORT:
+                if (is_static) { (void)(*ctx->env)->CallStaticShortMethodA(ctx->env, cls, mid, args); }
+                else { (void)(*ctx->env)->CallShortMethodA(ctx->env, obj, mid, args); }
+                break;
+            case SS_INV_VT_INT:
+                if (is_static) { (void)(*ctx->env)->CallStaticIntMethodA(ctx->env, cls, mid, args); }
+                else { (void)(*ctx->env)->CallIntMethodA(ctx->env, obj, mid, args); }
+                break;
+            case SS_INV_VT_LONG:
+                if (is_static) { (void)(*ctx->env)->CallStaticLongMethodA(ctx->env, cls, mid, args); }
+                else { (void)(*ctx->env)->CallLongMethodA(ctx->env, obj, mid, args); }
+                break;
+            case SS_INV_VT_FLOAT:
+                if (is_static) { (void)(*ctx->env)->CallStaticFloatMethodA(ctx->env, cls, mid, args); }
+                else { (void)(*ctx->env)->CallFloatMethodA(ctx->env, obj, mid, args); }
+                break;
+            case SS_INV_VT_DOUBLE:
+                if (is_static) { (void)(*ctx->env)->CallStaticDoubleMethodA(ctx->env, cls, mid, args); }
+                else { (void)(*ctx->env)->CallDoubleMethodA(ctx->env, obj, mid, args); }
+                break;
+            case SS_INV_VT_STRING:
+            case SS_INV_VT_OBJECT:
+                if (is_static) { (void)(*ctx->env)->CallStaticObjectMethodA(ctx->env, cls, mid, args); }
+                else { (void)(*ctx->env)->CallObjectMethodA(ctx->env, obj, mid, args); }
+                break;
+            default:
+                ctx->reason = "badSpec";
+                return -1;
+            }
+            if (ss_inv_capture_exception(ctx)) {
+                ctx->reason = "exception";
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* 检查该行是否应停止恢复（达到次数上限/连续失败上限），只记一次 invariant.restore.limit。 */
+static void ss_inv_note_restore_limit(ss_invariant_entry *e, long long round)
+{
+    const char *reason = NULL;
+
+    if (e->restore_limit_hit || g_ss_opts.invariant_restore_max <= 0) {
+        return;
+    }
+    if (e->restore_attempts >= g_ss_opts.invariant_restore_max) {
+        reason = "maxAttempts";
+    } else if (e->restore_fail_streak >= SS_INVARIANT_RESTORE_FAIL_STREAK) {
+        reason = "consecutiveFailures";
+    }
+    if (reason == NULL) {
+        return;
+    }
+    e->restore_limit_hit = 1;
+    (void)ss_atomic_inc64(&g_ss.invariant_restore_limits);
+    ss_log(SS_LEVEL_WARN, "invariant.restore.limit",
+           "round=%lld name=%s reason=%s attempts=%d failStreak=%d max=%d",
+           round, e->name, reason, e->restore_attempts, e->restore_fail_streak,
+           g_ss_opts.invariant_restore_max);
+}
+
+/*
+ * 尝试恢复一行：执行 restore 动作 -> 立即复探同一 probe -> 记 invariant.restore。
+ * 返回 0 = 复探已回到期望（下一轮 tick 会自然记 invariant.recovered），-1 = 失败。
+ */
+static int ss_inv_try_restore(ss_inv_ctx *ctx, ss_invariant_entry *e, long long round,
+                              const char *before)
+{
+    char after[SS_INVARIANT_VALUE_LEN];
+    char safe_before[SS_INV_SAFE_LEN];
+    char safe_after[SS_INV_SAFE_LEN];
+    char safe_baseline[SS_INV_SAFE_LEN];
+    long long t0 = 0;
+    long long took = 0;
+    int rc = 0;
+    int fixed = 0;
+
+    e->restore_attempts++;
+    (void)ss_atomic_inc64(&g_ss.invariant_restore_attempts);
+    t0 = ss_now_ms();
+    rc = ss_inv_apply_restore(ctx, e);
+    if (rc != 0) {
+        const char *reason = (ctx->reason != NULL) ? ctx->reason : "exception";
+
+        e->restore_fail_streak++;
+        (void)ss_atomic_inc64(&g_ss.invariant_restore_fail);
+        if (!g_ss.shutting_down) {
+            ss_log(SS_LEVEL_WARN, "invariant.restore.fail",
+                   "name=%s reason=%s attempt=%d", e->name, reason, e->restore_attempts);
+        }
+        ss_inv_note_restore_limit(e, round);
+        return -1;
+    }
+
+    /* 立即复探同一 probe：只有复探回到 matcher 期望才算恢复成功 */
+    after[0] = '\0';
+    ctx->capture = NULL;
+    if (ss_inv_eval(ctx, e, after, sizeof(after)) == 0 && ss_inv_match_final(e, after)) {
+        fixed = 1;
+    }
+    took = ss_now_ms() - t0;
+    if (fixed) {
+        e->restore_fail_streak = 0;
+        (void)ss_atomic_inc64(&g_ss.invariant_restore_ok);
+    } else {
+        e->restore_fail_streak++;
+        (void)ss_atomic_inc64(&g_ss.invariant_restore_fail);
+    }
+    if (!g_ss.shutting_down) {
+        ss_inv_safe(before, safe_before, sizeof(safe_before));
+        ss_inv_safe(after, safe_after, sizeof(safe_after));
+        ss_inv_safe(e->baseline_repr, safe_baseline, sizeof(safe_baseline));
+        ss_log(SS_LEVEL_INFO, "invariant.restore",
+               "name=%s ok=%d before=%s after=%s baseline=%s attempt=%d tookMs=%lld",
+               e->name, fixed, safe_before, safe_after, safe_baseline,
+               e->restore_attempts, took);
+    }
+    ss_inv_note_restore_limit(e, round);
+    return fixed ? 0 : -1;
 }
 
 /* ---- matcher ------------------------------------------------------------- */
@@ -1165,17 +1801,58 @@ static void ss_inv_round(jvmtiEnv *jvmti_env, JNIEnv *env)
         checks++;
         (void)ss_atomic_inc64(&g_ss.invariant_checks);
         actual[0] = '\0';
-        if (ss_inv_eval(&ctx, e, actual, sizeof(actual)) != 0) {
-            errors++;
-            (void)ss_atomic_inc64(&g_ss.invariant_errors);
-            if (e->state != SS_INV_ST_ERROR) {
-                const char *reason = (ctx.reason != NULL) ? ctx.reason : "exception";
-                ss_log(SS_LEVEL_WARN, "invariant.error",
-                       "round=%lld name=%s reason=%s line=%d",
-                       round, e->name, reason, e->line_no);
+        {
+            /* M-E-c：该行有 restore 且尚未捕获基线时，本次探测顺带捕获对象结果，
+             * 首次成功求值后把结果记为该行的恢复基线（标量存 repr，对象存全局引用）。 */
+            ss_inv_capture cap;
+            int want_capture = (!e->baseline_captured && e->restore_action_count > 0);
+            int eval_rc = 0;
+
+            memset(&cap, 0, sizeof(cap));
+            cap.want_object = want_capture;
+            ctx.capture = want_capture ? &cap : NULL;
+            eval_rc = ss_inv_eval(&ctx, e, actual, sizeof(actual));
+            ctx.capture = NULL;
+            if (eval_rc == 0 && want_capture) {
+                ss_inv_vt rvt = SS_INV_VT_VOID;
+
+                if (ss_inv_probe_result_vt(e, &rvt) == 0 && rvt != SS_INV_VT_VOID) {
+                    int capture_ok = 1;
+
+                    if (cap.was_object && cap.global == NULL && strcmp(actual, "null") != 0) {
+                        capture_ok = 0; /* NewGlobalRef 失败：保留未捕获状态，下轮重试 */
+                    }
+                    if (capture_ok) {
+                        e->baseline_vt = rvt;
+                        e->baseline_global = cap.global;
+                        ss_strlcpy(e->baseline_repr, actual, sizeof(e->baseline_repr));
+                        e->baseline_captured = 1;
+                        (void)ss_atomic_inc64(&g_ss.invariant_baselines);
+                        {
+                            char safe_base[SS_INV_SAFE_LEN];
+                            ss_inv_safe(actual, safe_base, sizeof(safe_base));
+                            ss_log(SS_LEVEL_INFO, "invariant.baseline",
+                                   "name=%s actual=%s line=%d", e->name, safe_base, e->line_no);
+                        }
+                    } else {
+                        ss_log(SS_LEVEL_DEBUG, "invariant.baseline",
+                               "name=%s ok=0 reason=globalRefFailed line=%d",
+                               e->name, e->line_no);
+                    }
+                }
             }
-            e->state = SS_INV_ST_ERROR;
-            continue;
+            if (eval_rc != 0) {
+                errors++;
+                (void)ss_atomic_inc64(&g_ss.invariant_errors);
+                if (e->state != SS_INV_ST_ERROR) {
+                    const char *reason = (ctx.reason != NULL) ? ctx.reason : "exception";
+                    ss_log(SS_LEVEL_WARN, "invariant.error",
+                           "round=%lld name=%s reason=%s line=%d",
+                           round, e->name, reason, e->line_no);
+                }
+                e->state = SS_INV_ST_ERROR;
+                continue;
+            }
         }
         ss_strlcpy(e->prev_actual, e->last_actual, sizeof(e->prev_actual));
         ss_strlcpy(e->last_actual, actual, sizeof(e->last_actual));
@@ -1208,6 +1885,17 @@ static void ss_inv_round(jvmtiEnv *jvmti_env, JNIEnv *env)
                 }
             }
             e->state = SS_INV_ST_DRIFT;
+
+            /* M-E-c：drift + 该行声明了 restore + 全局开启 + 未超限 -> 尝试自动恢复。
+             * 每轮每行最多一次恢复（成功则下一轮 tick 记 invariant.recovered）。 */
+            if (g_ss_opts.invariant_restore && e->restore_action_count > 0
+                && !e->restore_limit_hit && g_ss_opts.invariant_restore_max > 0) {
+                if (e->restore_attempts >= g_ss_opts.invariant_restore_max) {
+                    ss_inv_note_restore_limit(e, round);
+                } else {
+                    (void)ss_inv_try_restore(&ctx, e, round, actual);
+                }
+            }
         }
     }
 
@@ -1453,12 +2141,13 @@ int ss_invariant_init(const char *file)
     while (fgets(line, (int)sizeof(line), f) != NULL) {
         char *s = line;
         size_t len = 0;
-        char *fields[5];
+        char *fields[6];
         int nf = 0;
         ss_invariant_entry *e = NULL;
         const char *reason = NULL;
         int matcher = -1;
         char name_buf[SS_INVARIANT_NAME_LEN];
+        const char *restore_spec = NULL;
 
         line_no++;
         len = strlen(s);
@@ -1482,7 +2171,7 @@ int ss_invariant_init(const char *file)
                    "maxEntries=%d line=%d action=stopLoading", SS_INVARIANT_MAX_ENTRIES, line_no);
             break;
         }
-        nf = ss_inv_split_tabs(s, fields, 5);
+        nf = ss_inv_split_tabs(s, fields, 6);
         if (nf < 3) {
             s_parse_skipped++;
             ss_log(SS_LEVEL_WARN, "invariant.error",
@@ -1527,10 +2216,20 @@ int ss_invariant_init(const char *file)
             }
             ss_strlcpy(e->expected, fields[3], sizeof(e->expected));
         }
+        /* 列 5 = flags（once）或（兼容旧写法）restore spec；列 6 = restore spec。
+         * 若第 5 列以 setX/callX 这类恢复 op 名开头，则视为 restore（旧文件不写 restore 时行为不变）。 */
         if (nf >= 5) {
-            char *flags = ss_inv_trim(fields[4]);
-            if (strstr(flags, "once") != NULL) {
-                e->once = 1;
+            char *col5 = ss_inv_trim(fields[4]);
+
+            if (ss_inv_is_restore_op(col5)) {
+                restore_spec = col5;
+            } else {
+                if (strstr(col5, "once") != NULL) {
+                    e->once = 1;
+                }
+                if (nf >= 6) {
+                    restore_spec = ss_inv_trim(fields[5]);
+                }
             }
         }
         if (ss_inv_parse_probe(ss_inv_trim(fields[1]), e, &reason) != 0) {
@@ -1538,6 +2237,63 @@ int ss_invariant_init(const char *file)
             ss_log(SS_LEVEL_WARN, "invariant.error",
                    "round=0 name=%s reason=badProbe line=%d", name_buf, line_no);
             continue;
+        }
+        /* M-E-c：解析 restore spec（最多 SS_INVARIANT_MAX_RESTORE_ACTIONS 个动作）。
+         * 多动作分隔符：`|` 或"后面紧跟恢复 op 名的 `;`"（JVM descriptor 里本身含 `;`，
+         * 因此不能对分号做无条件切分）。
+         * 语法坏掉时保留该行做检测（restore 置空）并记一次 invariant.error detail=badRestore。 */
+        if (restore_spec != NULL && restore_spec[0] != '\0') {
+            char spec_buf[SS_INVARIANT_RESTORE_SPEC_LEN];
+            char *cursor = NULL;
+            int bad = 0;
+            int action_count = 0;
+
+            if (strlen(restore_spec) >= sizeof(spec_buf)) {
+                bad = 1;
+            } else {
+                ss_strlcpy(spec_buf, restore_spec, sizeof(spec_buf));
+                cursor = spec_buf;
+                while (cursor != NULL && !bad) {
+                    char *sep = NULL;
+                    char *seg = NULL;
+                    char *q = NULL;
+
+                    for (q = cursor; *q != '\0'; q++) {
+                        if (*q == '|') {
+                            sep = q;
+                            break;
+                        }
+                        if (*q == ';' && ss_inv_is_restore_op(q + 1)) {
+                            sep = q;
+                            break;
+                        }
+                    }
+                    if (sep != NULL) {
+                        *sep = '\0';
+                    }
+                    seg = ss_inv_trim(cursor);
+                    if (seg[0] != '\0') {
+                        if (action_count >= SS_INVARIANT_MAX_RESTORE_ACTIONS) {
+                            bad = 1;
+                            break;
+                        }
+                        if (ss_inv_parse_restore_action(seg, &e->restore_actions[action_count]) != 0) {
+                            bad = 1;
+                            break;
+                        }
+                        action_count++;
+                    }
+                    cursor = (sep != NULL) ? (sep + 1) : NULL;
+                }
+            }
+            if (bad) {
+                e->restore_action_count = 0;
+                ss_log(SS_LEVEL_WARN, "invariant.error",
+                       "round=0 name=%s reason=badProbe line=%d detail=badRestore",
+                       name_buf, line_no);
+            } else {
+                e->restore_action_count = action_count;
+            }
         }
         loaded++;
     }
@@ -1592,8 +2348,9 @@ int ss_invariant_start(jvmtiEnv *jvmti_env)
     }
 
     ss_log(SS_LEVEL_INFO, "invariant.start",
-           "entries=%d intervalMs=%d mode=RunAgentThread", s_entry_count,
-           g_ss_opts.invariant_ms);
+           "entries=%d intervalMs=%d restore=%d restoreMax=%d mode=RunAgentThread",
+           s_entry_count, g_ss_opts.invariant_ms, g_ss_opts.invariant_restore,
+           g_ss_opts.invariant_restore_max);
 
     err = (*jvmti_env)->RunAgentThread(jvmti_env, thread_obj, ss_inv_thread, NULL,
                                        JVMTI_THREAD_NORM_PRIORITY);
@@ -1612,7 +2369,30 @@ void ss_invariant_done(void)
         return;
     }
     ss_log(SS_LEVEL_INFO, "invariant.done",
-           "rounds=%lld checks=%lld drifts=%lld recovered=%lld errors=%lld",
+           "rounds=%lld checks=%lld drifts=%lld recovered=%lld errors=%lld "
+           "baselines=%lld restoreAttempts=%lld restoreOk=%lld restoreFail=%lld restoreLimits=%lld",
            g_ss.invariant_rounds, g_ss.invariant_checks, g_ss.invariant_drifts,
-           g_ss.invariant_recovered, g_ss.invariant_errors);
+           g_ss.invariant_recovered, g_ss.invariant_errors,
+           g_ss.invariant_baselines, g_ss.invariant_restore_attempts,
+           g_ss.invariant_restore_ok, g_ss.invariant_restore_fail,
+           g_ss.invariant_restore_limits);
+}
+
+void ss_invariant_free(void)
+{
+    int i = 0;
+    JNIEnv *env = ss_inv_get_env();
+
+    /* 基线对象全局引用：只在能拿到 JNIEnv（VM 仍可用）时释放；VM 正在退出时
+     * 交给进程退出回收（最多 SS_INVARIANT_MAX_ENTRIES 个引用，不会无限增长）。 */
+    if (env == NULL) {
+        return;
+    }
+    for (i = 0; i < s_entry_count; i++) {
+        if (s_entries[i].baseline_global != NULL) {
+            (*env)->DeleteGlobalRef(env, s_entries[i].baseline_global);
+            s_entries[i].baseline_global = NULL;
+        }
+        s_entries[i].baseline_captured = 0;
+    }
 }

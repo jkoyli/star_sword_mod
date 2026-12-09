@@ -91,6 +91,13 @@ extern "C" {
 #define SS_INVARIANT_MAX_MS    3600000   /* invariantms= 上限（1 小时） */
 #define SS_INVARIANT_DEFAULT_MS   2000   /* invariantms= 默认周期 */
 
+/* ---- M-E-c 不变量 drift 自动恢复（restore 列 / invariantrestore*） -------- */
+#define SS_INVARIANT_MAX_RESTORE_ACTIONS   4   /* 单行 restore spec 最多拆出的动作数 */
+#define SS_INVARIANT_RESTORE_MAX_LIMIT  1000   /* invariantrestoremax= 上限 */
+#define SS_INVARIANT_RESTORE_DEFAULT_MAX   3   /* invariantrestoremax= 默认值 */
+#define SS_INVARIANT_RESTORE_FAIL_STREAK   3   /* 连续失败达到该次数即停止该行恢复 */
+#define SS_INVARIANT_RESTORE_SPEC_LEN   4096   /* restore 列原始文本上限 */
+
 /* ---- 日志级别（数值越大越详细） ------------------------------------------ */
 #define SS_LEVEL_ERROR 0
 #define SS_LEVEL_WARN  1
@@ -127,6 +134,8 @@ typedef struct ss_options {
     int  restore;                                        /* restore=0|1，检测到 drift 时是否用基线字节恢复，默认 1 */
     char invariants_file[SS_MAX_PATH];                   /* invariants=<文件>，默认空 = 关闭（M-E-b 结构不变量） */
     int  invariant_ms;                                   /* invariantms=<毫秒>，0 = 关闭，非 0 范围 500..3600000，默认 2000 */
+    int  invariant_restore;                              /* invariantrestore=0|1，默认 1 = 有 restore 列即自动恢复（M-E-c） */
+    int  invariant_restore_max;                          /* invariantrestoremax=<n>，每行最多恢复次数，默认 3，范围 0..1000 */
     int  max_per_class;                                  /* maxPerClass=，每个类名最多写几条，默认 3 */
     int  max_total;                                      /* maxTotal=，hook 采样日志总条数上限，默认 20000 */
     int  selftest;                                       /* selftest=1|0，启动时做 SHA-256 已知向量自测，默认 1 */
@@ -228,6 +237,11 @@ typedef struct ss_agent_state {
     volatile long long invariant_drifts;  /* M-E-b：累计 drift 次数（状态翻转） */
     volatile long long invariant_recovered; /* M-E-b：累计 recovered 次数（drift -> ok） */
     volatile long long invariant_errors;  /* M-E-b：累计探测错误次数 */
+    volatile long long invariant_baselines; /* M-E-c：累计捕获的基线值数 */
+    volatile long long invariant_restore_attempts; /* M-E-c：累计恢复尝试次数（含成功/失败） */
+    volatile long long invariant_restore_ok;       /* M-E-c：复探确认恢复成功的次数 */
+    volatile long long invariant_restore_fail;     /* M-E-c：恢复失败（动作失败/复探仍 drift）次数 */
+    volatile long long invariant_restore_limits;   /* M-E-c：因上限停止恢复的行次数 */
     volatile int invariant_thread_started; /* 1 = invariant agent 线程已启动（只启动一次） */
     unsigned int caps_class_hook : 1;        /* can_generate_all_class_hook_events */
     unsigned int caps_retransform : 1;       /* can_retransform_classes */

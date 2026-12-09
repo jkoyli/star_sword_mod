@@ -219,9 +219,9 @@ spec 行：internalName TAB kind(boolean|int) TAB value TAB methodName TAB metho
 ## 5. 一键回归（本机，全部 exit 0；数字是当前基线）
 
 > **2026-12-09 晚 最终基线**（本机，Lead 在 danger-full-access 会话实测）：
-> attach **145** / patch **1935** / selfcheck **493** / M0 **19** / M2 **40** / dump **24** / check **11** /
+> attach **145** / patch **1935** / selfcheck **548** / M0 **19** / M2 **40** / dump **24** / check **11** /
 > jniops **66** / watchdog **92**（5 用例，attach 与 startup 两种注入模式均 92）/ **verify(M-E-a) 77**（4 用例）/
-> **invariant(M-E-b) 73**（6 用例，两种注入模式）。DLL 当前 **180,704 B**（sha `db7624…`，协议 0.3.0-me 含 M-E-b）。
+> **invariant(M-E-b/c) 153**（11 用例，两种注入模式）。DLL 当前 **190,911 B**（sha `43b08c10…`，协议 0.3.0-me 含 M-E-c）。
 > 跨进程用例（attach / `--wait-target` / 真机）在**受限于 attach 的上下文**（含部分子代理会话）仍会失败
 > （`VirtualMachine.attach` 拒绝访问、`list()` 恒空）——这是环境限制，不是代码回归；在 unrestricted 会话可全绿。
 > （旧稿数字：attach 78/95、patch 1866、selfcheck 330/344/356、jniops 45、watchdog 32。）
@@ -242,7 +242,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-jniops-selftest.ps1 # JNIOPS（66 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1 # WATCHDOG（92 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1  # M-E-a（77 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1 # M-E-b（73 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1 # M-E-b/c（153 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest.ps1      # AGENT CHANNEL SELFTEST OK（含 hybrid/extraction/dist jar）
 # 构建 + 分发产物（DLL 自动内嵌，输出 dist/<ver>.JAR + .sha256）：
 $env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'; .\gradlew.bat distJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle
@@ -1215,11 +1215,11 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
 
 ```powershell
 git status --short
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1            # 493 项
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1            # 548 项
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1 # 92 项
 cmd /c tools\jvmti-attach\build.cmd                                                                 # 145 项（需可 attach 的上下文）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1   # M-E-a（77 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1 # M-E-b（73 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1 # M-E-b/c（153 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1                      # 1935 项
 # 客户端（需 unrestricted；pwsh 管道禁止，用文件重定向）：
 # -Scenario adversary -AdversaryJarRegex '<runner-regex>' -ExtraJvmArgs "-DPig2.hukkatsu=true" ...
@@ -1416,3 +1416,63 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
 2. **A1–A3** native 攻击面（§8.4 双通道）仍是主线；
 3. 综合演练：找机会开 `patchdir + verify + watchdog + invariants` 一起跑长会话（30 min），观察开销/误报；
 4. 用户人工验收项不变（星辉剑打 Flashfur 断根观感）。
+---
+
+## 18. 2026-12-09 深夜（接 §17）· M-E-c 完成：结构/事件 drift 自动恢复 ✅
+
+> 目标（§12.6 M-E / §17.5-1）：在 M-E-b 检测之上增加"**基线捕获 + 运行者声明的恢复动作**"，
+> drift 时自动写回/调用并立即复探；内置尝试上限防恢复风暴。代码零目标名，恢复动作全部运行者 TSV 声明。
+
+### 18.1 契约（PROTOCOL §4.9 扩展）
+
+- 文件 4~6 列：`name <TAB> probe <TAB> matcher <TAB> expected [<TAB> flags] [<TAB> restore]`；
+  列 6 `restore` 与 probe 同语法（`setstaticfield`/`setinstancefield` 为主，也允许 `call*`）；
+  `value=baseline` / `aN=baseline` = **本行首次成功探测捕获的基线值**（标量 typed / 对象·字符串 JNI 全局引用）；
+  多动作 `|` 分隔（最多 4 个，遇失败停止）；第 5 列若以恢复 op 名开头则视为 restore（兼容旧写法）。
+- options：`invariantrestore=0|1`（默认 1）、`invariantrestoremax=<n>`（默认 3，0..1000；0=只报告不恢复）。
+- 流程：首探成功 → `invariant.baseline`（每行一次）→ drift → 执行 restore（异常隔离）→ **立即复探** →
+  `invariant.restore name= ok=0|1 before= after= baseline= attempt= tookMs=` → 下轮 `invariant.recovered`；
+  累计达 max 或连续失败 3 次 → `invariant.restore.limit` 停止（检测继续）。
+- 自测：`run-invariant-selftest.ps1` **153 项 / 11 用例**（新增 restore-ok 对象/标量/整只集合引用、restore-collection、
+  restore-disabled、restore-limit、restore-badspec）；`selfcheck.ps1` **548 项**（+55）。
+
+### 18.2 客户端实机验证（2.8.3，无 patchdir 反例）
+
+- 基线：`invariant.baseline name=launch_plugins_class actual=object:cpw.mods.modlauncher.LaunchPluginHandler`。
+- 第 8 轮检测到对手劫持 → **自动恢复成功**：
+  `invariant.restore name=launch_plugins_class ok=1 before=object:kakiku.pig2mod.xform.MyLaunchPluginHandler
+  after=object:cpw.mods.modlauncher.LaunchPluginHandler baseline=…LaunchPluginHandler attempt=1`
+- 对手再次劫持时 attempt=2/3 均恢复成功；第 3 次后
+  `invariant.restore.limit round=10 name=launch_plugins_class reason=maxAttempts attempts=3 max=3` 停止（防写风暴），
+  之后该行继续以 drift 报告（检测不失效）；`service_lookup_size 4→3` 无 restore 声明 → 仅检测。
+- 健康：`MC CLIENT VERIFY OK`、0 crash、无自重启；Entity=156,806（无 patchdir，剥离未关闭，符合预期）。
+- **结论**：检测→恢复→复探→限次保护闭环成立；但**单次恢复不是永久修复**（对手持续再劫持），
+  真正稳定需"上游阻断（patchdir/早注入）"或"持续恢复策略（提高 max/缩短周期）"。
+- 证据：`_research/04-证据/logs/2026-12-09-客户端-M-E-c-自动恢复.md`；
+  运行者文件 `_research/06-工具与代码/jvmti-对抗验收/M-Ec-invariants-283-restore.tsv`；
+  会话 `C:\mcv\client\evidence\20261209-mec-restore\`。
+
+### 18.3 已知限制
+
+1. 基线 = 本行首探值（首探前被篡改则以篡改值为基线）；
+2. restore 是**写操作**（`call*` 有业务副作用）→ 只对可信运行者文件、专用环境、低风险字段逐步启用；
+3. `value=baseline` 类型须与 probe 结果兼容；对象字段在启动早期可能为 `null`（建议稳定后再纳入恢复）；
+4. 单次恢复不保证永久；累计上限后只检测；
+5. 集合"同对象内条目被删"无法用对象级写回修复（需 `callinstance put/putAll` + 集合快照，属后续增强）。
+
+### 18.4 本轮产物与基线
+
+- DLL：**190,911 B** / sha256 `43b08c10…e9380`（0.3.0-me，含 M-E-c）。
+- dist 重建：`dist/star_sword_mod-2.3.30.JAR` = **2,280,282 B** / jar sha `fd65bf76…`/
+  内嵌 DLL `43b08c10…`；`.sha256` 已更新。
+- 全量离线回归（新 DLL）：selfcheck **548** / invariant **153**（attach 147）/ verify 77 / watchdog 92 / m0 19 /
+  m2 40 / dump 24 / check 11 / jniops 66 全绿。
+- 现场已恢复：客户端未运行；mods 恢复（2.8.2 `.bak`、2.8.3 启用、star_sword 2.3.30.JAR）；
+  临时 `config/star_sword/agent.properties`、`config/star_sword/premain/` 已清理。
+
+### 18.5 下一轮
+
+1. **持续恢复策略**（可选）：恢复成功后按"漂移频率"自适应提高 max/缩短周期，或在恢复失败时升级为"只读降级告警"；
+2. **A1–A3 native 攻击面**（§8.4 双通道）仍是主线；
+3. 综合长跑：`patchdir + verify + watchdog + invariants(+restore)` 全开 30 min，观察开销/误报/恢复次数；
+4. 用户人工验收项（星辉剑打 Flashfur 断根观感）不变。

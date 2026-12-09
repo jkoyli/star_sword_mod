@@ -21,8 +21,8 @@
 | `src/starsword/selftest/TamperAgent.java` / `TamperAttachMain.java` / `WatchdogTargetMain.java` | M5 夹具：java agent 模拟"对手覆盖回原始字节"（`mode=retransform` / `mode=redefine`）、外部 loadAgent、长跑目标 JVM |
 | `run-watchdog-selftest.ps1` | M5 端到端：`watchdog` -> tamper 覆盖（retransform / redefineClasses）-> `patch.reapply` 顶回 -> 最终行为仍为补丁值；含 redefine 控制组；`-Injection attach|startup` |
 | `run-verify-selftest.ps1` | M-E 端到端：`baselineDir` + `verify` + `restore` -> tamper 改方法体 -> `verify.drift` -> `restore.done` -> 行为回到基线值；含 `restore=0`/`verify=0`/无基线对照组；`-Injection attach|startup` |
-| `src/starsword/selftest/inv/{A,B,Holder,InvariantTargetMain}.java` | M-E-b 夹具：结构身份对象（A/B）、`Holder`（marker/map/counter）、长跑目标 JVM（打印 BASELINE/STATE，按标记触发篡改/还原） |
-| `run-invariant-selftest.ps1` | M-E-b 端到端：`invariants` 数据文件 + `invariantms` 周期检测 -> `invariant.tick` / `drift` / `recovered` / `error`；含 ok/drift/error/off/badFile 用例；`-Injection attach|startup` |
+| `src/starsword/selftest/inv/{A,B,Holder,InvariantTargetMain}.java` | M-E-b/M-E-c 夹具：结构身份对象（A/B）、`Holder`（marker/map/counter）、长跑目标 JVM（打印 BASELINE/STATE，按标记触发篡改/还原/整只引用替换） |
+| `run-invariant-selftest.ps1` | M-E-b/M-E-c 端到端：`invariants` + `invariantms` 周期检测 -> `invariant.tick`/`drift`/`recovered`/`error`；restore 列 -> `invariant.baseline`/`invariant.restore`/`invariant.restore.limit`；含 ok/drift/error/off/badFile + 5 组恢复用例；`-Injection attach|startup` |
 
 ## 运行
 
@@ -246,7 +246,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-verify-selfte
 事件/字段契约见 `../PROTOCOL.md §4.8`；实现机制、检测语义（为什么用 GetBytecodes 而不是整类
 字节 SHA）与实测结论见 `../README.md §11.8 / §13.8 / §15.23-27`。
 
-## M-E-b 结构/事件不变量周期检测
+## M-E-b / M-E-c 结构/事件不变量周期检测 + drift 自动恢复
 
 ```powershell
 cd native\starsword_jvmti
@@ -258,12 +258,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-sel
 ```
 
 夹具：纯 JDK 合成类 `src/starsword/selftest/inv/{A,B,Holder,InvariantTargetMain}.java`
-（`marker` 声明类型 Object 用于观察运行时类；`map` 预置 2 项；`counter`）。
-目标 JVM 打印 `BASELINE` / 持续 `STATE marker=.. mapSize=.. counter=..`，并按标记文件触发
-**运行期结构篡改**（marker 换成 B / map 加一项 / counter 清零）与还原。
+（`marker` 声明类型 Object 用于观察运行时类；`map` 声明 Map、初值 LinkedHashMap（预置 2 项）；
+`counter`）。目标 JVM 打印 `BASELINE` / 持续 `STATE marker=.. mapSize=.. counter=..`，并按标记文件触发
+**运行期结构篡改**：`go.mutate`（marker 换成 B / map 加一项 / counter 清零）与 `go.restore` 还原；
+`go.replace`（M-E-c：marker 换 B / 整只 map 引用换成空 HashMap / counter 清零，**目标自己不还原**，
+交给 native restore）。
 
-脚本现场生成 6 个不变量声明文件场景（ok / drift / error / badformat / missing；off 不传），
-全部用 `invariants=` + `invariantms=500` 传给 native agent，用例与断言：
+脚本现场生成 11 组不变量文件场景（ok / drift / error / badformat / missing / restore /
+restore-collection / restore-limit / restore-badspec；off 不传；restore-disabled 复用 restore 文件
++ `invariantrestore=0`），全部用 `invariants=` + `invariantms=500` 传给 native agent，用例与断言：
+
+**M-E-b 检测（6 组）：**
 
 1. `ok`：`invariant.start entries=5`、`invariant.tick checks=5 ok=5 drift=0 error=0`
    （带 `hookCallbacks/patchApplies/watchdogTicks` 健康计数器）、无 drift、进程不崩；
@@ -277,5 +282,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-sel
 5. `badfile-format`：坏格式文件 -> `invariant.disabled reason=badFile skipped=N`、无 tick；
 6. `badfile-missing`：不存在的文件路径 -> `invariant.disabled reason=badFile`、无 tick。
 
-本机实测：`-Injection startup` **73 项检查全绿**；`-Injection attach` **67 项全绿**。
-事件/字段契约见 `../PROTOCOL.md §4.9`；实现机制与实测结论见 `../README.md §11.9 / §13.9 / §15.28-31`。
+**M-E-c 自动恢复（5 组；目标只做 `go.replace`，恢复必须由 native 侧完成）：**
+
+7. `restore-ok`：3 行带 `value=baseline`（marker 对象 / map 引用 / counter 标量）-> 先等到
+   3 条 `invariant.baseline`，替换后 3 条 `invariant.drift`，再 3 条 `invariant.restore ok=1`
+   （`after=object:...A` / `object:java.util.LinkedHashMap` / `int:7`），随后 3 条
+   `invariant.recovered`、tick 回 `ok=5 drift=0`、最终 `STATE` 回 A/2/7 且目标自身**没有**
+   `RESTORED` 行（证明恢复是 native 侧做的）；
+8. `restore-collection`：整只 map 引用被替换成不同实现类（LinkedHashMap -> HashMap）->
+   `invariant.drift map.object` -> `invariant.restore ok=1 after=object:java.util.LinkedHashMap`
+   -> `invariant.recovered`，`STATE` mapSize 回 2；
+9. `restore-disabled`：`invariantrestore=0` -> 有 drift、**无任何 `invariant.restore` 事件**、
+   无 recovered、tick 仍 drift、进程不崩；
+10. `restore-limit`：restore 动作写非基线值（无法修好）+ `invariantrestoremax=1` ->
+    `invariant.restore ok=0` -> `invariant.restore.limit reason=maxAttempts`；尝试次数受上限约束；
+11. `restore-badspec`：坏 restore spec（缺 desc）-> 加载期
+    `invariant.error round=0 detail=badRestore`；该行仍检测但不尝试恢复；其它行照常
+    `invariant.restore ok=1` + `invariant.recovered`；进程不崩。
+
+本机实测：`-Injection startup` **153 项检查全绿**；`-Injection attach` **147 项全绿**。
+事件/字段契约见 `../PROTOCOL.md §4.9`；实现机制与实测结论见 `../README.md §11.9 / §13.9 / §15.28-35`。

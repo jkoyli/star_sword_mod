@@ -41,6 +41,8 @@ enum ss_opt_key {
     SS_KEY_RESTORE,
     SS_KEY_INVARIANTS,
     SS_KEY_INVARIANTMS,
+    SS_KEY_INVARIANTRESTORE,
+    SS_KEY_INVARIANTRESTOREMAX,
     SS_KEY_COUNT
 };
 
@@ -51,7 +53,7 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "jniops", "jnioplayat", "jniopswaitclass", "jniopstries", "jniopsinterval",
     "jniopsrepeat", "jniopsrepeatcount",
     "watchdog", "baselinedir", "verify", "restore",
-    "invariants", "invariantms"
+    "invariants", "invariantms", "invariantrestore", "invariantrestoremax"
 };
 
 /* 把 raw 值两侧的成对双引号去掉（agent options 不是 shell 命令行，但 attach 器可能带引号） */
@@ -154,6 +156,14 @@ void ss_options_defaults(ss_options *opts)
      */
     opts->invariants_file[0] = '\0';
     opts->invariant_ms = SS_INVARIANT_DEFAULT_MS;
+
+    /*
+     * M-E-c 不变量 drift 自动恢复默认**开启**（只有 invariants 文件里声明了 restore 列才生效）：
+     * invariantrestore=0 全局只检测不恢复；invariantrestoremax 限制每行最多恢复次数
+     * （默认 3，0 = 该行只报告不恢复，上限 1000）。
+     */
+    opts->invariant_restore = 1;
+    opts->invariant_restore_max = SS_INVARIANT_RESTORE_DEFAULT_MAX;
 }
 
 static void ss_opt_record_unknown(ss_options *opts, const char *key)
@@ -475,6 +485,15 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
             }
             opts->invariant_ms = im;
         }
+        break;
+    case SS_KEY_INVARIANTRESTORE:
+        /* 0 = 全局只检测不恢复；1（默认）= 文件里声明了 restore 列即自动恢复 */
+        opts->invariant_restore = ss_parse_bool(value, opts->invariant_restore);
+        break;
+    case SS_KEY_INVARIANTRESTOREMAX:
+        /* 每行最多恢复次数，0..1000（0 = 该行只报告不恢复） */
+        opts->invariant_restore_max = ss_parse_int(value, opts->invariant_restore_max,
+                                                   0, SS_INVARIANT_RESTORE_MAX_LIMIT);
         break;
     default:
         break;

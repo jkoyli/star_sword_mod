@@ -185,8 +185,10 @@ java -agentpath:<绝对路径>/starsword_jvmti.dll=<options> ...
 | `baselineDir` | **空** | M-E：类字节基线目录（`manifest.tsv` + `<点号内部名>.class`）；空 = 不加载基线、行为不变；见 §11.8 |
 | `verify` | `0` | M-E：周期完整性检测间隔毫秒（`0` 或 `500..3600000`）；0 = 不创建检测线程、行为不变 |
 | `restore` | `1` | M-E：检测到 drift 时是否用基线整类字节自动恢复；`0` = 只检测不恢复（对照/取证模式） |
-| `invariants` | **空** | M-E-b：结构/事件不变量数据文件（运行者本地 TSV，4~5 列）；空 = 不读文件、不起检测线程、行为不变；见 §11.9 |
+| `invariants` | **空** | M-E-b：结构/事件不变量数据文件（运行者本地 TSV，4~6 列；第 6 列是 M-E-c restore）；空 = 不读文件、不起检测线程、行为不变；见 §11.9 |
 | `invariantms` | `2000` | M-E-b：不变量周期检测间隔毫秒（`0` = 关闭；非 0 范围 `500..3600000`） |
+| `invariantrestore` | `1` | M-E-c：`1` = 文件里声明了 restore 列即自动恢复；`0` = 全局只检测不恢复 |
+| `invariantrestoremax` | `3` | M-E-c：每行最多恢复次数（`0..1000`）；`0` = 该行只报告不恢复；超限/连续失败 3 次停止该行恢复并记 `invariant.restore.limit` |
 
 示例（中性占位符）：
 
@@ -234,7 +236,10 @@ invariants=C:\tmp\spec\invariants.tsv,invariantms=2000
 12. `invariantms` 线程每 `invariantms` 毫秒按 `invariants` 文件逐行执行只读 probe
     （`GetLoadedClasses` 一次快照 + JNI 字段读/方法调用，支持 `save=`/`ref:` 跨行引用），
     用 matcher 比对并记 `invariant.tick`；状态翻转时记 `invariant.drift` / `invariant.recovered`，
-    单行失败记 `invariant.error` 后继续。
+    单行失败记 `invariant.error` 后继续；
+13. **M-E-c** 自动恢复：声明了 restore 列的行首次成功求值时捕获基线（`invariant.baseline`），
+    drift 且未超限时执行 restore 写动作 + 立即复探（`invariant.restore`），复探成功则下一轮 tick
+    记 `invariant.recovered`；达到次数上限/连续失败记 `invariant.restore.limit` 并停止该行恢复。
 
 > **时序要点（M0 实测）**：`ClassFileLoadHook` 只对 hook **注册之后**发生的类加载/retransform 生效。
 > 若目标类在 attach 之前已加载，需用 `retransform=<类名>` 主动触发一次；或等运行期新类加载。
@@ -462,16 +467,16 @@ STATE GUARD allow=false limit=1 untouched=5   # 恢复后
   （`verify.skip reason=patchManaged`），避免两套字节互顶；
 - 契约见 [PROTOCOL.md §4.8](PROTOCOL.md)。
 
-## 11.9 M-E-b：结构/事件不变量周期检测（invariants / invariantms）
+## 11.9 M-E-b / M-E-c：结构/事件不变量周期检测 + drift 自动恢复（invariants / invariantms）
 
-> 交接文档 §12.6 M-E 的"检测"部分：**只检测、不恢复**（类字节恢复由 §11.8 的 M-E-a 负责，
-> Win32 外部窗口不做）。把"运行期结构身份 / 对象成员 / 事件与计数状态"变成**运行者声明的
-> 数据文件**，由 native agent 周期核对。代码零目标名：所有目标/期望值都来自运行者本地文件。
+> 交接文档 §12.6 M-E 的"检测 + 恢复"部分（类字节恢复由 §11.8 的 M-E-a 负责，Win32 外部窗口不做）。
+> 把"运行期结构身份 / 对象成员 / 事件与计数状态"变成**运行者声明的数据文件**，由 native agent
+> 周期核对（M-E-b）；M-E-c 再按第 6 列 restore 自动恢复（写动作同样由运行者声明）。代码零目标名。
 
-**不变量文件（UTF-8 TSV，`#` 整行注释、空行忽略，每行 4~5 列）：**
+**不变量文件（UTF-8 TSV，`#` 整行注释、空行忽略，每行 4~6 列；M-E-c 的第 6 列见 §11.9.1）：**
 
 ```text
-name <TAB> probe <TAB> matcher <TAB> expected [<TAB> flags]
+name <TAB> probe <TAB> matcher <TAB> expected [<TAB> flags] [<TAB> restore]
 ```
 
 - `probe` 复用 §4.6 jniops 的**单条只读操作**语法：`getstaticfield` / `getinstancefield` /
@@ -506,7 +511,8 @@ counter         getstaticfield class=com.example.Holder member=counter desc=I   
    `invariant.recovered`（避免每轮刷屏）；`invariant.error` 连续失败只在首次翻转记；
    `invariant.tick` 带健康计数器 `hookCallbacks` / `patchApplies` / `watchdogTicks`。
 
-**实测（`selftest/run-invariant-selftest.ps1`；`-Injection startup` 73 项、`-Injection attach` 67 项全绿）**：
+**实测（`selftest/run-invariant-selftest.ps1`；M-E-b 6 组检测用例 + M-E-c 5 组恢复用例；
+`-Injection startup` 153 项、`-Injection attach` 147 项全绿）：**
 
 ```text
 event=invariant.config file=<...>/ok.tsv entries=5 skipped=0
@@ -529,6 +535,67 @@ RESTORED marker=starsword.selftest.inv.A mapSize=2 counter=7
 - 已知边界：检测的是"每轮探测时的当前值"；`object:` 只给运行时类名（身份稳定性用
   `System.identityHashCode` 类探针 + `regex`/`equals`）；只读探测（`set*` 记 `badProbe`）；
   首轮目标类未加载时会先记一次 `invariant.error reason=notFound`，类加载后自动转 ok/drift；
+- 契约见 [PROTOCOL.md §4.9](PROTOCOL.md)。
+
+### 11.9.1 M-E-c：不变量 drift 自动恢复（restore 列 / invariantrestore / invariantrestoremax）
+
+> 在 M-E-b 检测之上加**运行者声明的恢复动作**：不变量文件第 6 列写一个写动作 spec
+> （`setstaticfield`/`setinstancefield` 为主，也允许 `callstatic`/`callinstance`），
+> `value=baseline` 表示"本行首次成功探测捕获的基线值"。代码仍零目标名；**只检测不恢复的旧文件
+> 行为完全不变**（没写 restore 列 = 检测模式）。
+
+**文件格式（列 6 = restore；兼容旧 4~5 列；第 5 列若直接以恢复 op 名开头则视为 restore）：**
+
+```text
+name <TAB> probe <TAB> matcher <TAB> expected [<TAB> flags] [<TAB> restore]
+```
+
+```text
+marker.class   getstaticfield class=com.example.Holder member=marker desc=Ljava/lang/Object; save=marker   equals   object:com.example.Impl                    setstaticfield class=com.example.Holder member=marker desc=Ljava/lang/Object; value=baseline
+counter        getstaticfield class=com.example.Holder member=counter desc=I                                 equals   7                                            setstaticfield class=com.example.Holder member=counter desc=I value=baseline
+```
+
+- 多个动作用 `|` 分隔（或用"后接恢复 op 名的 `;`"；JVM descriptor 本身含 `;`，不做无条件分号切分）；
+  最多 4 个，按顺序执行，第一个失败即停止；
+- `value=ref:<别名>` / `aN=ref:<别名>` 可引用当轮 ref 表；`value=baseline` / `aN=baseline` 用本行基线。
+
+**流程：**
+
+1. 声明了 restore 的行**首次成功求值**时捕获基线（标量存 typed 值，对象/字符串存 JNI 全局引用），
+   记一次 `invariant.baseline name=... actual=...`；
+2. drift 且 `invariantrestore=1`、`invariantrestoremax>0`、该行未达上限 -> 执行 restore 动作
+   （异常隔离；失败记 `invariant.restore.fail`）-> **立即复探同一 probe** ->
+   记 `invariant.restore name=... ok=0|1 before=... after=... baseline=... attempt=N tookMs=...`；
+3. 复探成功 -> 下一轮 tick 自然记 `invariant.recovered`；每轮每行最多一次恢复，避免同轮反复写；
+4. 上限：每行累计恢复 ≤ `invariantrestoremax`（默认 3）且连续失败 3 次也停止；超限只记一次
+   `invariant.restore.limit name=... reason=maxAttempts|consecutiveFailures attempts=N`；
+5. `invariantrestore=0` 或 `invariantrestoremax=0`：只检测（有 drift、无 `invariant.restore`）；
+6. 每次尝试都做 JNI 异常捕获，任何失败都不崩 JVM、不影响其它行。
+
+**实测（`selftest/run-invariant-selftest.ps1`；`-Injection startup` 153 项、`-Injection attach` 147 项全绿）**：
+
+```text
+event=invariant.start entries=5 intervalMs=500 restore=1 restoreMax=3 mode=RunAgentThread
+event=invariant.baseline name=marker.class actual=object:starsword.selftest.inv.A line=1
+event=invariant.baseline name=map.object actual=object:java.util.LinkedHashMap line=3
+event=invariant.baseline name=counter actual=int:7 line=5
+event=invariant.drift round=3 name=marker.class expected=object:...A actual=object:...B prevActual=object:...A line=1
+event=invariant.restore name=marker.class ok=1 before=object:starsword.selftest.inv.B after=object:starsword.selftest.inv.A baseline=object:starsword.selftest.inv.A attempt=1 tookMs=0
+event=invariant.restore name=map.object ok=1 before=object:java.util.HashMap after=object:java.util.LinkedHashMap baseline=object:java.util.LinkedHashMap attempt=1 tookMs=0
+event=invariant.restore name=counter ok=1 before=int:0 after=int:7 baseline=int:7 attempt=1 tookMs=0
+event=invariant.recovered round=4 name=marker.class actual=object:starsword.selftest.inv.A prevActual=object:starsword.selftest.inv.B
+# 目标侧：只做替换、从不自己还原；最终 STATE 回到 A/2/7 = native 侧恢复生效
+BASELINE marker=starsword.selftest.inv.A mapSize=2 counter=7
+REPLACED marker=starsword.selftest.inv.B mapSize=0 counter=0
+STATE    marker=starsword.selftest.inv.A mapSize=2 counter=7
+```
+
+- 对照用例：`invariantrestore=0`（有 drift、无 restore 事件、状态保持 drift）；
+  `invariantrestoremax=1` + 无法修好的 restore 动作 -> `invariant.restore ok=0` 后
+  `invariant.restore.limit reason=maxAttempts`；坏 restore spec -> 加载期
+  `invariant.error ... detail=badRestore`，该行仍检测但不恢复，其它行继续恢复；
+- **高风险**：restore 是写操作（尤其 `call*` 会执行声明方法），只对可信的不变量文件、在专用
+  测试环境启用；机制保证"动作执行 + 复探 + 上限/异常隔离"，不保证恢复语义一定正确；
 - 契约见 [PROTOCOL.md §4.9](PROTOCOL.md)。
 
 ## 12. 线程安全与热路径纪律
@@ -820,7 +887,7 @@ RESULT GUARD allow=false limit=1 untouched=5     # 初次加载 = 基线值
 STATE  GUARD allow=false limit=1 untouched=5     # tamper -> drift -> restore 后回到基线值
 ```
 
-### 13.9 M-E-b 端到端（结构/事件不变量：invariants + invariantms -> tick/drift/recovered/error）
+### 13.9 M-E-b/M-E-c 端到端（不变量：invariants + invariantms -> tick/drift/recovered/error；restore 列 -> baseline/restore/limit）
 
 ```powershell
 # 方式 A（默认，受限沙箱/CI 推荐）：启动期注入（-agentpath，不做跨进程 attach）
@@ -832,10 +899,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-sel
 ```
 
 脚本做的事：编译纯 JDK 合成夹具 `selftest/src/starsword/selftest/inv/`
-（`A`/`B` 两个类型、`Holder.marker` 声明类型 Object + `Holder.map` 预置 2 项 + `Holder.counter`
-+ `InvariantTargetMain`）-> 在临时目录生成 5 个不变量声明文件（ok/drift/error/badformat + 一个
-不存在的路径）-> 起目标 JVM 并加载 `Holder`、打印 `BASELINE`/持续 `STATE` -> 由标记文件触发
-**运行期结构篡改**（marker 换成 B 实例 / map 加一项 / counter 清零）与还原 -> 断言：
+（`A`/`B` 两个类型、`Holder.marker` 声明类型 Object + `Holder.map` 声明 Map/初值 LinkedHashMap
+（预置 2 项）+ `Holder.counter` + `InvariantTargetMain`）-> 在临时目录生成不变量声明文件
+（ok/drift/error/badformat/restore/restore-collection/restore-limit/restore-badspec + 不存在的路径）
+-> 起目标 JVM 并加载 `Holder`、打印 `BASELINE`/持续 `STATE` -> 由标记文件触发**运行期结构篡改**
+（`go.mutate`：marker 换 B / map 加一项 / counter 清零；`go.restore`：还原；`go.replace`：marker 换 B /
+整只 map 引用换空 HashMap / counter 清零，**目标自己不还原**）-> 断言：
 
 | 用例 | 配置 | 断言要点 |
 | --- | --- | --- |
@@ -845,16 +914,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-sel
 | `off` | 不传 invariants | `invariant.disabled reason=noFile`（DEBUG）；无 `invariant.tick`；行为不变、进程不崩 |
 | `badfile-format` | 内容是坏格式的 invariants 文件 | `invariant.disabled reason=badFile skipped=N`；无 tick；进程不崩 |
 | `badfile-missing` | 不存在的 invariants 路径 | `invariant.disabled reason=badFile`；无 tick；进程不崩 |
+| `restore-ok` | invariants=restore.tsv（3 行带 `value=baseline`），目标 `go.replace` 后**不还原** | `invariant.baseline` ×3；3 条 `invariant.drift`（marker A->B、map.object LinkedHashMap->HashMap、counter->int:0）；3 条 `invariant.restore ok=1 after=...A / object:...LinkedHashMap / int:7`；3 条 `invariant.recovered`；tick 回 `ok=5 drift=0`；最终 STATE 回 A/2/7 **且目标自身没有 RESTORED 行**（恢复是 native 侧做的） |
+| `restore-collection` | invariants=restore-collection.tsv（map 整只引用 + size 两行） | `invariant.baseline`（map 对象）；`invariant.drift map.object`；`invariant.restore ok=1 after=object:java.util.LinkedHashMap`（整只集合引用恢复）；`invariant.recovered`；`STATE` mapSize 回 2 |
+| `restore-disabled` | invariantrestore=0 + restore.tsv | 有 `invariant.drift`、**无任何 `invariant.restore` 事件**、无 `invariant.recovered`、tick 仍 drift、进程不崩（只检测模式） |
+| `restore-limit` | invariantrestoremax=1 + restore 动作写非基线值（无法修好） | `invariant.restore ok=0`（动作执行了但复探仍 drift）→ `invariant.restore.limit reason=maxAttempts`；尝试次数受上限约束；无 recovered、不崩 |
+| `restore-badspec` | restore spec 语法坏（缺 desc） | 加载期 `invariant.error round=0 detail=badRestore`；该行仍检测（drift），但**从不尝试恢复**；其它行照常 `invariant.restore ok=1` + `invariant.recovered`；进程不崩 |
 
-本机实测：`-Injection startup` **73 项检查全绿**；`-Injection attach` **67 项全绿**（attach 少了
+本机实测：`-Injection startup` **153 项检查全绿**；`-Injection attach` **147 项全绿**（attach 少了
 startup 专属断言）。key 日志：
 
 ```text
-event=invariant.config file=<...>/ok.tsv entries=5 skipped=0
-event=invariant.start entries=5 intervalMs=500 mode=RunAgentThread
-event=invariant.tick round=2 intervalMs=500 checks=5 ok=5 drift=0 error=0 recovered=0 tookMs=0 hookCallbacks=274 patchApplies=0 watchdogTicks=0 loadedTotal=813
-event=invariant.drift round=3 name=marker.class expected=object:starsword.selftest.inv.A actual=object:starsword.selftest.inv.B prevActual=object:starsword.selftest.inv.A line=1
+event=invariant.start entries=5 intervalMs=500 restore=1 restoreMax=3 mode=RunAgentThread
+event=invariant.baseline name=marker.class actual=object:starsword.selftest.inv.A line=1
+event=invariant.baseline name=map.object actual=object:java.util.LinkedHashMap line=3
+event=invariant.baseline name=counter actual=int:7 line=5
+event=invariant.drift round=3 name=marker.class expected=object:...A actual=object:...B prevActual=object:...A line=1
+event=invariant.restore name=marker.class ok=1 before=object:starsword.selftest.inv.B after=object:starsword.selftest.inv.A baseline=object:starsword.selftest.inv.A attempt=1 tookMs=0
+event=invariant.restore name=map.object ok=1 before=object:java.util.HashMap after=object:java.util.LinkedHashMap baseline=object:java.util.LinkedHashMap attempt=1 tookMs=0
+event=invariant.restore name=counter ok=1 before=int:0 after=int:7 baseline=int:7 attempt=1 tookMs=0
 event=invariant.recovered round=4 name=marker.class actual=object:starsword.selftest.inv.A prevActual=object:starsword.selftest.inv.B
+REPLACED marker=starsword.selftest.inv.B mapSize=0 counter=0
+# 目标自身没有 RESTORED 行；下一行 STATE 是 native restore 生效后的值
+STATE marker=starsword.selftest.inv.A mapSize=2 counter=7
 ```
 
 ## 14. 崩溃隔离与回退约定
@@ -955,10 +1036,12 @@ event=invariant.recovered round=4 name=marker.class actual=object:starsword.self
 27. **M-E 的代价**：每个 tick 会 `GetLoadedClasses` + 对每个基线类逐方法 `GetBytecodes`，
     基线类多/`verify` 周期短时 CPU 开销明显；建议只对少量关键类建基线、周期取秒级。
     每次恢复会触发一次 `RetransformClasses`（类元数据 churn），频繁 drift 时每个周期都会重试。
-28. **M-E-b 只检测、不恢复**：`invariants` 检测到 drift 只记日志（`invariant.drift`），不会像
-    M-E-a 那样自动顶回；恢复动作留给调用方/其它机制。目标值全部来自运行者文件，代码不含目标名。
+28. **M-E-b 只检测；M-E-c 恢复由文件声明**：不写 restore 列的旧不变量文件行为完全不变（只记
+    `invariant.drift`）；写了 restore 列且 `invariantrestore=1`（默认）才会自动写回。
+    `invariantrestore=0` 或 `invariantrestoremax=0` 时保持只检测。目标值/恢复动作全部来自运行者文件。
 29. **M-E-b 的 probe 是只读的**：`getstaticfield`/`getinstancefield`/`callstatic`/`callinstance`；
-    `set*` 记 `invariant.error reason=badProbe`（真实写操作仍走 §4.6 jniops，职责分离）。
+    写动作只允许出现在 restore 列（`setstaticfield`/`setinstancefield`/`callstatic`/`callinstance`）；
+    把 set* 写进 probe 记 `invariant.error reason=badProbe`（真实任意写仍走 §4.6 jniops，职责分离）。
 30. **M-E-b 的 matcher 是字符串语义**：`actual` 走 §4.6 值编码（`object:` 只给运行时类名，
     不含对象身份 hash）；需要身份稳定性时用 `System.identityHashCode` 这类探针 + `regex`/`equals`。
     超长字符串按 320 字节缓冲截断；`regex` 是受限子集（无分组/选择）。首轮目标类未加载时该行
@@ -966,6 +1049,20 @@ event=invariant.recovered round=4 name=marker.class actual=object:starsword.self
 31. **M-E-b 的代价**：每轮 `GetLoadedClasses` 一次 + 每行 probe 的 JNI 调用；不变量行数/周期
     过大时开销上升，建议只声明少量关键不变量、周期取秒级。检测线程与 verify/watchdog/jniops
     线程互不阻塞、不共享可变状态。
+32. **M-E-c 的基线捕获语义**：只对**声明了 restore 的行**，在**首次成功求值**时捕获该行 probe 的
+    结果（标量存 typed 值、对象/字符串存 JNI 全局引用）；因此 `value=baseline` 的目标类型应与
+    probe 结果类型兼容（probe 读哪个字段，通常 restore 就写哪个字段；"整只集合引用被替换"时
+    probe 用 `getstaticfield member=<map> save=<别名>` + 同一字段 `setstaticfield value=baseline`）。
+    首探之前已被篡改的会以"已被篡改的值"作为基线（时序边界，部署时先让类加载/首探再防护）。
+33. **M-E-c 是写操作（高风险）**：`callstatic/callinstance` 会执行运行者声明的方法，可能有业务副作用；
+    只应对可信的不变量文件、在专用测试环境启用。实现保证动作次数上限（`invariantrestoremax`，默认 3）、
+    连续失败 3 次停止、每次 JNI 异常隔离，但**不保证恢复语义一定正确**。
+34. **M-E-c 的恢复上限/停止**：每行累计恢复 ≤ max 且连续失败 3 次即停，记一次
+    `invariant.restore.limit`；之后即使再次 drift 也不再尝试（只继续检测/记 drift）。
+    每轮每行最多尝试一次，避免同一轮反复写；多动作 restore 用 `|` 分隔（或"后接恢复 op 名的 `;`"），
+    descriptor 里的 `;` 不会被误切；最多 4 个动作，第一个失败即停止后续动作。
+35. **M-E-c 的基线全局引用**：每行最多 1 个（≤128 行）；`Agent_OnUnload` 时若还能拿到 JNIEnv 则释放，
+    VM 正在退出时交给进程退出回收，不构成跨进程泄漏。
 
 ## 16. 里程碑状态与下一步
 
@@ -988,12 +1085,21 @@ event=invariant.recovered round=4 name=marker.class actual=object:starsword.self
   恢复用基线整类字节经 ClassFileLoadHook 顶回；Win32 外部窗口按 §12.11 C 不做。
   下一步：真机对真实关键类建基线并观察长跑误报/开销。
 - **M-E-b 结构/事件不变量周期检测（已完成）**：`selftest/run-invariant-selftest.ps1`
-  （`-Injection startup` 73 项、`attach` 67 项，均全绿）验证 `invariants` 数据文件 +
+  （`-Injection startup` + `attach`，含 M-E-c 共 153/147 项，均全绿）验证 `invariants` 数据文件 +
   `invariantms` 周期检测：跨行 `save=/ref:` probe（复用 §4.6 op/值契约）、matcher
   （equals/notEquals/contains/notContains/present/absent/regex）、状态翻转才记的
   `invariant.drift`/`invariant.recovered`、`invariant.tick` 健康计数器、单行失败隔离
   （`invariant.error` + 进程不崩）、off/badFile 关闭路径。**只检测不恢复**（恢复由 M-E-a 负责）。
   下一步：真机把"结构身份/事件注册数/补丁应用数"写成不变量文件，观察长跑误报与漂移。
+- **M-E-c 不变量 drift 自动恢复（已完成）**：同一 selftest 新增 5 组恢复用例（restore-ok：
+  marker 对象 + counter 标量 + 整只 map 引用 `value=baseline` 恢复；restore-collection：整只集合
+  引用恢复；restore-disabled：`invariantrestore=0` 只检测；restore-limit：无法修好的动作触发
+  `invariant.restore.limit`；restore-badspec：坏 spec 只报 `invariant.error detail=badRestore`、
+  其它行照常恢复）。`ss_invariant.c` 新增基线捕获（标量/全局引用）、restore 动作解析执行
+  （set*/call*、`value=baseline`、`|` 多动作、异常隔离）、次数上限与连续失败保护；
+  实测 `-Injection startup` **153 项**、`-Injection attach` **147 项**，0 失败。
+  下一步：真机（反例场景：无 patchdir 时结构被劫持）观察 `invariant.drift` -> `invariant.restore ok=1`
+  -> `invariant.recovered` 的时延与恢复正确性，并评估写动作的业务副作用。
 - **M3（真实目标模组应用）**：机制已通，需运行者提供目标模组 + 运行期 dump -> spec -> patchdir；
   本仓库不携带任何真实目标。
 
