@@ -1,0 +1,473 @@
+/*
+ * ss_options.c — options 字符串解析实现
+ *
+ * 设计原则：
+ *  - 健壮：空串、NULL、未知 key、重复 key、超长值、多余逗号、引号都安全处理；
+ *  - 无动态分配：全部写入 ss_options 的定长数组；
+ *  - 不在这里打日志：此时日志还没初始化，解析结果（unknown/duplicate）留给 ss_agent.c 统一输出。
+ */
+#include "ss_options.h"
+#include "ss_util.h"
+
+#include <string.h>
+
+/* 内部 key 枚举（用于重复 key 检测与列表续值） */
+enum ss_opt_key {
+    SS_KEY_NONE = -1,
+    SS_KEY_LOG = 0,
+    SS_KEY_LOGLEVEL,
+    SS_KEY_PATCHDIR,
+    SS_KEY_SAMPLEPREFIXES,
+    SS_KEY_RETRANSFORM,
+    SS_KEY_DUMPDIR,
+    SS_KEY_DUMPCLASSES,
+    SS_KEY_MAXDUMPPERCLASS,
+    SS_KEY_MAXDUMPFILES,
+    SS_KEY_MAXPERCLASS,
+    SS_KEY_MAXTOTAL,
+    SS_KEY_SELFTEST,
+    SS_KEY_CHECKCLASSES,
+    SS_KEY_CHECKDELAY,
+    SS_KEY_JNIOPS,
+    SS_KEY_JNIOPSAT,
+    SS_KEY_JNIOPWAITCLASS,
+    SS_KEY_JNIOPSTRIES,
+    SS_KEY_JNIOPSINTERVAL,
+    SS_KEY_JNIOPSTREPEAT,
+    SS_KEY_JNIOPSTREPEATCOUNT,
+    SS_KEY_WATCHDOG,
+    SS_KEY_COUNT
+};
+
+static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
+    "log", "loglevel", "patchdir", "sampleprefixes", "retransform",
+    "dumpdir", "dumpclasses", "maxdumpclass", "maxdumpfiles",
+    "maxperclass", "maxtotal", "selftest", "checkclasses", "checkdelay",
+    "jniops", "jnioplayat", "jniopswaitclass", "jniopstries", "jniopsinterval",
+    "jniopsrepeat", "jniopsrepeatcount",
+    "watchdog"
+};
+
+/* 把 raw 值两侧的成对双引号去掉（agent options 不是 shell 命令行，但 attach 器可能带引号） */
+static char *ss_unquote(char *s)
+{
+    size_t n = 0;
+
+    if (s == NULL) {
+        return s;
+    }
+    n = strlen(s);
+    if (n >= 2 && s[0] == '"' && s[n - 1] == '"') {
+        s[n - 1] = '\0';
+        s++;
+    }
+    return s;
+}
+
+void ss_options_defaults(ss_options *opts)
+{
+    if (opts == NULL) {
+        return;
+    }
+    memset(opts, 0, sizeof(*opts));
+    ss_strlcpy(opts->log_path, "starsword_jvmti.log", sizeof(opts->log_path));
+    opts->patch_dir[0] = '\0';
+    opts->retransform_count = 0;
+    opts->max_per_class = 3;
+    opts->max_total = 20000;
+    opts->selftest = 1;
+    opts->log_level = SS_LEVEL_INFO;
+
+    /*
+     * 运行期字节导出默认关闭：dumpdir 为空 = 不导出。
+     * 开启后也必须由 dumpclasses= 显式声明要导出的前缀（不声明则一个类都不写），
+     * 并按"每类最多 maxDumpPerClass 次 + 总文件 maxDumpFiles 上限"限流。
+     */
+    opts->dump_dir[0] = '\0';
+    opts->dump_class_count = 0;
+    opts->dump_max_per_class = 2;
+    opts->dump_max_files = 200;
+
+    /*
+     * 采样前缀默认**为空**：agent 是通用工具，不认识任何具体目标。
+     * 运行者用 samplePrefixes=... 显式声明要观测的包/类前缀（点号形式），
+     * 不配置时 hook 只做计数（DEBUG 级别周期打印），不写 hook.callback 采样日志。
+     */
+    opts->prefix_count = 0;
+
+    /*
+     * 运行期已加载类字节回读默认**关闭**：checkClasses= 为空 = 不起 agent 线程，
+     * 行为与引入该功能前完全一致（向后兼容）。
+     * checkDelay 只在 checkClasses 非空时有意义，单位秒（0 = 立即回读）。
+     */
+    opts->check_class_count = 0;
+    opts->check_delay = 30;
+
+    /*
+     * M4 jniops 默认**关闭**：jniops= 为空 = 不读操作声明文件、不起 agent 线程。
+     * jniopsAt 只在 jniops 非空时有意义，单位秒（0 = attach 后立即执行）。
+     */
+    opts->jniops_file[0] = '\0';
+    opts->jniops_delay = 10;
+
+    /*
+     * M4 jniops 等待类默认**不等待**：jniopswaitclass 为空 = 跳过等待，行为与引入前完全一致。
+     * jniopstries=0 表示"按 jniopsinterval 轮询到超时上限"（SS_JNIOPS_WAIT_DEFAULT_MS，60 秒）；
+     * tries>0 时以 tries*interval 为等待预算。
+     */
+    opts->jniops_wait_class_count = 0;
+    opts->jniops_tries = 0;
+    opts->jniops_interval = 1000;
+
+    /*
+     * M4 jniops 多时刻快照默认**关闭**：jniopsrepeat=0 = 同一次 attach 内只执行一轮，
+     * 行为与引入该能力前完全一致。非 0 时单位毫秒，是两轮执行之间的间隔；
+     * jniopsrepeatcount 是同一 attach 内的**总执行次数**（默认 1），repeat=0 时忽略。
+     */
+    opts->jniops_repeat_ms = 0;
+    opts->jniops_repeat_count = 1;
+
+    /*
+     * M5 watchdog 默认**关闭**：watchdog=0 = 不创建常驻线程，行为与引入前完全一致。
+     * 非 0 时单位毫秒，是"对已补丁类做一次 RetransformClasses 校验"的周期。
+     */
+    opts->watchdog_ms = 0;
+}
+
+static void ss_opt_record_unknown(ss_options *opts, const char *key)
+{
+    int i = 0;
+
+    if (opts->unknown_count >= SS_MAX_UNKNOWN_KEYS) {
+        opts->truncated_count++;
+        return;
+    }
+    for (i = 0; i < opts->unknown_count; i++) {
+        if (ss_strcasecmp_ascii(opts->unknown_keys[i], key) == 0) {
+            return; /* 同一个未知 key 只记录一次 */
+        }
+    }
+    ss_strlcpy(opts->unknown_keys[opts->unknown_count++], key, SS_MAX_KEY_LEN);
+}
+
+static void ss_opt_record_duplicate(ss_options *opts, const char *key)
+{
+    if (opts->duplicate_count >= SS_MAX_UNKNOWN_KEYS) {
+        opts->truncated_count++;
+        return;
+    }
+    ss_strlcpy(opts->duplicate_keys[opts->duplicate_count++], key, SS_MAX_KEY_LEN);
+}
+
+static void ss_opt_append_prefix(ss_options *opts, const char *value)
+{
+    if (value == NULL || value[0] == '\0') {
+        return;
+    }
+    if (opts->prefix_count >= SS_MAX_PREFIXES) {
+        opts->truncated_count++;
+        return;
+    }
+    ss_strlcpy(opts->prefixes[opts->prefix_count++], value, SS_MAX_PREFIX_LEN);
+}
+
+static void ss_opt_append_retransform(ss_options *opts, const char *value)
+{
+    if (value == NULL || value[0] == '\0') {
+        return;
+    }
+    if (opts->retransform_count >= SS_MAX_RETRANSFORM) {
+        opts->truncated_count++;
+        return;
+    }
+    ss_strlcpy(opts->retransform[opts->retransform_count++], value, SS_MAX_CLASS_NAME);
+}
+
+static void ss_opt_append_dump_class(ss_options *opts, const char *value)
+{
+    if (value == NULL || value[0] == '\0') {
+        return;
+    }
+    if (opts->dump_class_count >= SS_MAX_DUMP_CLASSES) {
+        opts->truncated_count++;
+        return;
+    }
+    ss_strlcpy(opts->dump_classes[opts->dump_class_count++], value, SS_MAX_DUMP_CLASS_LEN);
+}
+
+static void ss_opt_append_check_class(ss_options *opts, const char *value)
+{
+    if (value == NULL || value[0] == '\0') {
+        return;
+    }
+    if (opts->check_class_count >= SS_MAX_CHECK_CLASSES) {
+        opts->truncated_count++;
+        return;
+    }
+    ss_strlcpy(opts->check_classes[opts->check_class_count++], value, SS_MAX_CLASS_NAME);
+}
+
+/* jniopswaitclass：逗号分隔类名；点号/斜杠均可；"*" 不允许（不是前缀语义），跳过并计数 */
+static void ss_opt_append_jniops_wait_class(ss_options *opts, const char *value)
+{
+    if (value == NULL || value[0] == '\0') {
+        return;
+    }
+    if (strchr(value, '*') != NULL) {
+        opts->truncated_count++;
+        return;
+    }
+    if (opts->jniops_wait_class_count >= SS_JNIOPS_MAX_WAIT_CLASSES) {
+        opts->truncated_count++;
+        return;
+    }
+    ss_strlcpy(opts->jniops_wait_classes[opts->jniops_wait_class_count++],
+               value, SS_MAX_CLASS_NAME);
+}
+
+/* 处理一个 "key=value" 或"续值"段；last_list 记录上一个列表型 key（-1 表示无） */
+static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned int *seen)
+{
+    char *eq = NULL;
+    char *key = NULL;
+    char *value = NULL;
+    char keybuf[SS_MAX_KEY_LEN];
+    int k = SS_KEY_NONE;
+
+    if (seg == NULL || seg[0] == '\0') {
+        return;
+    }
+    eq = strchr(seg, '=');
+    if (eq == NULL) {
+        /* 纯值段：列表续值，否则记为未知 key/token */
+        if (*last_list == SS_KEY_SAMPLEPREFIXES) {
+            ss_opt_append_prefix(opts, ss_trim(seg));
+        } else if (*last_list == SS_KEY_RETRANSFORM) {
+            ss_opt_append_retransform(opts, ss_trim(seg));
+        } else if (*last_list == SS_KEY_DUMPCLASSES) {
+            ss_opt_append_dump_class(opts, ss_trim(seg));
+        } else if (*last_list == SS_KEY_CHECKCLASSES) {
+            ss_opt_append_check_class(opts, ss_trim(seg));
+        } else if (*last_list == SS_KEY_JNIOPWAITCLASS) {
+            ss_opt_append_jniops_wait_class(opts, ss_trim(seg));
+        } else {
+            ss_opt_record_unknown(opts, ss_trim(seg));
+        }
+        return;
+    }
+
+    *eq = '\0';
+    key = ss_trim(seg);
+    value = ss_unquote(ss_trim(eq + 1));
+
+    /* key 归一化：去 "ss_" 兼容前缀，转小写 */
+    if (ss_starts_with(key, "ss_") || ss_starts_with(key, "SS_")) {
+        key += 3;
+    }
+    ss_strlcpy(keybuf, key, sizeof(keybuf));
+    ss_ascii_lower(keybuf);
+    key = keybuf;
+
+    for (k = 0; k < SS_KEY_COUNT; k++) {
+        if (strcmp(key, SS_KEY_NAMES[k]) == 0) {
+            break;
+        }
+    }
+    if (k >= SS_KEY_COUNT) {
+        *last_list = SS_KEY_NONE;
+        ss_opt_record_unknown(opts, key);
+        return;
+    }
+
+    /* 列表型 key：第一次出现先清空默认值 */
+    if (k == SS_KEY_SAMPLEPREFIXES) {
+        if ((*seen & (1u << k)) == 0u) {
+            opts->prefix_count = 0;
+        }
+        ss_opt_append_prefix(opts, value);
+        *seen |= (1u << k);
+        *last_list = SS_KEY_SAMPLEPREFIXES;
+        return;
+    }
+    if (k == SS_KEY_RETRANSFORM) {
+        if ((*seen & (1u << k)) == 0u) {
+            opts->retransform_count = 0;
+        }
+        ss_opt_append_retransform(opts, value);
+        *seen |= (1u << k);
+        *last_list = SS_KEY_RETRANSFORM;
+        return;
+    }
+    if (k == SS_KEY_DUMPCLASSES) {
+        if ((*seen & (1u << k)) == 0u) {
+            opts->dump_class_count = 0;
+        }
+        ss_opt_append_dump_class(opts, value);
+        *seen |= (1u << k);
+        *last_list = SS_KEY_DUMPCLASSES;
+        return;
+    }
+    if (k == SS_KEY_CHECKCLASSES) {
+        if ((*seen & (1u << k)) == 0u) {
+            opts->check_class_count = 0;
+        }
+        ss_opt_append_check_class(opts, value);
+        *seen |= (1u << k);
+        *last_list = SS_KEY_CHECKCLASSES;
+        return;
+    }
+    if (k == SS_KEY_JNIOPWAITCLASS) {
+        if ((*seen & (1u << k)) == 0u) {
+            opts->jniops_wait_class_count = 0;
+        }
+        ss_opt_append_jniops_wait_class(opts, value);
+        *seen |= (1u << k);
+        *last_list = SS_KEY_JNIOPWAITCLASS;
+        return;
+    }
+
+    /* 标量 key：重复则记录，后值覆盖前值 */
+    if ((*seen & (1u << k)) != 0u) {
+        ss_opt_record_duplicate(opts, key);
+    }
+    *seen |= (1u << k);
+    *last_list = SS_KEY_NONE;
+
+    switch (k) {
+    case SS_KEY_LOG:
+        if (value[0] != '\0') {
+            ss_strlcpy(opts->log_path, value, sizeof(opts->log_path));
+        }
+        break;
+    case SS_KEY_LOGLEVEL:
+        if (ss_strcasecmp_ascii(value, "error") == 0) {
+            opts->log_level = SS_LEVEL_ERROR;
+        } else if (ss_strcasecmp_ascii(value, "warn") == 0 || ss_strcasecmp_ascii(value, "warning") == 0) {
+            opts->log_level = SS_LEVEL_WARN;
+        } else if (ss_strcasecmp_ascii(value, "info") == 0) {
+            opts->log_level = SS_LEVEL_INFO;
+        } else if (ss_strcasecmp_ascii(value, "debug") == 0 || ss_strcasecmp_ascii(value, "trace") == 0) {
+            opts->log_level = SS_LEVEL_DEBUG;
+        } else {
+            opts->truncated_count++;
+        }
+        break;
+    case SS_KEY_PATCHDIR:
+        ss_strlcpy(opts->patch_dir, value, sizeof(opts->patch_dir));
+        break;
+    case SS_KEY_DUMPDIR:
+        ss_strlcpy(opts->dump_dir, value, sizeof(opts->dump_dir));
+        break;
+    case SS_KEY_MAXDUMPPERCLASS:
+        opts->dump_max_per_class = ss_parse_int(value, opts->dump_max_per_class, 0, 1000);
+        break;
+    case SS_KEY_MAXDUMPFILES:
+        opts->dump_max_files = ss_parse_int(value, opts->dump_max_files, 1, 1000000);
+        break;
+    case SS_KEY_MAXPERCLASS:
+        opts->max_per_class = ss_parse_int(value, opts->max_per_class, 0, 1000);
+        break;
+    case SS_KEY_MAXTOTAL:
+        opts->max_total = ss_parse_int(value, opts->max_total, 1, 1000000);
+        break;
+    case SS_KEY_SELFTEST:
+        opts->selftest = ss_parse_bool(value, opts->selftest);
+        break;
+    case SS_KEY_CHECKDELAY:
+        /* 秒，0..3600（0 = 立即回读；上限 1 小时，避免永远不打印） */
+        opts->check_delay = ss_parse_int(value, opts->check_delay, 0, 3600);
+        break;
+    case SS_KEY_JNIOPS:
+        /* 操作声明文件路径（运行者本地）；空值等价于关闭 */
+        ss_strlcpy(opts->jniops_file, value, sizeof(opts->jniops_file));
+        break;
+    case SS_KEY_JNIOPSAT:
+        /* 秒，0..3600（0 = attach 后立即执行） */
+        opts->jniops_delay = ss_parse_int(value, opts->jniops_delay, 0, 3600);
+        break;
+    case SS_KEY_JNIOPSTRIES:
+        /* 最大轮询次数，0..100000（0 = 按 jniopsinterval 轮询到超时上限） */
+        opts->jniops_tries = ss_parse_int(value, opts->jniops_tries,
+                                          0, SS_JNIOPS_TRIES_MAX);
+        break;
+    case SS_KEY_JNIOPSINTERVAL:
+        /* 毫秒，100..60000（小于下限钳到 100，避免忙等） */
+        opts->jniops_interval = ss_parse_int(value, opts->jniops_interval,
+                                             SS_JNIOPS_INTERVAL_MIN,
+                                             SS_JNIOPS_INTERVAL_MAX);
+        break;
+    case SS_KEY_JNIOPSTREPEAT:
+        /* 毫秒，0（关）或 100..600000；非 0 但过小时钳到下限 */
+        {
+            int rep = ss_parse_int(value, opts->jniops_repeat_ms, 0,
+                                   SS_JNIOPS_REPEAT_MAX);
+            if (rep > 0 && rep < SS_JNIOPS_REPEAT_MIN) {
+                rep = SS_JNIOPS_REPEAT_MIN;
+            }
+            opts->jniops_repeat_ms = rep;
+        }
+        break;
+    case SS_KEY_JNIOPSTREPEATCOUNT:
+        /* 总执行次数，1..64（只在 jniopsrepeat>0 时生效） */
+        opts->jniops_repeat_count = ss_parse_int(value, opts->jniops_repeat_count,
+                                                 SS_JNIOPS_REPEAT_COUNT_MIN,
+                                                 SS_JNIOPS_REPEAT_COUNT_MAX);
+        break;
+    case SS_KEY_WATCHDOG:
+        /* 毫秒，0（关）或 100..3600000；非 0 但过小时钳到下限 */
+        {
+            int wd = ss_parse_int(value, opts->watchdog_ms, 0, SS_WATCHDOG_MAX_MS);
+            if (wd > 0 && wd < SS_WATCHDOG_MIN_MS) {
+                wd = SS_WATCHDOG_MIN_MS;
+            }
+            opts->watchdog_ms = wd;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+int ss_options_parse(ss_options *opts, const char *raw)
+{
+    char buf[8192];
+    char *p = NULL;
+    unsigned int seen = 0u;
+    int last_list = SS_KEY_NONE;
+
+    if (opts == NULL) {
+        return 0;
+    }
+    if (raw == NULL || raw[0] == '\0') {
+        return 0;
+    }
+
+    ss_strlcpy(buf, raw, sizeof(buf));
+    p = buf;
+    while (p != NULL && *p != '\0') {
+        char *end_comma = strchr(p, ',');
+        char *end_semi = strchr(p, ';');
+        char *end = NULL;
+
+        /* 取两种分隔符里更早出现的那个 */
+        if (end_comma != NULL && end_semi != NULL) {
+            end = (end_comma < end_semi) ? end_comma : end_semi;
+        } else if (end_comma != NULL) {
+            end = end_comma;
+        } else {
+            end = end_semi;
+        }
+        if (end != NULL) {
+            *end = '\0';
+        }
+
+        ss_opt_segment(opts, p, &last_list, &seen);
+
+        if (end == NULL) {
+            break;
+        }
+        p = end + 1;
+    }
+
+    return 0;
+}

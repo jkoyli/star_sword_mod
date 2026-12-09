@@ -146,6 +146,11 @@ RootSever 已调用 ...MetapotentFlashfurLevel.clearDirectory 清存档目录
 `EntityRemover.sweep[层=同mod静态容器] 身份清扫 | prefix=…`
 （从目标类包根推导前缀，枚举同前缀已加载类的静态 Collection/Map 按身份摘目标）；
 验证日志里若出现 `ChunkMap` / `同mod静态容器` 说明还有残留。
+2026-12-08 新增（L7 升级为"容器身份隔离"）：
+`EntityRemover.sweep[层=同mod静态容器] 容器身份隔离 | <类>#<字段> → CLEAR_SWAP/FILTER_REBUILD/ARRAY_REBUILD/INPLACE
+total=… related=… kept=… oldSizeAfter=…`（每个被处理的容器一行，最多 8 行）、
+聚合行 `… 身份清扫 | prefix=… 候选=… 换空=… 过滤重建=… 数组重建=… 就地=… 失败=…`；
+出现 `旧容器未完全清空，持有旧引用的代码可能仍看到目标` 说明换字段成功但旧容器没能清空（复活风险，优先看这行）。
 
 > 2026-12-06 实测补充：断根服务端延迟已降到 69ms–1.08s；若仍觉得"很久才生效"，先看
 > [attack-handover.md](attack-handover.md) §5 **S9**——目标 Boss 可能在无限复制（断根删 1 只、它生 40 只/秒），

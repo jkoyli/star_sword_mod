@@ -1,0 +1,183 @@
+/*
+ * ss_types.h — starsword_jvmti 共享类型 / 常量 / 全局状态
+ *
+ * 这是 M0 探针版原生 agent 的公共头：options、patch 表、agent 状态都在这里定义，
+ * 其余模块只依赖本文件，避免头文件循环。
+ *
+ * 约束（见 README.md）：
+ *  - 严格 C99/C11，只依赖 JDK 的 jni.h / jvmti.h 与 C 标准库；
+ *  - 所有 JVMTI 调用都检查 jvmtiError，失败只记日志、绝不 crash；
+ *  - 热路径（ClassFileLoadHook）只做匹配/计数/采样，不做重活。
+ */
+#ifndef SS_TYPES_H
+#define SS_TYPES_H
+
+#include <jni.h>
+#include <jvmti.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- 标识与版本 ---------------------------------------------------------- */
+#define SS_AGENT_NAME    "starsword_jvmti"
+/* 版本号：M0 = 0.1.x；M1 起按里程碑递增，日志里会输出 */
+#define SS_AGENT_VERSION "0.2.0-m4m5"
+
+/* ---- 容量上限（全部固定上界，热路径零动态分配） -------------------------- */
+#define SS_MAX_PATH            1024
+#define SS_MAX_CLASS_NAME       512
+#define SS_MAX_PREFIXES          16
+#define SS_MAX_PREFIX_LEN       192
+#define SS_MAX_RETRANSFORM       32
+#define SS_MAX_DUMP_CLASSES      16
+#define SS_MAX_DUMP_CLASS_LEN   192
+#define SS_MAX_CHECK_CLASSES     16   /* checkClasses= 最多声明的类数 */
+#define SS_CHECK_MAX_METHODS    200   /* 运行期回读：每个类最多回读的方法数 */
+#define SS_CHECK_MAX_LINES      500   /* 运行期回读：check.bytecodes 日志行硬上限（可被更小的 maxTotal 收紧） */
+#define SS_CHECK_BODY_BYTES      32   /* check.bytecodes 日志里 body= 的十六进制字节数上限 */
+#define SS_MAX_PATCH_ENTRIES     64
+#define SS_MAX_UNKNOWN_KEYS      16
+#define SS_MAX_KEY_LEN           96
+#define SS_SHA256_HEX_SIZE       65   /* 64 hex + NUL */
+#define SS_MANIFEST_LINE_MAX   4096
+#define SS_MAX_PATCH_BYTES  (16u * 1024u * 1024u)  /* 单个预生成补丁类字节上限 16 MiB */
+
+/* ---- M4 jniops（JNI 现场读写）容量 -------------------------------------- */
+#define SS_JNIOPS_MAX_OPS          256   /* jniops 文件最多声明的操作数 */
+#define SS_JNIOPS_MAX_ARGS          8    /* 单个 call* 操作最多参数个数 */
+#define SS_JNIOPS_ARG_LEN         256    /* 单个参数 token 的最长长度 */
+#define SS_JNIOPS_LINE_MAX       2048    /* jniops 文件单行最长字节数 */
+#define SS_JNIOPS_MAX_REFS         256   /* JNI 全局引用表上限（按 op 序号索引） */
+#define SS_JNIOPS_MAX_OBJECTS      256   /* 对象运算同时存活的局部引用上限 */
+
+/* ---- M4 jniops 等待类（jniopswaitclass / jniopstries / jniopsinterval） ---- */
+#define SS_JNIOPS_MAX_WAIT_CLASSES   16  /* jniopswaitclass= 最多声明的等待类数 */
+#define SS_JNIOPS_WAIT_DEFAULT_MS 60000  /* jniopstries=0 时的等待超时上限（毫秒） */
+#define SS_JNIOPS_TRIES_MAX     100000   /* jniopstries= 上限（0 = 轮询到超时上限） */
+#define SS_JNIOPS_INTERVAL_MIN     100   /* jniopsinterval= 下限（毫秒） */
+#define SS_JNIOPS_INTERVAL_MAX   60000   /* jniopsinterval= 上限（毫秒） */
+
+/* ---- M4 jniops 多时刻快照（jniopsrepeat / jniopsrepeatcount） ------------ */
+#define SS_JNIOPS_REPEAT_MIN        100  /* jniopsrepeat= 下限（毫秒，非 0 时） */
+#define SS_JNIOPS_REPEAT_MAX     600000  /* jniopsrepeat= 上限（10 分钟） */
+#define SS_JNIOPS_REPEAT_COUNT_MIN    1  /* jniopsrepeatcount= 下限（总执行次数） */
+#define SS_JNIOPS_REPEAT_COUNT_MAX   64  /* jniopsrepeatcount= 上限 */
+#define SS_JNIOPS_REPEAT_SLICE_MS   100  /* 轮间睡眠切片：每片检查一次 shutting_down，保证及时退出 */
+
+/* ---- M5 watchdog（防覆盖）容量 ------------------------------------------ */
+#define SS_WATCHDOG_MIN_MS        100    /* watchdog=<ms> 下限（越小越可能抖） */
+#define SS_WATCHDOG_MAX_MS   3600000    /* watchdog=<ms> 上限（1 小时） */
+
+/* ---- 日志级别（数值越大越详细） ------------------------------------------ */
+#define SS_LEVEL_ERROR 0
+#define SS_LEVEL_WARN  1
+#define SS_LEVEL_INFO  2
+#define SS_LEVEL_DEBUG 3
+
+/* ---- 运行期 options（解析自 JVM 传入的 options 字符串） ------------------ */
+typedef struct ss_options {
+    char log_path[SS_MAX_PATH];                          /* log=<路径>，默认 starsword_jvmti.log */
+    char patch_dir[SS_MAX_PATH];                         /* patchDir=<目录>，默认空 = 不替换 */
+    char prefixes[SS_MAX_PREFIXES][SS_MAX_PREFIX_LEN];   /* samplePrefixes= 点号前缀；"*" = 全采样 */
+    int  prefix_count;
+    char retransform[SS_MAX_RETRANSFORM][SS_MAX_CLASS_NAME]; /* retransform=<类名>[,<类名>]，默认空 */
+    int  retransform_count;
+    char dump_dir[SS_MAX_PATH];                          /* dumpDir=<目录>，默认空 = 不导出运行期字节 */
+    char dump_classes[SS_MAX_DUMP_CLASSES][SS_MAX_DUMP_CLASS_LEN]; /* dumpClasses= 点号前缀；"*" = 全部 */
+    int  dump_class_count;
+    int  dump_max_per_class;                             /* maxDumpPerClass=，每个类最多导出几次，默认 2 */
+    int  dump_max_files;                                 /* maxDumpFiles=，导出文件总数上限，默认 200 */
+    char check_classes[SS_MAX_CHECK_CLASSES][SS_MAX_CLASS_NAME]; /* checkClasses=<点号类名>[,<类名>]，默认空 = 关闭 */
+    int  check_class_count;                              /* checkClasses 条目数 */
+    int  check_delay;                                    /* checkDelay=<秒>，延迟多久后回读，默认 30，范围 0..3600 */
+    char jniops_file[SS_MAX_PATH];                       /* jniops=<文件路径>，默认空 = 关闭（M4 操作声明文件） */
+    int  jniops_delay;                                   /* jniopsAt=<秒>，attach 后延迟多久执行 jniops，默认 10，范围 0..3600 */
+    char jniops_wait_classes[SS_JNIOPS_MAX_WAIT_CLASSES][SS_MAX_CLASS_NAME]; /* jniopswaitclass= 等待类名（点号/斜杠均可） */
+    int  jniops_wait_class_count;                        /* jniopswaitclass 条目数；0 = 不等待（默认） */
+    int  jniops_tries;                                   /* jniopstries= 最大轮询次数，默认 0 = 轮询到超时上限 */
+    int  jniops_interval;                                /* jniopsinterval=<毫秒>，轮询间隔，默认 1000，范围 100..60000 */
+    int  jniops_repeat_ms;                               /* jniopsrepeat=<毫秒>，同一 attach 内多轮执行的间隔，默认 0 = 关闭，范围 100..600000 */
+    int  jniops_repeat_count;                            /* jniopsrepeatcount=<次数>，总执行次数，默认 1，范围 1..64；repeat=0 时忽略 */
+    int  watchdog_ms;                                    /* watchdog=<毫秒>，0 = 关闭（默认），范围 0..3600000 */
+    int  max_per_class;                                  /* maxPerClass=，每个类名最多写几条，默认 3 */
+    int  max_total;                                      /* maxTotal=，hook 采样日志总条数上限，默认 20000 */
+    int  selftest;                                       /* selftest=1|0，启动时做 SHA-256 已知向量自测，默认 1 */
+    int  log_level;                                      /* logLevel=error|warn|info|debug，默认 info */
+    int  unknown_count;                                  /* 未知 key 记录（解析后再打日志） */
+    char unknown_keys[SS_MAX_UNKNOWN_KEYS][SS_MAX_KEY_LEN];
+    int  duplicate_count;                                /* 重复 key 记录（标量 key 后值覆盖前值） */
+    char duplicate_keys[SS_MAX_UNKNOWN_KEYS][SS_MAX_KEY_LEN];
+    int  truncated_count;                                /* 列表/路径被截断的次数（超容量时） */
+} ss_options;
+
+/* ---- 预生成补丁条目（patchDir 契约见 PROTOCOL.md §4） -------------------- */
+typedef struct ss_patch_entry {
+    char name_dot[SS_MAX_CLASS_NAME];    /* 点号内部名：com.example.Target */
+    char name_slash[SS_MAX_CLASS_NAME];  /* 斜杠内部名：com/example/Target */
+    char orig_sha[SS_SHA256_HEX_SIZE];   /* manifest 的 origClassSha256Hex（小写 hex） */
+    char patched_sha[SS_SHA256_HEX_SIZE];/* manifest 的 patchedClassSha256Hex（加载时校验文件） */
+    unsigned char *bytes;                /* 预生成补丁类字节（malloc，加载期一次分配） */
+    size_t bytes_len;
+    int  method_count;                   /* manifest 的 methodCount，仅日志用 */
+    int  usable;                         /* 1 = 已加载且 patchedSha 校验通过 */
+    volatile int applied;                /* 1 = 曾在 ClassFileLoadHook 里成功替换过（M5 watchdog/回放用） */
+    long long apply_count;               /* 已替换次数（限流日志用） */
+    long long reject_count;              /* 指纹不符拒绝次数 */
+    long long reapply_count;             /* M5：retransform 时直接回放缓存补丁字节的次数 */
+} ss_patch_entry;
+
+/* ---- agent 全局状态 ------------------------------------------------------ */
+typedef struct ss_agent_state {
+    JavaVM *jvm;
+    jvmtiEnv *jvmti;
+    jrawMonitorID log_lock;         /* 保护日志文件与"每类限流表"（CreateRawMonitor 建） */
+    jrawMonitorID dump_lock;        /* 保护 dump 限流表 + dump 文件写入（CreateRawMonitor 建） */
+    volatile int live;              /* 1 = 已进入 live phase（VMInit 或 OnAttach 之后） */
+    volatile int shutting_down;     /* 1 = VMDeath / OnUnload，后续日志尽量少做 */
+    volatile int post_init_done;    /* 1 = 类统计 + retransform 已执行过（只做一次） */
+    volatile long long hook_callbacks;    /* ClassFileLoadHook 总回调数 */
+    volatile long long hook_retransforms; /* 其中 retransform/redefine 触发的回调数 */
+    volatile long long hook_patched;      /* 实际替换为补丁字节的次数 */
+    volatile long long hook_rejects;      /* 因指纹不符拒绝替换的次数 */
+    volatile long long log_lines;         /* 已写日志行数 */
+    volatile long long log_dropped;       /* 因限流（maxPerClass/maxTotal）丢弃的行数 */
+    volatile long long log_cap_warned;    /* maxTotal 到顶只警告一次 */
+    volatile long long dump_files;        /* 已写出的 dump .class 文件数 */
+    volatile long long dump_failures;     /* dump 写文件失败次数 */
+    volatile long long dump_skipped;      /* 因每类/总量上限跳过的 dump 次数 */
+    volatile long long dump_limit_warned; /* maxDumpFiles 到顶只警告一次 */
+    volatile long long check_present;     /* 延迟回读：找到的 checkClasses 类数 */
+    volatile long long check_bytecodes;   /* 延迟回读：成功回读的方法数（= check.bytecodes 日志行数） */
+    volatile long long check_skipped;     /* 延迟回读：GetBytecodes 失败/无能力而跳过的方法数 */
+    volatile int check_thread_started;    /* 1 = RunAgentThread 已启动（只启动一次） */
+    volatile long long jniops_executed;   /* M4：成功执行的 jniops 操作数 */
+    volatile long long jniops_failed;     /* M4：失败的 jniops 操作数 */
+    volatile long long jniops_refs;       /* M4：创建的 JNI 全局引用数 */
+    volatile int jniops_thread_started;   /* 1 = jniops agent 线程已启动（只启动一次） */
+    volatile long long watchdog_ticks;    /* M5：watchdog 线程执行 tick 数 */
+    volatile long long watchdog_retransforms; /* M5：watchdog 触发 RetransformClasses 成功次数 */
+    volatile long long watchdog_failures; /* M5：watchdog retransform 失败次数 */
+    volatile long long watchdog_reapplies;/* M5：hook 里直接回放缓存补丁字节次数（patch.reapply） */
+    volatile int watchdog_thread_started; /* 1 = watchdog agent 线程已启动（只启动一次） */
+    unsigned int caps_class_hook : 1;        /* can_generate_all_class_hook_events */
+    unsigned int caps_retransform : 1;       /* can_retransform_classes */
+    unsigned int caps_redefine : 1;          /* can_redefine_classes */
+    unsigned int caps_bytecodes : 1;         /* can_get_bytecodes（M1 GetBytecodes 回读） */
+    unsigned int caps_tag_objects : 1;       /* can_tag_objects（可选，M4 反查用） */
+    unsigned int caps_force_early_return : 1;/* can_force_early_return（可选，PoC 用） */
+    unsigned int caps_constant_pool : 1;     /* can_get_constant_pool（可选，离线取证用） */
+} ss_agent_state;
+
+/* 定义在 ss_agent.c */
+extern ss_agent_state g_ss;
+extern ss_options g_ss_opts;
+extern ss_patch_entry g_ss_patches[SS_MAX_PATCH_ENTRIES];
+extern int g_ss_patch_count;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SS_TYPES_H */

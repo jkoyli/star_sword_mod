@@ -310,6 +310,60 @@ SRG 名 `f_135346_` 取自 `namedToIntermediate.tsrg`。
 
 ---
 
+## 10.5 应对"反射深度抹除"：出站 channel 层 + 重挂载看门狗（2026-12-08，P0–P3）
+
+> 威胁模型与逐层判定见
+> [`_research/07-其他模组拆解分析/kkkkkillgan/02-防御结论.md`](../_research/07-其他模组拆解分析/kkkkkillgan/02-防御结论.md)
+> （kkkkkillgan：不写血量、不调 `hurt/die/remove`，直接重建实体容器 + 直写 `removalReason=DISCARDED`
+> + 绕过 `Connection.send` 直写 channel）。该文档判定现有血量/死亡/移除门禁**全部无效**，并给出两个
+> 唯一抓手：**出站包底层 hook** 与 **容器状态巡检**。本节就是这两条。
+
+### 问题
+1. 现有出站过滤 [`OutgoingFilter`](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/OutgoingFilter.java)
+   只覆盖 `Connection.send`（agent 在方法层包装）；对手 `Channel.writeAndFlush(packet)` 直写，
+   我们的过滤完全看不见（`ClientboundRemoveEntitiesPacket` / `ClientboundPlayerCombatKillPacket` 都能绕过）。
+2. `PlayerDefense` 的每 tick 防御挂在**玩家 tick** 上。对手把实体从 `EntityTickList` 摘掉后，
+   **玩家 tick 不再发生**，这层防御随之停摆；即使我们还原了 `removalReason`，实体也回不到
+   `EntityLookup` / `EntitySection` / `ChunkMap` —— 服务端"世界"不再认它。
+
+### 改法
+| 层 | 类 | 做什么 |
+|---|---|---|
+| **P0** 出站 channel | `helper/OutgoingChannelGuard` | 登录时在玩家 `Connection` 的 Netty pipeline 尾部挂 `ChannelOutboundHandlerAdapter`。所有出站包（含直写 channel 的）都经过这里：剔除移除包里的"受保护且存活"id、丢击杀包、递归过滤 `ClientboundBundlePacket`；`ForgetLevelChunk` **只观测不拦**（合法换维度/视距也会发）。 |
+| **P0** 决策核心 | `helper/ProtectedEntityShield` | 纯 JDK、线程安全、可离线自测：不可变快照 + `filterRemoveIds` / `shouldBlock`。事件循环线程只做集合查找（**不读 world/entity**）。 |
+| **P1/P2** 容器巡检 | `hijack/ProtectedEntityWatchdog` | 服务器 tick 上跑（早于玩家 tick）：① 直读 `removalReason`，受保护玩家被写非 `null` 且非合法移除 → 还原；② 身份比较 `EntityLookup.get(uuid) == player`、`players().contains`、`EntityTickList.contains`；③ 缺失则清 `knownUuids` / 当前区块 section 残留 → 走原版入口挂回 → 补玩家列表 → 刷新区块票据。 |
+| **P2'** 调度恢复 | 同上 | "仍在查询表但不在 tick 表"（被跳过，路径 B）：`EntityTickList.add(player)` 幂等放回调度。 |
+
+**挂回入口为什么不用 `@Invoker`**：`PersistentEntitySectionManager.addNewEntityWithoutEvent` 是 Forge
+新增方法、不在 `namedToIntermediate.tsrg` 里，`@Invoker` 生成不了 refmap 映射；解析失败会让**整个 PESM
+accessor mixin 掉线**，连带弄坏攻击侧的 L1/L3。改为运行时按方法名反射解析
+（`addNewEntityWithoutEvent` → `m_157533_` → `addNewEntity` 兜底），失败只降级这一个恢复动作。
+
+**为什么"快照 + 谓词"而不是在 channel 里查世界**：Netty 事件循环线程上读 `level` / `entity` 不是线程安全的；
+快照由服务端线程每 tick 原子替换，channel 里只做 `containsKey`。
+
+### 开关
+| 属性 | 默认 | 作用 |
+|---|---|---|
+| `-Dstar_sword.defense.channelGuard` | `true` | 出站 channel 层拦截（`false` 退回"只覆盖 `Connection.send`"） |
+| `-Dstar_sword.defense.reAttach` | `true` | 容器巡检 + 重挂载看门狗 |
+
+### 验证
+- `tools/ProtectedEntityShieldTest`（纯 JDK）：空快照不拦、受保护 id 剔除、全剔除→丢包、无变化不重建、
+  合法移除放行、快照整体替换旧 id 立即失效、击杀包判定、普通实体不误伤 → `SHIELD SELFTEST OK`。
+- `compileJava` 通过；`@Invoker` 已回退（refmap 里不再有该条目），accessor mixin 保持原样。
+- **运行期行为未实机验证**（见 §14）。
+
+### 边界 / 已知缺口
+- P0 只能保证**客户端看不到"移除包"**；若对手先一步把 `ServerLevel.players` / 区块票据摘掉，
+  仍要靠 P1 的结构恢复，两者必须同时生效。
+- `ForgetLevelChunk` 出站只观测；对手用它强删客户端区块时目前不抵消（拦了会破坏合法换维度）。
+- 重挂载涉及原版入口调用，只在"检测到结构缺失 + 受保护玩家 + 未合法移除 + 连接仍在"时触发，
+  有 5 tick 限频与逐字段 try-catch；**首次实机必须盯下面这条日志**：
+  `ProtectedEntityWatchdog[层=重挂载] … 挂回=true`（false 意味着 `knownUuids` 没清干净或入口没解析到）。
+
+---
+
 ## 11. 开关总表
 
 | 属性 | 默认 | 作用 |
@@ -319,6 +373,8 @@ SRG 名 `f_135346_` 取自 `namedToIntermediate.tsrg`。
 | `-Dstar_sword.foreignChannelGuard`（`-PssForeignGuard`） | `observe` | 外部浮点通道：`observe` 只观测 / `clear` 真中和 / `off` 关闭 |
 | `-Dstar_sword.stats`（`-PssStats`） | 开发 true | 对账采样 |
 | `-Dstar_sword.poc.agent`（`-PssAgent`） | `1`（发布版也开） | 自附加 agent |
+| `-Dstar_sword.defense.channelGuard` | **true** | §10.5 出站 channel 层拦截（`false` 关） |
+| `-Dstar_sword.defense.reAttach` | **true** | §10.5 容器巡检 + 重挂载看门狗（`false` 关） |
 
 ---
 
@@ -335,6 +391,12 @@ SRG 名 `f_135346_` 取自 `namedToIntermediate.tsrg`。
 | 运行日志 | `外部通道首次越过负值临界点（v>1 ⇒ 换算式变负）` | §9 越线（这是"公式即将变负"的预警） |
 | 运行日志 | `HookLiveness[层=方法层] 受监控钩子进入静默` | §8 某注入疑似被替换 |
 | `/starsword agent status` | `逐钩子存活:` / `外部通道趋势:` / `权威血量存储 … 换装写锁=` | 分别对应 §8 / §9 / §10 |
+| `/starsword defense status` | `出站channel层：启用=… 安装=… 丢弃移除包=…` / `重挂载看门狗：启用=… 移除理由还原=… 重挂载=… 失败=…` | §10.5 两层防御的实时计数 |
+| 运行日志 | `OutgoingChannelGuard[层=channel] 丢弃移除包（旁路直写 channel 的攻击性移除）` | P0 真抓到"直写 channel"的直接证据 |
+| 运行日志 | `OutgoingChannelGuard[层=channel] 观察到 ForgetLevelChunk 出站` | 旁路移除的伴生信号（只观测） |
+| 运行日志 | `ProtectedEntityWatchdog[层=移除理由巡检] … 已还原为 null` | P2：受保护玩家被判移除（服务器 tick 路径） |
+| 运行日志 | `ProtectedEntityWatchdog[层=重挂载] … 挂回=true 玩家列表已补回 区块票据已刷新` | P1/P3：实体被抹除后救回 |
+| 运行日志 | `ProtectedEntityWatchdog[层=调度恢复] … 已重新加入调度` | 路径 B：仍在查询表但被移出 tick 表 |
 
 ---
 
@@ -361,6 +423,11 @@ SRG 名 `f_135346_` 取自 `namedToIntermediate.tsrg`。
 3. 写锁（§10）的并发收益无法离线证明。
 4. `defaultRequire:1` 上线后**可能出现新的 WARN**——这是预期行为（把此前静默的 `@At` 未命中暴露出来）。
 5. 负血回退（§7）只在"值进了数据项"时生效；"方法体被整体替换"那条路仍依赖三层注入存活。
+6. **§10.5 的出站 channel 层与重挂载看门狗完全没有实机验证**：Netty handler 在真实 pipeline 里的
+   位置/行为、`addNewEntityWithoutEvent` 反射解析（Forge 新增方法）、重挂载后客户端是否恢复可见，
+   都必须在专用服 + 对手模组下对拍；离线只证明了决策核心（`ProtectedEntityShieldTest`）与编译。
+7. 对手若在**我们安装 handler 之前**（登录前）就动手，或替换了整条 pipeline，P0 会降级为只有
+   `Connection.send` 层过滤（日志 `安装失败（降级为 send 层过滤）`）。
 
 ---
 

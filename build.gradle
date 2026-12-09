@@ -196,6 +196,11 @@ legacyForge {
                     (project.findProperty('ssRayLosCheck') ?: 'true').toString()
             systemProperty 'star_sword.attack.rayMaxDistance',
                     (project.findProperty('ssRayMaxDistance') ?: '80').toString()
+            // 防御（2026-12-08）：出站 channel 层拦截（绕过 Connection.send 的直写包）与"被抹除后重挂"看门狗。
+            systemProperty 'star_sword.defense.channelGuard',
+                    (project.findProperty('ssChannelGuard') ?: 'true').toString()
+            systemProperty 'star_sword.defense.reAttach',
+                    (project.findProperty('ssReAttach') ?: 'true').toString()
             // 反射清零的两个子机制:无差别清扫(按值扫同步数据/字段) 与 字节码解析血量字段(写血量第1层)。
             systemProperty 'star_sword.attack.blindZeroing',
                     (project.findProperty('ssBlindZeroing') ?: 'true').toString()
@@ -380,4 +385,153 @@ processResources {
         rename { 'star_sword_agent.jar' }
     }
     dependsOn ':agent:jar'
+
+    // native 通道：把原生 JVMTI 库打进 jar 资源 starsword/native/<platform>/<lib>。
+    // 传统上这一步是手工 `jar --update` 注入的，2.3.30 就漏过（native 通道直接不可用）。
+    dependsOn 'stageNative'
+}
+
+// ---------------------------------------------------------------------------
+// native 库打包 + 分发产物（Phase 0 工程债）
+//
+//   gradlew stageNative            -> 找到本机 DLL 并复制到 build/generated/nativeResources
+//                                     （随 processResources 打进 jar）
+//   gradlew distJar                -> 依赖 jar，产出 dist/star_sword_mod-<ver>.JAR（大写扩展名）
+//                                     + dist/star_sword_mod-<ver>.sha256 记录
+//
+// 库来源优先级：-PssNativeLib=<dll> > $STARSWORD_JVMTI_LIB > $STARSWORD_JVMTI_TOOLCHAIN_OUT
+//               > %LOCALAPPDATA%\native-toolchain\out\starsword_jvmti > native/starsword_jvmti/build
+//
+// 约束：
+//   - 找不到 DLL 时 stageNative 只告警（不阻塞普通 build，便于无工具链机器编译）；
+//   - distJar 默认要求 jar 内确有 DLL（这正是要修的漏洞），确需调试包时加 -PssAllowNoNative=1。
+//   - 资源目录名必须与 NativeChannel.platformDir() 一致（Windows x64 = win-x64），
+//     跨平台构建时用 -PssNativePlatform=linux-x64 覆盖。
+// ---------------------------------------------------------------------------
+def ssNativePlatform = (project.findProperty('ssNativePlatform') ?: {
+    def os = (System.getProperty('os.name') ?: '').toLowerCase(java.util.Locale.ROOT)
+    def arch = (System.getProperty('os.arch') ?: '').toLowerCase(java.util.Locale.ROOT)
+    def cpu = (arch.contains('aarch64') || arch.contains('arm64')) ? 'arm64' : 'x64'
+    if (os.contains('win')) { return 'win-' + cpu }
+    if (os.contains('mac') || os.contains('darwin')) { return 'mac-' + cpu }
+    return 'linux-' + cpu
+}()).toString()
+def ssNativeLibOverride = (project.findProperty('ssNativeLib') ?: '').toString()
+def ssAllowNoNative = (project.findProperty('ssAllowNoNative') ?: '0').toString() == '1'
+def ssNativeStageDir = layout.buildDirectory.dir('generated/nativeResources')
+
+def ssNativeLibCandidates = {
+    def candidates = []
+    if (ssNativeLibOverride) { candidates << ssNativeLibOverride }
+    if (System.getenv('STARSWORD_JVMTI_LIB')) { candidates << System.getenv('STARSWORD_JVMTI_LIB') }
+    if (System.getenv('STARSWORD_JVMTI_TOOLCHAIN_OUT')) {
+        candidates << new File(System.getenv('STARSWORD_JVMTI_TOOLCHAIN_OUT'), 'starsword_jvmti.dll').path
+    }
+    def localAppData = System.getenv('LOCALAPPDATA')
+    if (localAppData) {
+        candidates << new File(localAppData, 'native-toolchain/out/starsword_jvmti/starsword_jvmti.dll').path
+    }
+    candidates << new File(projectDir, 'native/starsword_jvmti/build/starsword_jvmti.dll').path
+    candidates << new File(projectDir, 'native/starsword_jvmti/build/Release/starsword_jvmti.dll').path
+    return candidates
+}
+
+def ssResolveNativeLib = {
+    def hit = ssNativeLibCandidates().find { path -> path && new File(path).isFile() && new File(path).length() > 0L }
+    return hit ? new File(hit) : null
+}
+
+def ssSha256Hex = { byte[] bytes ->
+    def digest = java.security.MessageDigest.getInstance('SHA-256').digest(bytes)
+    return digest.collect { String.format('%02x', it) }.join()
+}
+
+def ssNativeEntry = "starsword/native/${ssNativePlatform}/starsword_jvmti.dll"
+
+tasks.register('stageNative') {
+    group = 'build'
+    description = '把原生 JVMTI 库复制到 jar 资源目录 starsword/native/<platform>/'
+    outputs.dir(ssNativeStageDir)
+    outputs.upToDateWhen { false }
+    doLast {
+        def outDir = ssNativeStageDir.get().asFile
+        delete(outDir)
+        def lib = ssResolveNativeLib()
+        if (lib == null) {
+            logger.warn('[stageNative] 未找到 starsword_jvmti 库；本次 jar 不含 ' + ssNativeEntry
+                    + '（native 通道不可用）。用 -PssNativeLib=<dll> 指定，或见 native/README.md 构建。')
+            return
+        }
+        def target = new File(outDir, ssNativeEntry)
+        target.parentFile.mkdirs()
+        target.bytes = lib.bytes
+        logger.lifecycle("[stageNative] ${lib} -> ${ssNativeEntry} (${target.length()} B, sha256="
+                + ssSha256Hex(target.bytes).substring(0, 12) + '…)')
+    }
+}
+
+sourceSets.main.resources.srcDir(ssNativeStageDir)
+
+// 分发源必须是 reobfJar 的产物：
+//   jar      -> build/devlibs/star_sword_mod-<ver>.jar   （开发包，未 SRG reobf）
+//   reobfJar -> build/libs/star_sword_mod-<ver>.jar      （生产包，ModDevGradle legacyforge reobf）
+// 之前手工打包用的就是 build/libs 那份，这里必须跟它保持一致。
+def ssResolveDistSource = {
+    def reobf = tasks.findByName('reobfJar')
+    if (reobf != null) {
+        def hit = reobf.outputs.files.find { it.isFile() && it.name.endsWith('.jar') }
+        if (hit != null) { return hit }
+    }
+    return tasks.named('jar').get().archiveFile.get().asFile
+}
+
+tasks.register('distJar') {
+    group = 'distribution'
+    description = '产出 dist/star_sword_mod-<ver>.JAR（大写扩展名、含内嵌 DLL、取自 reobfJar）+ sha256 记录'
+    dependsOn 'reobfJar'
+    doLast {
+        def jarFile = ssResolveDistSource()
+        def distDir = new File(projectDir, 'dist')
+        distDir.mkdirs()
+        def out = new File(distDir, "star_sword_mod-${project.version}.JAR")
+        out.bytes = jarFile.bytes
+
+        boolean hasNative = false
+        String nativeSha = 'absent'
+        def zip = new java.util.zip.ZipFile(out)
+        try {
+            def entry = zip.getEntry(ssNativeEntry)
+            if (entry != null) {
+                hasNative = true
+                def stream = zip.getInputStream(entry)
+                try {
+                    nativeSha = ssSha256Hex(stream.bytes)
+                } finally {
+                    stream.close()
+                }
+            }
+        } finally {
+            zip.close()
+        }
+
+        def jarSha = ssSha256Hex(out.bytes)
+        def record = """# star_sword 分发产物记录（gradlew distJar 生成，勿手改）
+version      = ${project.version}
+jar          = dist/${out.name}
+jarBytes     = ${out.length()}
+jarSha256    = ${jarSha}
+nativeEntry  = ${hasNative ? ssNativeEntry : '(absent)'}
+nativeSha256 = ${nativeSha}
+builtAt      = ${new java.util.Date().format('yyyy-MM-dd HH:mm:ss')}
+"""
+        // 显式 UTF-8：Gradle 在 Windows 上默认用平台编码（GBK）写文件，会导致记录乱码。
+        new File(distDir, "star_sword_mod-${project.version}.sha256").setText(record, 'UTF-8')
+        logger.lifecycle("[distJar] dist/${out.name} (${out.length()} B, sha256=" + jarSha.substring(0, 12)
+                + '…) native=' + (hasNative ? nativeSha.substring(0, 12) + '…' : 'absent'))
+
+        if (!hasNative && !ssAllowNoNative) {
+            throw new GradleException('dist jar 缺少 ' + ssNativeEntry
+                    + '；先修 native 库再打包（或加 -PssAllowNoNative=1 生成调试包）。')
+        }
+    }
 }

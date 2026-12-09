@@ -1,0 +1,71 @@
+== 2026-12-08 22:55:36 JVMTI+native M0/M1/M2 integration check ==
+[1] tools/jvmti-attach        -> ATTACH SELFTEST OK (63 checks)
+[2] native/patch              -> PATCH SELFTEST OK (1797 checks; jar + loose-class modes + diff)
+[3] native/starsword_jvmti    -> SS_JYMTI SELFCHECK OK (226 checks)
+[4] M0 / M2 / DUMP / CHECK selftests -> all OK (19 / 40 / 24 / 11 checks)
+    DLL: C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll
+         116005 B, sha256 61d0ecf03f9979d91ecd023bfc3e4c96f47fa709f3e22eb17fdc9834984c4c86
+[5] REAL MC (Forge 47.4.29 / MC 1.20.1 dedicated server, tools/mc-native-verify.ps1):
+    M0: mod auto-selects native channel; /starsword agent status = NATIVE / NATIVE_ACTIVE; hook.callback on real MC classes
+    M1: RetransformClasses ok=1 (no ModLauncher NPE); runtime bytes vs disk prove hook is downstream of Mixin/ModLauncher;
+        retransform bytes vary across JVM runs only in constant-pool/attributes (method fps identical)
+    M2: patchdir generated from runtime dump -> patch.load -> patch.apply (mode=load) -> delayed checkclasses readback:
+        target method body 04ac(true) -> 03ac(false), control method unchanged -> patch really took effect in the VM
+    environment restored after every run (mods/user_jvm_args/server stopped)
+== design: generic only; no third-party mod class/method/byte/name in native/ or tools/jvmti-attach/ ==
+
+== 2026-12-08 23:1x JVMTI+native M4/M5 integration check (offline, all exit 0) ==
+[1] tools/jvmti-attach        -> ATTACH SELFTEST OK (78 checks; +15 for --watch died->7 / alive->0 / usage->2)
+[2] native/patch              -> PATCH SELFTEST OK (1797 checks; jar + loose-class modes + diff)
+[3] native/starsword_jvmti    -> SS_JYMTI SELFCHECK OK (320 checks; +94 for jniops/watchdog static contracts)
+[4] M0 / M2 / DUMP / CHECK / JNIOPS / WATCHDOG selftests -> all OK (19 / 40 / 24 / 11 / 32 / 32 checks)
+    DLL: C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll
+         148874 B, sha256 648a3a84b700d7057d3dae26eb3bcd9057b16dbd29b09fa189ab434c6350aea3
+[5] M4 (jniops): 6 op kinds (get/set static+instance field, call static+instance) + value encodings +
+    per-op failure isolation; target-side STATE proven changed (flag=true counter=142 ... box=100).
+[6] M5 (watchdog): tamper java agent overrides patched class -> hook patch.reapply restores cached patched
+    bytes; final behavior remains patched; watchdog=0 keeps M2 behavior; attach --watch = crash fallback (exit 7).
+[7] AGENT CHANNEL selftest -> OK (channel logic + helper native/java load paths)
+== design: generic only; no third-party mod class/method/byte/name in native/ or tools/jvmti-attach/ ==
+
+== 2026-12-09 00:0x JVMTI+native P0 (M3 early-inject + real patch) integration check ==
+[1] tools/jvmti-attach        -> ATTACH SELFTEST OK (78 checks)
+[2] native/patch              -> PATCH SELFTEST OK (1827 checks; +30 for spec kind=void)
+[3] native/starsword_jvmti    -> SS_JYMTI SELFCHECK OK (330 checks)
+[4] M0 / M2 / DUMP / CHECK / JNIOPS / WATCHDOG selftests -> all OK (19 / 40 / 24 / 11 / 45 / 32 checks)
+    AGENT CHANNEL selftest -> OK
+    DLL: C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll
+         151239 B, sha256 2a4f7fec895108d8668b157f3aa5dc1312c903121871326a2ae80ac0d337da55
+[5] REAL MC P0-1: external JVMTI attach ~2.2-3.0 s after JVM start (before target mod / our mod class load);
+    no self-restart on dedicated server; load-time dump 141 classes; target class load bytes == jar bytes.
+[6] REAL MC P0-2: runtime dump -> patchdir -> early attach -> patch.apply(mode=load) ->
+    checkclasses readback len=2 body=03ac for both patched methods, non-target methods unchanged;
+    jniops callstatic proof: predicate true -> false after patch, adjacent predicate unchanged; jar sha256 unchanged.
+[7] KEY FINDING: target mod's version gate is client-launch-layout based -> fails on dedicated server;
+    after bypassing it, its JVM-internal rewrites crash forgeserver bootstrap (ImmediateWindowHandler
+    BootstrapMethodError) -> full behavioral acceptance must be done on the client environment.
+[8] REAL MC P0-3: tools/mc-native-verify.ps1 -Scenario m0 (10 PASS) and -Scenario m3-early
+    external-attach smoke (14 PASS); environment auto-restored after every run.
+== design: generic only; no third-party mod class/method/byte/name in native/ or tools/ ==
+
+== 2026-12-09 12:2x JVMTI+native CLIENT real-machine validation (HMCL 1.20.1-Forge) ==
+[1] native/patch -> PATCH SELFTEST OK (1866 checks; +39 for spec kind=null -> aconst_null; areturn)
+[2] native/starsword_jvmti selfcheck -> SS_JYMTI SELFCHECK OK (330 checks)
+[3] attach / M2 / JNIOPS / WATCHDOG selftests -> all OK (78 / 40 / 45 / 32 checks)
+[4] PRODUCT PATH (mod self-loads DLL via -Dstar_sword.native.lib=<absolute path>): without target adversary,
+    helper exit=0 -> channel NATIVE / NATIVE_ACTIVE, native log agent.getenv/caps.result/agent.ready/
+    classes.summary total=40985. => "absolute-path DLL + package into jar" link is usable.
+[5] EARLY EXTERNAL ATTACH + PATCHDIR with adversary active: +3.07s attach, patch.apply(load) on target,
+    patch.reapply(top-back on adversary retransform), client alive 244s in-world; our Forge client event
+    callbacks (onRenderGuiOverlay) kept firing => adversary event-stripping neutralized.
+[6] KEY PITFALL: adversary corrupts our mod helper launch (ProcessBuilder.start result nulled) -> NPE unless
+    its class-corruption entries are patched. Patching ModLauncher interface methods / ITransformer.transform
+    to null breaks the plugin chain (ClassNode null NPE). Conservative patch set = internal boolean
+    transform_* -> false + java-agent transform(byte[]) -> null.
+[7] FINAL (T5d): boot-copy DLL external patcher at +3.38s + conservative patchdir (3 classes / 23 methods,
+    no rejects) -> mod's own helper succeeds: attach helper exit=0 / NATIVE / NATIVE_ACTIVE, and the official
+    DLL loaded by mod itself produces a SECOND agent.start (classes.summary total=41000); client in-world.
+    => packaging DLL into jar is feasible provided an early patcher neutralizes load-time corrupters first.
+[8] Client artifacts: C:\mcv\client\RUNBOOK-RESULT.md, exp2\T1.md|T2.md|T3-3.0s.md|T5\T5.md|T5c\T5c.md|T5d\T5d.md;
+    local spec: _research/06-工具与代码/jvmti-对抗验收/<runner-local-spec>.tsv
+== design: generic only; no third-party mod class/method/byte/name in native/ or tools/ ==

@@ -21,8 +21,8 @@ import java.util.function.Predicate;
  *
  * <h2>匹配规则</h2>
  * <ul>
- *   <li>Map：value {@code == target} → 删这一项；value 是容器 → 递归进去删；删空的 value 容器
- *       顺手把 key 也删掉（典型：{@code ClassInstanceMultiMap.byClass: Map<Class,List<Entity>>}）；</li>
+ *   <li>Map：value {@code == target} 或 <b>key {@code == target}</b> → 删这一项；value 是容器 → 递归进去删；
+ *       删空的 value 容器顺手把 key 也删掉（典型：{@code ClassInstanceMultiMap.byClass: Map<Class,List<Entity>>}）；</li>
  *   <li>Collection：元素 {@code == target} → 删；元素是容器 → 递归进去删；</li>
  *   <li>普通对象：反射读所有实例字段，字段值递归（有 identity visited 防环、深度上限）；</li>
  *   <li>只做 {@code ==} 身份比较，不调 {@code equals}（防止被目标模组覆写影响）。</li>
@@ -110,7 +110,8 @@ public final class IdentitySweeper {
                     continue;
                 }
                 Object value = entry.getValue();
-                if (value == target) {
+                if (value == target || entry.getKey() == target) {
+                    // key 命中也要删：目标模组可能把实体/包装对象当 map 的 key（如"每实体一张子表"）。
                     if (removeMapEntry(map, entry.getKey())) {
                         removed++;
                     }
@@ -190,6 +191,9 @@ public final class IdentitySweeper {
         if (obj instanceof Map<?, ?> map) {
             try {
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    if (entry.getKey() == target) {
+                        return true;
+                    }
                     Object value = entry.getValue();
                     if (value != null && depth < maxDepth
                             && containsRecursive(value, target, depth + 1, maxDepth, skip, visited)) {

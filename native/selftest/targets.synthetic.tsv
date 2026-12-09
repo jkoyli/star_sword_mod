@@ -1,0 +1,10 @@
+# star_sword generic offline patch spec -- SYNTHETIC FIXTURE (neutral classes only)
+#
+# This spec targets the fixture class in native/selftest/src/starsword/selftest/Guard.java.
+# It is a self-contained test fixture, NOT a real target. The caller may freely edit/copy this file.
+#
+# Format: UTF-8 TSV, 5 or 6 columns
+#   internalName <TAB> kind <TAB> value <TAB> methodName <TAB> methodDescriptor [<TAB> origClassSha256]
+internalName	kind	value	methodName	methodDescriptor	origClassSha256
+starsword.selftest.Guard	boolean	true	allow	()Z	
+starsword.selftest.Guard	int	42	limit	()I	

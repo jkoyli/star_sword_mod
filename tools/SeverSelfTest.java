@@ -10,6 +10,7 @@ import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.Flash
 import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.FlashfurLike;
 import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.Handler;
 import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.InterfaceContainerHolder;
+import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.ModRegistryLike;
 import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.NonFinalRemovalHolder;
 import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.NonFinalRemoveNamedHolder;
 import cn.autoforged.star_sword_mod_1785589476.severtest.SeverTestFixtures.NoRemovalMethodHolder;
@@ -36,6 +37,7 @@ import java.util.UUID;
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverReflect.java ^
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverStorage.java ^
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/IdentitySweeper.java ^
+ *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/StaticContainerIsolator.java ^
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverScan.java ^
  *   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverSurgery.java ^
  *   tools/SeverTestFixtures.java tools/SeverSelfTest.java
@@ -104,6 +106,7 @@ public final class SeverSelfTest {
         testSeverClassClearsOldContainer();
         testIdentitySweeper();
         testIdentitySweeperUnwrap();
+        testStaticContainerIsolation();
         testRemoveDepthCompat();
             testNoCapability();
         } catch (Throwable t) {
@@ -527,6 +530,157 @@ public final class SeverSelfTest {
 
         Wrapper(Object value) {
             this.value = value;
+        }
+    }
+
+    /**
+     * 7f) L7 静态容器<b>身份隔离</b>的三档回归：
+     * <ol>
+     *   <li>整表相关 → 换空容器 + <b>旧容器就地清空</b>（O(1)，不复制）；</li>
+     *   <li>混合表 → 过滤式重建（换新容器 + 保留无关条目 + 旧容器清空）；</li>
+     *   <li>受保护容器（{@code add()} 是空操作）→ 探测失败 → <b>就地摘除</b>，不换字段、不丢附带条目。</li>
+     * </ol>
+     * 另外覆盖：Map 的"值是包装对象 / 目标作 key"、数组重建、NOT_FOUND 不动、黑洞模式吞后续写入。
+     */
+    private static void testStaticContainerIsolation() {
+        Boss target = new Boss("iso-target");
+        Boss otherBoss = new Boss("iso-other");
+        Object plain = "plain";
+        FlashfurLike wrapper = new FlashfurLike(target, "level");
+
+        // ① 全表相关（目标 + 引用目标的包装对象）→ CLEAR_SWAP
+        ModRegistryLike.reset();
+        ModRegistryLike.ONLY_TARGET.add(target);
+        ModRegistryLike.ONLY_TARGET.add(wrapper);
+        List<Object> oldOnly = ModRegistryLike.ONLY_TARGET;
+        StaticContainerIsolator.Result r = isolate("ONLY_TARGET", target);
+        check("L7隔离: 全表相关走换空(CLEAR_SWAP)",
+                r.outcome == StaticContainerIsolator.Outcome.CLEAR_SWAP);
+        check("L7隔离: 字段已换成新容器且为空",
+                ModRegistryLike.ONLY_TARGET != oldOnly && ModRegistryLike.ONLY_TARGET.isEmpty());
+        check("L7隔离: 旧容器就地清空(oldSizeAfter=0)",
+                oldOnly.isEmpty() && r.oldSizeAfter == 0);
+        check("L7隔离: 换空后回读 contains=false",
+                !StaticContainerIsolator.contains(field("ONLY_TARGET"), target, 2, o -> false));
+
+        // ② 混合表 → FILTER_REBUILD：保留无关条目、清掉目标/包装条目、旧容器清空
+        ModRegistryLike.reset();
+        ModRegistryLike.LIVE.add(plain);
+        ModRegistryLike.LIVE.add(target);
+        ModRegistryLike.LIVE.add(wrapper);
+        ModRegistryLike.LIVE.add(otherBoss);
+        List<Object> oldLive = ModRegistryLike.LIVE;
+        r = isolate("LIVE", target);
+        check("L7隔离: 混合表走过滤重建(FILTER_REBUILD)",
+                r.outcome == StaticContainerIsolator.Outcome.FILTER_REBUILD);
+        check("L7隔离: 无关条目全部保留",
+                ModRegistryLike.LIVE.size() == 2
+                        && ModRegistryLike.LIVE.get(0) == plain
+                        && ModRegistryLike.LIVE.get(1) == otherBoss);
+        check("L7隔离: 目标与包装条目已清掉",
+                !ModRegistryLike.LIVE.contains(target) && !ModRegistryLike.LIVE.contains(wrapper));
+        check("L7隔离: 字段换成新容器、旧容器清空",
+                ModRegistryLike.LIVE != oldLive && oldLive.isEmpty() && r.oldSizeAfter == 0);
+
+        // ③ Map：值是包装对象 / 目标作 key → 两种都清；无关条目保留
+        ModRegistryLike.reset();
+        ModRegistryLike.BY_KEY.put("keep", plain);
+        ModRegistryLike.BY_KEY.put("drop-wrapper", wrapper);
+        ModRegistryLike.BY_ENTITY_KEY.put(target, "owned");
+        ModRegistryLike.BY_ENTITY_KEY.put("keep-key", otherBoss);
+        r = isolate("BY_KEY", target);
+        check("L7隔离(Map): 混合 Map 走过滤重建",
+                r.outcome == StaticContainerIsolator.Outcome.FILTER_REBUILD);
+        check("L7隔离(Map): 只保留无关 key",
+                ModRegistryLike.BY_KEY.size() == 1
+                        && ModRegistryLike.BY_KEY.get("keep") == plain);
+        StaticContainerIsolator.Result byKey = isolate("BY_ENTITY_KEY", target);
+        check("L7隔离(Map): 目标是 key 的条目也被清",
+                byKey.related == 1 && ModRegistryLike.BY_ENTITY_KEY.size() == 1
+                        && ModRegistryLike.BY_ENTITY_KEY.get("keep-key") == otherBoss);
+
+        // ④ 受保护容器：add() 被重写成空操作 → 不能重建（会静默丢条目）→ 就地摘除
+        ModRegistryLike.reset();
+        ModRegistryLike.PROTECTED.seed(plain);
+        ModRegistryLike.PROTECTED.seed(target);
+        ProtectedArrayList oldProtected = ModRegistryLike.PROTECTED;
+        r = isolate("PROTECTED", target);
+        check("L7隔离(受保护): 退化为就地摘除(INPLACE)",
+                r.outcome == StaticContainerIsolator.Outcome.INPLACE);
+        check("L7隔离(受保护): 不换字段（同一个受保护容器）",
+                ModRegistryLike.PROTECTED == oldProtected);
+        check("L7隔离(受保护): 目标已摘、无关元素保留",
+                ModRegistryLike.PROTECTED.size() == 1
+                        && ModRegistryLike.PROTECTED.get(0) == plain);
+
+        // ⑤ 数组：重建更短数组，旧数组相关槽位置 null
+        ModRegistryLike.reset();
+        Object[] oldArray = ModRegistryLike.ARRAY;
+        ModRegistryLike.ARRAY[0] = plain;
+        ModRegistryLike.ARRAY[1] = target;
+        ModRegistryLike.ARRAY[2] = wrapper;
+        ModRegistryLike.ARRAY[3] = otherBoss;
+        r = isolate("ARRAY", target);
+        check("L7隔离(数组): ARRAY_REBUILD",
+                r.outcome == StaticContainerIsolator.Outcome.ARRAY_REBUILD);
+        check("L7隔离(数组): 新数组只保留无关项",
+                ModRegistryLike.ARRAY.length == 2
+                        && ModRegistryLike.ARRAY[0] == plain
+                        && ModRegistryLike.ARRAY[1] == otherBoss);
+        check("L7隔离(数组): 旧数组相关槽位已置 null",
+                oldArray[1] == null && oldArray[2] == null);
+
+        // ⑥ 嵌套容器（Map<K, List<Entity>>）：条目保留，只清内层引用（不换容器，避免丢条目）
+        ModRegistryLike.reset();
+        ModRegistryLike.NESTED.put("keep-key", new ArrayList<>(List.of(plain, target)));
+        Map<String, List<Object>> nestedMap = ModRegistryLike.NESTED;
+        r = isolate("NESTED", target);
+        check("L7隔离(嵌套): 走就地清理而不是换容器",
+                r.outcome == StaticContainerIsolator.Outcome.INPLACE);
+        check("L7隔离(嵌套): 条目本身保留",
+                ModRegistryLike.NESTED == nestedMap && nestedMap.size() == 1);
+        check("L7隔离(嵌套): 内层列表里的目标已清、无关元素保留",
+                nestedMap.get("keep-key").size() == 1
+                        && nestedMap.get("keep-key").get(0) == plain);
+
+        // ⑦ 与目标无关 → NOT_FOUND，什么都不动
+        ModRegistryLike.reset();
+        ModRegistryLike.LIVE.add(plain);
+        List<Object> untouched = ModRegistryLike.LIVE;
+        r = isolate("LIVE", new Boss("stranger"));
+        check("L7隔离: 无关目标返回 NOT_FOUND",
+                r.outcome == StaticContainerIsolator.Outcome.NOT_FOUND);
+        check("L7隔离: NOT_FOUND 时字段与容器都没变",
+                ModRegistryLike.LIVE == untouched && ModRegistryLike.LIVE.size() == 1);
+
+        // ⑧ 黑洞模式：接口字段 + 全表相关 → 换 sink，后续 add 被吞（不会复活）
+        ModRegistryLike.reset();
+        ModRegistryLike.ONLY_TARGET.add(target);
+        SeverOptions.setContainerMode(ContainerMode.BLACKHOLE);
+        try {
+            r = isolate("ONLY_TARGET", target);
+            check("L7隔离(黑洞): 全表相关走换空",
+                    r.outcome == StaticContainerIsolator.Outcome.CLEAR_SWAP);
+            boolean added = ModRegistryLike.ONLY_TARGET.add("reborn");
+            check("L7隔离(黑洞): 换上的容器吞掉后续 add（不会复活）",
+                    added && ModRegistryLike.ONLY_TARGET.isEmpty());
+        } finally {
+            SeverOptions.setContainerMode(ContainerMode.EMPTY);
+            ModRegistryLike.reset();
+        }
+    }
+
+    private static StaticContainerIsolator.Result isolate(String fieldName, Object target) {
+        return StaticContainerIsolator.isolate(field(fieldName), target, 2, o -> false);
+    }
+
+    private static java.lang.reflect.Field field(String fieldName) {
+        try {
+            java.lang.reflect.Field f = ModRegistryLike.class.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            return f;
+        } catch (Throwable t) {
+            throw new IllegalStateException("取夹具字段失败: " + fieldName, t);
         }
     }
 

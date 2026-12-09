@@ -1,6 +1,7 @@
 package cn.autoforged.star_sword_mod_1785589476.helper;
 
 import cn.autoforged.star_sword_mod_1785589476.agent.AgentHooks;
+import cn.autoforged.star_sword_mod_1785589476.agent.HybridChannelPolicy;
 
 /**
  * 方法层心跳：用两条互相独立的计数判断"我们的字节码注入还在不在"。
@@ -45,6 +46,17 @@ public final class MethodLayerState {
      * @param inWorld 本地玩家当前是否在世界里
      */
     public static void tick(boolean inWorld) {
+        // native-only（仅反腐蚀）：Java 钩子根本没有附加，心跳计数必然恒为 0。
+        // 这不是"方法层不在"，不能按停滞误报；明确标注"不适用"并退出本窗口判定。
+        // 混合通道（native + Java 钩子）会继续走下面的正常对账。
+        if (HybridChannelPolicy.nativeOnly(AgentStatus.channel() == AgentStatus.Channel.NATIVE,
+                AgentStatus.hooksActive())) {
+            present = null;
+            lastHookCalls = -1L;
+            ticks = 0;
+            detail = "native 通道仅反腐蚀，Java 钩子心跳不适用";
+            return;
+        }
         if (++ticks < WINDOW_TICKS) {
             return;
         }
@@ -83,6 +95,10 @@ public final class MethodLayerState {
 
     /** 一行摘要，供 {@code /starsword agent status} 展示。 */
     public static String describe() {
+        if (HybridChannelPolicy.nativeOnly(AgentStatus.channel() == AgentStatus.Channel.NATIVE,
+                AgentStatus.hooksActive())) {
+            return "不适用（native 通道仅反腐蚀，Java 钩子未附加）";
+        }
         Boolean value = present;
         if (value == null) {
             return "未采样（" + detail + "）";

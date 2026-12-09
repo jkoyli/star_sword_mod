@@ -1,0 +1,43 @@
+# star_sword generic offline patch spec -- NEUTRAL EXAMPLE ONLY
+#
+# This repository ships NO real targets and NO real baselines. The caller (the human/operator, or a
+# test fixture) supplies a spec file whenever the tool is used, e.g.:
+#
+#   PatchTool scan  <jar> --spec=<your-spec.tsv>
+#   PatchTool patch <jar> <outDir> --spec=<your-spec.tsv> [--baseline=<your-baseline.tsv>]
+#
+# Format: UTF-8 TSV, '#' comments allowed, no header row required. 5 or 6 columns:
+#   internalName <TAB> kind <TAB> value <TAB> methodName <TAB> methodDescriptor [<TAB> origClassSha256]
+#     internalName     dotted internal class name, e.g. com.example.selftest.Guard
+#     kind             boolean | int | void | null | identity   (case-insensitive)
+#     value            true | false  (boolean)  /  -32768..32767 (int)  /  ignored for void/null/identity
+#                      (use '-' or empty)
+#     methodName       exact method name
+#     methodDescriptor exact JVM descriptor, e.g. ()Z, (I)V, ()[B
+#     origClassSha256  OPTIONAL whole-class SHA-256 version lock (64 hex chars); leave empty or omit
+#                      the column to lock onto whatever class bytes the jar currently has
+#
+# Patched body:
+#   boolean/int -> "<constant>; ireturn" (max_stack=1, max_locals preserved)
+#   void        -> a single "return" (empty/no-op body; code_length=1, max_stack=1, max_locals preserved)
+#                  Only for void-returning methods (descriptor ending in ')V'); constructors <init> and
+#                  static initialisers <clinit> are rejected.
+#   null        -> "aconst_null; areturn" (code_length=2, max_stack=1, max_locals preserved)
+#                  Only for object/array returning methods: return type must be 'L...;' or start with
+#                  '[' (e.g. ()[B); constructors <init> and static initialisers <clinit> are rejected.
+#                  WARNING: do NOT use null on pass-through hooks like transform(ClassNode) -- feeding a
+#                  null into the caller's plugin chain crashes it. Use identity for those.
+#   identity    -> "aload_<first arg slot>; areturn" (return the FIRST ARGUMENT unchanged = safe no-op;
+#                  instance -> aload_1, static -> aload_0; code_length=2, max_stack=1, max_locals preserved)
+#                  Only for object/array returning methods, with >= 1 parameter whose FIRST parameter is a
+#                  reference type ('L...;' or '['); <init>/<clinit>, no-arg methods, primitive return types
+#                  and primitive/long/double first parameters are rejected.
+#
+# Placeholder rows below (they refer to a class that only exists in a synthetic fixture):
+internalName	kind	value	methodName	methodDescriptor	origClassSha256
+com.example.selftest.Guard	boolean	true	allow	()Z	
+com.example.selftest.Guard	int	42	getLimit	()I	
+com.example.selftest.Guard	void	-	doSomething	(I)V	
+com.example.selftest.Guard	null	-	objectTag	()Ljava/lang/String;	
+com.example.selftest.Guard	null	-	payload	()[B	
+com.example.selftest.Guard	identity	-	transform	(Ljava/lang/Object;)Ljava/lang/Object;	

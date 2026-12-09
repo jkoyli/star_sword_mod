@@ -1,0 +1,577 @@
+# PROTOCOL —— starsword_jvmti 外部契约（日志 / options / patchDir）
+
+> 本文是 `native/starsword_jvmti` 与外部工具（attach 器、补丁生成器、离线验证脚本）之间的
+> **机器可解析契约**。agent 是通用工具：所有"目标"都由运行者通过 options / patchDir 声明，
+> 本文不包含任何第三方模组名、方法名或真实字节指纹。
+>
+> 版本：`0.2.0-m4m5`（与 `ss_types.h` 的 `SS_AGENT_VERSION` 一致；M4 = jniops，M5 = watchdog）。
+
+## 1. 为什么需要独立协议
+
+- attach 器是**独立进程**：只能通过"agent 返回值 + 日志文件"判断注入是否成功、处于哪一步、能力是否齐全；
+- 补丁生成器与 agent 由不同源码树生成/读取补丁，必须共享**同一套 SHA-256 与目录约定**，
+  否则"永远不命中"会伪装成"补丁无效"；
+- 日志会持续增长，需要限定字段与转义规则，避免解析器被类名/线程名里的特殊字符破坏。
+
+## 2. options 语法
+
+JVM 通过 `Agent_OnLoad(vm, options, reserved)` / `Agent_OnAttach(vm, options, reserved)` 传一个
+**UTF-8（JVM 规范为 modified UTF-8）字符串**。本 agent 的语法：
+
+```text
+options      := segment ( ("," | ";") segment )*
+segment      := key "=" value          ; 普通键值
+              | value                  ; 续值：追加到上一个"列表型" key
+key          := [ "ss_" ] name         ; ss_ 前缀兼容旧文档写法（ss_log=...）
+name         := 见 §2.2（大小写不敏感）
+value        := 两侧空白/成对双引号会被去掉
+```
+
+### 2.1 容错规则（重要）
+
+| 情况 | 行为 | 日志 |
+| --- | --- | --- |
+| options 为 NULL / 空串 | 全部使用默认值 | `options.parse` |
+| 未知 key | 忽略，记录一次 | `options.unknown key=<key> action=ignored` |
+| 标量 key 重复 | 后值覆盖前值 | `options.duplicate key=<key> action=lastWins` |
+| 列表 key 重复 | 第二次起**追加**（第一次出现会清空该 key 的默认值） | 不告警 |
+| 无 `=` 且无上一个列表 key | 当未知 token 记录 | `options.unknown` |
+| 值超长 / 列表超容量 | 截断并计数 | `options.truncated count=<n>` |
+| 非法数值/布尔 | 用默认值（int 会钳到合法区间） | `options.truncated count++` |
+| `logLevel` 非法值 | 保持默认 `info` | 同上 |
+
+### 2.2 key 定义
+
+| key（小写比较） | 类型 | 默认值 | 合法值 / 上限 |
+| --- | --- | --- | --- |
+| `log` | 路径 | `starsword_jvmti.log` | `< 1024` 字节；UTF-8（Windows 内部 `_wfopen`） |
+| `loglevel` | 枚举 | `info` | `error` `warn` `warning` `info` `debug` `trace` |
+| `patchdir` | 路径 | **空（禁用替换）** | `< 1024` 字节；见 §4 |
+| `sampleprefixes` | 列表 | **空（不采样）** | 最多 16 个点号前缀；`*` = 全采样 |
+| `retransform` | 列表 | 空 | 最多 32 个类名（点号或斜杠形式） |
+| `dumpdir` | 路径 | **空（禁用导出）** | `< 1024` 字节；空 = 不导出运行期字节；见 §4.3 |
+| `dumpclasses` | 列表 | **空（不导出）** | 最多 16 个点号前缀；`*` = 全部命中；空 = 一个类都不导出 |
+| `maxdumpclass` | int | `2` | `0..1000`；每个类最多导出几次（0 = 不导出） |
+| `maxdumpfiles` | int | `200` | `1..1000000`；导出 `.class` 文件总数上限 |
+| `maxperclass` | int | `3` | `0..1000`；0 = 只计数不写 hook 采样日志 |
+| `maxtotal` | int | `20000` | `1..1000000`；也作为 `check.bytecodes` 日志行的上限（见 §4.5，实际取 `min(500, maxtotal)`） |
+| `selftest` | bool | `1` | `0/off/false/no`，`1/on/true/yes` |
+| `checkclasses` | 列表 | **空（关闭）** | 最多 16 个点号/斜杠类名（`a.b.C` 或 `a/b/C`）；空 = 不起延迟回读线程，行为与旧版一致 |
+| `checkdelay` | int | `30` | `0..3600` 秒；延迟多久后回读（0 = attach 后立即）。仅在 `checkclasses` 非空时有意义 |
+| `jniops` | 路径 | **空（关闭）** | `< 1024` 字节；jniops 操作声明文件（运行者本地 TSV，见 §4.6）；空 = 不读文件、不起线程 |
+| `jnioplayat` | int | `10` | `0..3600` 秒；attach 后延迟多久执行 jniops（0 = 立即）。仅在 `jniops` 非空时有意义 |
+| `jniopswaitclass` | 列表 | **空（不等待）** | 最多 16 个点号/斜杠类名（`a.b.C` 或 `a/b/C`）；执行操作前轮询等待这些类**全部已加载**；`*` **不允许**（不是前缀语义，会被跳过）；空 = 不等待，行为与旧版一致 |
+| `jniopstries` | int | `0` | `0..100000`；等待最大轮询次数。`0` = 按 `jniopsinterval` 轮询到超时上限（默认 60s，`SS_JNIOPS_WAIT_DEFAULT_MS`）；`>0` 时等待预算 = `tries*interval` |
+| `jniopsinterval` | int | `1000` | `100..60000` 毫秒；等待轮询间隔（小于 100 钳到 100，避免忙等）。仅在 `jniopswaitclass` 非空时有意义 |
+| `jniopsrepeat` | int | `0`（关） | `0` 或 `100..600000` 毫秒；同一 attach 内多时刻快照的**轮间隔**（非 0 但过小时钳到 100）。`0` = 只执行一轮，行为与旧版完全一致 |
+| `jniopsrepeatcount` | int | `1` | `1..64`；同一 attach 内的**总执行次数**（含第一轮）。仅在 `jniopsrepeat>0` 时生效，`jniopsrepeat=0` 时忽略 |
+| `watchdog` | int | `0`（关） | `0` 或 `100..3600000` 毫秒；对 patchdir 中**已成功应用**的类做周期 RetransformClasses 防覆盖（见 §4.7）；0 = 不创建线程，行为与旧版一致 |
+
+> `sampleprefixes` 默认空：agent 不内置任何目标前缀。不配置时 hook 只做计数，
+> DEBUG 级别每 1000 次回调写一条 `hook.count`，不写逐条 `hook.callback`。
+
+> `dumpdir` / `dumpclasses` 任一为空 = 不导出（记 `dump.disabled`）。两者都配置后，
+> 只有**命中 `dumpclasses` 前缀**的类会把"收到的原字节"写到 `dumpdir`，并受
+> `maxdumpclass`（每类次数，默认 2）与 `maxdumpfiles`（总文件数，默认 200）双重限流。
+> 导出格式是机器可解析契约，见 §4.3。
+
+> `checkclasses` 默认空 = 不启用运行期回读（不创建 agent 线程）。非空时 attach/VMInit 后
+> 用 JVMTI `RunAgentThread` 起一条独立 agent 线程，睡 `checkdelay` 秒后枚举已加载类并逐方法
+> `GetBytecodes`，格式见 §4.5。
+
+> `jniopswaitclass` 默认空 = 不等待：jniops agent 线程按 `jnioplayat` 延迟后**直接**执行操作
+> （与引入该能力前完全一致）。非空时在延迟之后、执行操作之前轮询 `GetLoadedClasses` +
+> `GetClassSignature`，全部类加载后才执行；`jniopstries`/`jniopsinterval` 控制轮询次数/间隔，
+> 超时后仍继续执行（逐条操作自行报 `classNotFound`）。见 §4.6。
+
+> `jniopsrepeat` 默认 `0` = 单轮执行（与引入多时刻快照前完全一致）。非 0 时同一 attach 内
+> 先执行第 0 轮，之后每 `jniopsrepeat` 毫秒执行一轮，共 `jniopsrepeatcount` 轮；每轮执行前
+> 记 `jniops.run index=<0基> atMs=<相对 attach 的毫秒>`，每轮结束各自记一条 `jniops.done run=<0基>`。
+> `jniopswaitclass` 只在第一轮之前等一次；VM 退出（`shutting_down`）时轮间睡眠立即中断。见 §4.6。
+
+### 2.3 示例（中性占位符）
+
+```text
+log=logs/starsword_jvmti.log,logLevel=debug,samplePrefixes=com.example.,maxPerClass=2
+patchDir=D:/spec,retransform=com.example.Target,com.example.Other,maxTotal=5000
+dumpDir=D:/dump/spec,dumpClasses=com.example.,maxDumpClass=3,maxDumpFiles=300
+checkClasses=com.example.Target,com.example.Other,checkDelay=30
+jniops=D:/spec/jniops.tsv,jniopsAt=10
+jniops=D:/spec/jniops.tsv,jniopsAt=10,jniopsWaitClass=com.example.Target,com.example.Other,jniopsTries=0,jniopsInterval=1000
+jniops=D:/spec/jniops.tsv,jniopsAt=2,jniopsRepeat=2000,jniopsRepeatCount=4
+patchDir=D:/spec,watchdog=2000
+ss_log=legacy.log,ss_selftest=off
+```
+
+## 3. 日志协议
+
+### 3.1 文件与写入方式
+
+- 默认路径：`starsword_jvmti.log`（工作目录相对路径；建议 attach 时传绝对路径）；
+- 打开模式：**追加**（`ab`），不覆盖历史；每行写完立即 `fflush`；
+- 多线程写入由 JVMTI `RawMonitor` 串行化；若 RawMonitor 创建失败，降级为无锁写并记录
+  `agent.monitor ok=0 action=degradedUnlockedLog`（极端情况下行可能交错，解析器应容忍尾行不完整）；
+- 编码：UTF-8，无 BOM。
+
+### 3.2 行格式（正则契约）
+
+```text
+^ts=(?<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) level=(?<level>ERROR|WARN|INFO|DEBUG) tid=(?<tid>\d+) thread="(?<thread>[^"]*)" event=(?<event>[a-z0-9][a-z0-9._-]*)(?: (?<fields>.*))?$
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `ts` | UTC，毫秒精度，固定 `YYYY-MM-DDTHH:MM:SS.mmmZ` |
+| `level` | `ERROR` / `WARN` / `INFO` / `DEBUG`（由 `logLevel` 过滤，默认 info） |
+| `tid` | OS 线程 id（Windows `GetCurrentThreadId`，Linux `gettid`，macOS `pthread_self`）。**不是** Java 线程 id |
+| `thread` | Java 线程名（live phase 通过 JVMTI `GetCurrentThread`+`GetThreadInfo` 取；失败为 `?`）；`"` `\` 控制字符替换为 `_` |
+| `event` | 事件名（见 §3.3），稳定标识，解析器按它分发 |
+| `fields` | 空格分隔的 `key=value`；值不含空格/引号/换行（类名等已转换为安全的点号/斜杠形式） |
+
+> 字段值约定：本版日志字段值**不含空格**（类名用点号形式、路径尽量无空格）。解析器按
+> `(\S+)=(\S+)` 取字段即可；若路径包含空格，解析器应以"整行正则 + 已知 key 前缀"方式容错。
+
+### 3.3 事件表（event 名 + 关键字段）
+
+| event | level | 关键字段 | 含义 |
+| --- | --- | --- | --- |
+| `agent.start` | INFO | `name` `version` `mode=onload|attach` | 入口开始 |
+| `agent.getenv` | INFO/ERROR | `ok=0/1` `err` `required=JVMTI_VERSION_1_2` | 取 JVMTI 环境；`ok=0` 为致命，attach 返回 10 |
+| `agent.phase` | INFO/WARN | `phase=onload|live|...` | 当前 JVMTI phase |
+| `agent.monitor` | INFO/WARN | `ok=0/1` `name=starsword_jvmti_log|starsword_jvmti_dump` | 日志/dump 串行化 RawMonitor 创建（分别一条） |
+| `agent.hook` | ERROR | `ok=0` `action=failAttach|continueWithoutHook` | ClassFileLoadHook 未开启（attach 返回 12） |
+| `agent.attach.ready` | INFO | `ok=1` `action=runPostInit` | attach 初始化完成，开始类统计/retransform |
+| `agent.onload.ready` | INFO | `ok=1` `action=waitVMInit` | OnLoad 模式等待 VMInit |
+| `agent.ready` | INFO | `phase=live` `hookCallbacks` `patchEntries` `retransformTargets` `dumpEnabled=0/1` | 延迟初始化开始 |
+| `agent.post-init.done` | INFO | `hookCallbacks` `retransformCallbacks` `patched` `rejects` `logDropped` `dumpFiles` `dumpSkipped` `dumpFailures` | M0 自动动作结束 |
+| `agent.unload` | INFO | `hookCallbacks` `patched` `rejects` `dumpFiles` `dumpFailures` | Agent_OnUnload |
+| `options.parse` | INFO | `maxPerClass` `maxTotal` `samplePrefixes` `retransformTargets` `selftest` `logLevel` `patchDir` `dumpDir` `dumpClasses` `maxDumpPerClass` `maxDumpFiles` `jniops` `jniopsDelay` `jniopsRepeatMs` `jniopsRepeatCount` `watchdogMs` | options 摘要 |
+| `options.prefix` | INFO | `index` `prefix` | 采样前缀 |
+| `options.dumpclass` | INFO | `index` `pattern` | 导出（dumpClasses）前缀 |
+| `options.retransform` | INFO | `index` `name` | M1 retransform 目标 |
+| `options.checkclass` | INFO | `index` `name` | 运行期字节回读目标（checkClasses） |
+| `options.unknown` | WARN | `key` `action=ignored` | 未知 key |
+| `options.duplicate` | WARN | `key` `action=lastWins` | 标量 key 重复 |
+| `options.truncated` | WARN | `count` | 值/列表超容量次数 |
+| `sha256.selftest` | INFO/ERROR | `ok=0/1` `vectors=3` `failedVector` `action=disablePatches` | SHA-256 已知向量自测 |
+| `patch.disabled` | INFO/WARN | `reason=noPatchDir|sha256SelftestFailed` | 未启用补丁替换（默认） |
+| `patch.manifest.missing` | WARN | `path` | patchDir 下没有 manifest.tsv（降级为无补丁） |
+| `patch.manifest.done` | INFO | `dir` `entries=<n>` | manifest 扫描完成 |
+| `patch.manifest.alg` | ERROR | `supported=sha256` `line` `action=refuseAll` | manifest 声明了非 SHA-256 算法，整体拒绝 |
+| `patch.manifest.badline` | WARN | `line` `fields`/`reason` | manifest 行格式错误 |
+| `patch.load` | INFO | `name` `len` `methodCount` `origSha12` `patchedSha12` | 成功加载一个补丁条目 |
+| `patch.load.reject` | WARN/ERROR | `name` `reason=classFileUnreadable|patchedShaMismatch` `expected`/`actual` | 条目加载失败被跳过 |
+| `patch.load.truncated` | WARN | `maxEntries` `line` | 条目数超上限 |
+| `patch.apply` | INFO | `seq` `mode` `name` `origSha12` `patchedLen` `applyCount` | **替换成功**（`new_class_data` 指向补丁字节） |
+| `patch.apply.failed` | ERROR | `seq` `name` `err` `action=keepOriginal` | 替换失败（分配失败等），原样放行 |
+| `patch.reject` | WARN | `seq` `mode` `name` `expectedOrigSha12` `actualSha12` `refuse=1` | 指纹不符，**拒绝替换** |
+| `caps.potential` | INFO | `ok=1` `note=can_get_loaded_classes_requires_no_capability` | 能力探测 |
+| `caps.add` | INFO/WARN | `cap` `ok=0/1` `err` `reason=notInPotential` | 单个能力位申请结果 |
+| `caps.result` | INFO | `classHook` `retransform` `redefine` `getBytecodes` `tagObjects` `forceEarlyReturn` `constantPool` | 能力位汇总 |
+| `caps.degraded` | WARN | `reason` `effect` | 关键能力缺失的降级说明 |
+| `event.callbacks` | INFO/ERROR | `ok=1` `count=3` | SetEventCallbacks |
+| `event.enable` | INFO/WARN | `event` `ok=0/1` `err` | SetEventNotificationMode |
+| `event.enable.failed` | ERROR | `event=class_file_load_hook` `err` | hook 事件开启失败 |
+| `hook.first` | INFO | `seq=1` `mode` `name` `len` | 第一次 hook 回调（确认常驻） |
+| `hook.count` | DEBUG | `seq` `callbacks` `retransform` `patched` `prefixes` | 未配置采样前缀时的周期计数（每 1000 次） |
+| `hook.callback` | INFO | `seq` `mode=load|retransform|null-name` `name` `len` `sha256` `replaced=0` | 采样到的类字节定型回调 |
+| `hook.badData` | DEBUG | `seq` `mode` `name` `len` | 回调数据异常（防御路径） |
+| `log.cap` | WARN | `maxTotal` `action=stopHookSamples` | hook 采样日志到全局上限 |
+| `dump.disabled` | INFO/WARN | `reason=noDumpDir|noDumpClasses|mkdirFailed` `dir` | 未启用运行期字节导出（默认） |
+| `dump.mkdir` | WARN | `ok=0` `dir` `rc` `action=disableDump` | dumpDir 创建失败 |
+| `dump.config` | INFO | `ok=1` `dir` `classes` `maxPerClass` `maxFiles` `index=dump-index.tsv` | 导出已启用及限流配置 |
+| `dump.file` | INFO | `name` `sha12` `mode=load|retransform` `len` `overwrite=0/1` `index` | 成功导出一个类文件（class+sidecar+index 行） |
+| `dump.limit` | WARN | `maxDumpFiles` `action=stopDumping` `skipped` | 总文件数到顶（只警告一次） |
+| `dump.fail` | WARN | `name` `sha12` `mode` `stage=class|sidecar|index` `rc` `action=continue` | 导出写文件失败（不影响类字节放行） |
+| `classes.summary` | INFO | `total` `prefixes` `specEntries` | GetLoadedClasses 总数 + 配置采样前缀数 + patchDir spec 数 |
+| `classes.prefix` | INFO | `index` `prefix` `count` | 各采样前缀命中数 |
+| `classes.spec` | INFO | `index` `name` `present=0/1` | patchDir manifest 声明的 spec 当前是否已加载 |
+| `retransform.skip` | INFO/ERROR | `reason=notConfigured|no_retransform_capability` | 未做 M1 retransform |
+| `retransform.classes` | ERROR | `step=GetLoadedClasses` `err` | 枚举已加载类失败 |
+| `retransform.notfound` | WARN | `name` `desc` `action=skip` | 目标类未加载（M0 不重试；M1 可改 ClassPrepare 延迟） |
+| `retransform.notmodifiable` | WARN | `name` `action=skip` | 类不可 retransform（`IsModifiableClass==false`） |
+| `retransform.begin` | INFO | `name` `mode=JVMTI_RetransformClasses` | 即将 retransform |
+| `retransform.done` | INFO/ERROR | `name` `ok=0/1` `err` | retransform 结果 |
+| `m1.methods.failed` | WARN | `phase` `err` | GetClassMethods 失败 |
+| `m1.methods.truncated` | DEBUG | `phase` `class` `total` `logged` | 方法数超打印上限 |
+| `m1.bytecodes` | INFO | `phase=before|after` `class` `method` `sig` `len` `sha256` | GetBytecodes 回读校验 |
+| `m1.bytecodes.skip` | DEBUG | `phase` `class` `method` `sig` `reason|err` | 方法无字节码（native/abstract）或无能力 |
+| `check.disabled` | DEBUG/WARN | `reason=notConfigured|noJvmtiEnv|newThreadObjectFailed|runAgentThreadFailed` `err`/`errName` | 运行期回读未启用/启动失败（不致命） |
+| `check.start` | INFO | `delay` `classes` `maxMethodsPerClass` `maxLines` `mode=RunAgentThread` | 延迟回读线程已启动（立即打印） |
+| `check.class` | INFO/WARN | `index` `name` `present=0/1` `methods` `err`/`errName` | 回读时目标类是否存在 |
+| `check.bytecodes` | INFO | `class` `method` `desc` `len` `sha12` `body` | 一个方法的**当前已加载字节码**（body=前 32 字节 hex，sha12=SHA-256 前 12 位） |
+| `check.bytecodes.skip` | DEBUG | `class` `method` `desc` `reason=no_get_bytecodes|err` `errName` | 该方法无法回读（native/abstract/无能力） |
+| `check.limit` | DEBUG/WARN | `reason=methodLimit|lineCap` `name`/`maxMethods`/`maxLines` `action=stopBytecodes` | 每类方法数或日志行数到顶 |
+| `check.done` | INFO/WARN | `ok=0/1` `classes` `present` `bytecodes` `skipped` `lineCap` `loadedTotal`；失败带 `step` `err` `errName` | 回读汇总（一次 attach 只打一次）。VM 已开始退出时线程直接静默退出，可能没有本行 |
+| `jniops.disabled` | INFO/WARN | `reason=noJniOpsFile`/`readFailed`/`noOps`/`noJvmtiEnv`/`newThreadObjectFailed`/`runAgentThreadFailed` `path` | M4 未启用/启用失败（不致命）；`noJniOpsFile` 为默认 INFO |
+| `jniops.config` | INFO | `file` `ops` `skipped` `delay` | jniops 声明文件解析完成（`ops` = 有效操作数，`skipped` = 坏行数） |
+| `jniops.start` | INFO | `delay` `ops` `mode=RunAgentThread` `waitClasses` `tries` `intervalMs` `repeatMs` `repeatCount` | jniops 延迟执行线程已启动（`waitClasses`/`tries`/`intervalMs` 为等待类配置摘要，未配置时 `waitClasses=0`；`repeatMs`/`repeatCount` 为多时刻快照配置摘要，未配置时 `repeatMs=0 repeatCount=1`） |
+| `jniops.wait.ok` | INFO | `classes` `tries` `elapsedMs` | `jniopswaitclass` 声明的类**全部已加载**，随后执行操作（`classes` = 配置数，`tries` = 实际轮询次数，含首次立即探测；多轮执行时只在第一轮之前打印一次） |
+| `jniops.wait.timeout` | WARN | `classes` `tries` `elapsedMs` `action=continue` | 等待超时：**继续执行**操作（未加载的类由单条操作自行报 `jniops.op.fail reason=classNotFound`），不中断整个 jniops |
+| `jniops.run` | INFO | `index` `atMs` | 即将开始第 `index`（0 基）**轮**执行；`atMs` = 相对 attach（jniops 执行线程启动）的毫秒数，单调递增 |
+| `jniops.op` | INFO | `seq` `op` `name` `member` `desc` `result` | 一个 jniops 操作**成功**；`result` 编码见 §4.6（`none` = void/set） |
+| `jniops.op.fail` | WARN | `seq` `op` `name` `member` `desc` `reason` `detail` | 一个 jniops 操作失败（只跳过该操作，不崩 JVM） |
+| `jniops.parse.badline` | DEBUG | `line` | jniops 声明文件某行格式非法被跳过（汇总在 `jniops.config skipped=`） |
+| `jniops.done` | INFO/WARN | `ok=0/1` `ops` `okOps` `failed` `refs` `loadedTotal` `run`；失败带 `step` `err` | M4 一轮执行汇总（`run` = 0 基轮号）；`jniopsrepeat>0` 时一次 attach 内每轮各一条 |
+| `watchdog.disabled` | DEBUG/WARN | `reason=notConfigured`/`noPatchEntries`/`noRetransformCapability`/`noJvmtiEnv`/`newThreadObjectFailed`/`runAgentThreadFailed` | M5 未启用/启用失败；`notConfigured`（watchdog=0）为默认 DEBUG |
+| `watchdog.start` | INFO | `intervalMs` `entries` `mode=RunAgentThread` | watchdog 常驻线程已启动 |
+| `watchdog.tick` | INFO/DEBUG | `tick` `targets` `retransformed` `failed` | 一个 watchdog 周期；首 tick 与"本 tick 发生回放"时 INFO，其余 DEBUG |
+| `watchdog.skip` | DEBUG/WARN | `name` `reason=notFound`/`notModifiable`/`retransformFailed` `err`；`GetLoadedClasses` 失败时 `name=-` | 某个已补丁类本 tick 未重转换（只跳过，不中断） |
+| `watchdog.done` | INFO | `ticks` `retransformed` `failed` | watchdog 线程退出汇总（VM 退出时静默，可能没有本行） |
+| `patch.reapply` | INFO | `seq` `mode` `name` `patchedLen` `reapplyCount` `refuse=0` | **M5 防覆盖命中**：对"已成功应用补丁"的类在 retransform 回调里直接回放缓存补丁字节（对手的覆盖被顶回去）。`reapplyCount<=10` 或每 100 次打印一条 |
+| `vm.init` | INFO | `ok=1` `phase=live` | OnLoad 模式 VMInit 回调 |
+| `vm.death` | INFO | `hookCallbacks` `patched` `rejects` `dumpFiles` `dumpFailures` | VMDeath（随后关闭日志） |
+
+### 3.4 attach 器判定建议
+
+| 判据 | 含义 |
+| --- | --- |
+| `Agent_OnAttach` 返回 0 且日志出现 `agent.ready`（或 `agent.attach.ready`） | native 通道注入成功 |
+| 返回 10 | `GetEnv` 失败（JVM 无 JVMTI / 版本不符） |
+| 返回 11 | `SetEventCallbacks` 失败 |
+| 返回 12 | `ClassFileLoadHook` 开启失败 |
+| 返回 0 但日志只有 `agent.onload.ready` | 走的是 `-agentpath` 启动模式（不是 attach 通道） |
+| 日志出现 `caps.degraded reason=no_all_class_hook_events` | 仅 retransform 触发的 hook 生效，首次加载类观测不到 |
+| 目标 JVM 在 attach 后消失 | 判定崩溃，停止重试并回退其它通道 |
+| 日志出现 `patch.reject` | 版本/指纹不符：**不要**当作成功，回退或重新生成补丁 |
+
+## 4. patchDir 契约
+
+### 4.1 目录结构
+
+```text
+patchDir/
+├─ manifest.tsv                  # UTF-8，无 BOM；每行 4 个 TAB 分隔字段
+├─ classes/
+│  ├─ com.example.Target.class   # 点号内部名 + .class
+│  └─ com.example.Other.class
+└─ fingerprints.json             # 明细（C 侧不解析；供离线验证/人工排查）
+```
+
+`manifest.tsv` 行格式：
+
+```text
+internalName <TAB> origClassSha256Hex <TAB> patchedClassSha256Hex <TAB> methodCount
+```
+
+- `internalName`：点号形式（`com.example.Target`），也接受斜杠形式（读入后归一化）；
+- `origClassSha256Hex`：**原始**（未打补丁）类字节的 SHA-256，64 位小写 hex；
+- `patchedClassSha256Hex`：`classes/<internalName>.class` 文件内容的 SHA-256，加载时校验，必须一致；
+- `methodCount`：补丁涉及的方法数（仅日志用）；
+- 注释行以 `#` 开头；可选的算法声明行写 `# sha256` 或 `# alg=sha256`。
+  **显式声明 `fnv`/`sha1`/`md5` 时本 agent 拒绝所有补丁**（记 `patch.manifest.alg`），
+  因为与补丁生成工具的 SHA-256 不一致会导致"永远不命中"。
+
+示例（占位符，真实值由运行者的补丁工具生成）：
+
+```text
+com.example.Target	<64-hex 原始类指纹>	<64-hex 补丁类指纹>	1
+com.example.Other	<64-hex 原始类指纹>	<64-hex 补丁类指纹>	2
+```
+
+### 4.2 匹配与应用算法（ClassFileLoadHook 内）
+
+1. hook 收到字节时，按 JVMTI 斜杠内部名查表（`name==NULL` 或数组类不参与）；
+2. 命中条目后，对**收到的原始字节**计算 SHA-256（小写 hex）；
+3. 若 `sha256 == origClassSha256Hex`：用 `jvmti->Allocate` 分配补丁长度、`memcpy` 补丁字节，
+   把 `*new_class_data` 指向新缓冲、`*new_class_data_len` 改为补丁长度。**内存生命周期**：
+   按 JVMTI 规范，ClassFileLoadHook 里用 `Allocate` 分配的新类字节由 VM 在消费后释放，agent 不 `Deallocate`；
+4. 若指纹不符：**不替换**，写 `patch.reject`（含期望/实际指纹前 12 位），原样放行；
+5. 同一个类每次 retransform 都会重新匹配（补丁幂等：替换后的字节再次经过 hook 时其 SHA-256
+   不再等于 orig，不会重复套补丁；若被其它转换者改成既非 orig 也非 patched 的字节，
+   会记 `patch.reject`，这是有意的"版本漂移告警"）。
+6. **M5 例外（防覆盖）**：若该条目**曾成功应用过补丁**（`applied=1`），则 retransform/redefine 回调里
+   不再比对 orig 指纹，而是直接回放缓存补丁字节并记 `patch.reapply`（见 §4.7）。这样对手的覆盖
+   会被立即顶回；`patch.reject` 只发生在"从未成功应用过"的类上。
+
+> **retransform 的字节语义（实测）**：JVMTI 在 `RetransformClasses` 触发的 ClassFileLoadHook 中传入的是
+> "当前类定义的重构字节"，通常**不等于**磁盘原始 class 文件的 SHA-256（长度可能相同、内容不同）。
+> 因此 `origClassSha256Hex` 只对 **load 期**（hook 注册后首次加载）可靠；retransform 路径会按指纹
+> 安全拒绝（`patch.reject ... refuse=1`），不会误替换。若确实要在 retransform 上应用补丁，清单里的
+> orig 指纹必须按目标 JVM 的重构字节生成（这属于运行者的 spec 责任）。
+
+> 默认 `patchDir` 为空：不加载、不替换，只写 `patch.disabled reason=noPatchDir`。
+
+### 4.3 运行期字节导出契约（dumpDir / dumpClasses）
+
+> 用途：把 **ClassFileLoadHook 里收到的原字节**（即 agent 应用 patchDir 替换**之前**的字节）
+> 导出成磁盘文件，供离线补丁工具生成"能命中真机"的 patchDir。真机类常被 SRG/混淆/重构处理，
+> 开发 jar 里的 class 文件 SHA-256 与其不一致；这里导出的才是运行期真实字节。
+
+```text
+dumpDir/
+├─ com.example.Target.class          # 点号内部名 + .class；内容 = 收到的原始字节
+├─ com.example.Target.class.sha256   # sidecar：64 位小写 hex + 换行（= 上者文件字节的 SHA-256）
+├─ com.example.Other.class
+├─ com.example.Other.class.sha256
+└─ dump-index.tsv                    # 追加写；每行 5 个 TAB 分隔字段
+```
+
+`dump-index.tsv` 行格式：
+
+```text
+sha256 <TAB> mode <TAB> internalName <TAB> length <TAB> isa=<load|retransform>
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `sha256` | 导出文件字节的 SHA-256（64 位小写 hex），与 sidecar 一致 |
+| `mode` | `load`（首次加载）或 `retransform`（retransform/redefine 回调） |
+| `internalName` | 点号内部名（与 `.class` 文件名一致；文件名里非法字符被替换为 `_`） |
+| `length` | 类文件字节数（十进制） |
+| `isa=` | 回调来源标记，与 `mode` 一致（`isa=load` / `isa=retransform`） |
+
+导出规则（安全边界）：
+
+1. 只有 `dumpDir` 非空、`dumpClasses` 非空且**类名命中前缀**时才写文件；`*` = 全部；
+   数组类（内部名以 `[` 开头）/ `name==NULL` 的隐藏类不导出（无稳定文件名）；
+2. **同一类**：`mode=retransform` 的导出会覆盖 load 版本的同名 `.class`，
+   但 `dump-index.tsv` **追加两行**（保留历史，便于对比 load 与 retransform 字节差异）；
+3. 双重限流：每类最多 `maxDumpClass` 次（默认 2）、总文件最多 `maxDumpFiles` 个（默认 200）；
+4. 写失败只记 `dump.fail` 并继续，**不改变 hook 放行的类字节**；
+5. hook 内不做 `RetransformClasses`/`GetBytecodes`/JNI 调 Java；文件 IO 收口在
+   `ss_dump.c`，由 `dumpDir` 命中触发，并受 `RawMonitor` 串行化；
+6. `dumpDir` 在 agent 初始化期用递归 `mkdir` 创建一次；相对路径按 **目标 JVM 工作目录**解析，
+   建议 attach 时传绝对路径（路径内含 `,`/`;` 会破坏 options 分段，应避免）。
+
+示例（中性占位符）：
+
+```text
+<64-hex sha256 of dumped bytes>	load	com.example.Target	1234	isa=load
+<64-hex sha256 of dumped bytes>	retransform	com.example.Target	1234	isa=retransform
+```
+
+### 4.4 目标由清单声明（示例，中性）
+
+| 场景 | 清单里怎么写 | 说明 |
+| --- | --- | --- |
+| 让某个布尔方法返回 `true` | `com.example.Target` + orig/patched 指纹，`methodCount=1` | 补丁字节由外部工具把目标方法 Code 改为 `iconst_1; ireturn` |
+| 让某个布尔方法返回 `false` | `a.b.C` + 指纹 | 改为 `iconst_0; ireturn` |
+| 同一类多个重载方法 | 同一行 `methodCount=N` | 由补丁工具在同一个类字节里一起改 |
+
+> agent 不判断"这个方法该返回什么"：它只做"清单里声明的类 + 原始指纹命中 -> 用对应字节替换"。
+> 因此支持任意布尔/整数/其它返回类型的方法，只要运行者的补丁工具生成合法类字节。
+
+### 4.5 运行期已加载类字节回读（checkClasses / checkDelay）
+
+> 用途：证明"运行期补丁真的被 JVM 接受了"。`retransform=` 只在 attach/VMInit 那一刻对
+> **当时已加载**的类做一次性回读；如果目标类是在 attach 之后才加载（游戏/服务端常见），
+> 那一刻它还不存在。`checkclasses=` 用**延迟 agent 线程**补上这个窗口：等 `checkdelay` 秒
+> （期间目标类通常已加载），再枚举已加载类并逐方法调用 `GetBytecodes`，把**加载后的方法体**
+> 长度/指纹/前若干字节写进日志。补丁生效时，回读的字节码应与补丁类文件里对应方法的
+> Code 一致（如 `iconst_1; ireturn` 之类的常量返回）。
+
+执行模型：
+
+1. `checkclasses` 为空 -> 记录 DEBUG `check.disabled reason=notConfigured`，**不创建线程**，
+   行为与旧版完全一致；
+2. 非空 -> 在 attach 后 / `VMInit` 后的 post-init 阶段用 JVMTI `RunAgentThread` 创建一条
+   **独立 agent 线程**（按规范先用 JNI `NewObject` 新建一个 `java.lang.Thread` 实例作为
+   `thread` 参数；priority `JVMTI_THREAD_NORM_PRIORITY`），`Agent_OnAttach` 立即返回，
+   **不阻塞 Attach Listener / Server 线程**；
+3. agent 线程先按 `checkDelay` 秒睡眠（`ss_sleep_ms`，不持任何 RawMonitor），
+   到点后 `GetLoadedClasses` + `GetClassSignature` 按"点号转斜杠"匹配每个目标类；
+4. 类存在 -> 记 `check.class present=1`，`GetClassMethods` 取该方法表，逐个 `GetMethodName`
+   + `GetBytecodes`（需要 `can_get_bytecodes`，能力缺失时记 `check.limit reason=no_get_bytecodes` 并跳过）；
+5. 每个类最多回读 200 个方法（`SS_CHECK_MAX_METHODS`）；`check.bytecodes` 日志行数上限
+   `min(500, maxTotal)`，到顶记一条 `check.limit reason=lineCap`；
+6. 结束时记 `check.done`：`classes`（配置数）/`present`/`bytecodes`/`skipped`/`lineCap`/`loadedTotal`。
+
+字段约定（`check.bytecodes`）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `class` | 点号内部名（与 `checkclasses` 声明一致） |
+| `method` | 方法名（构造器为 `<init>`） |
+| `desc` | 方法签名（JVM descriptor，如 `()Z`、`(ILjava/lang/String;)V`） |
+| `len` | 该方法**当前字节码**长度（字节数，>0；native/abstract 方法会走 `check.bytecodes.skip`） |
+| `sha12` | 整个方法字节码 SHA-256 的前 12 位小写 hex（便于肉眼对比补丁前后的方法体是否变化） |
+| `body` | 字节码前 32 字节的小写 hex（`body` 字段本身不含空格） |
+
+安全/线程约定：
+
+- agent 线程只读 options、只写日志（日志由 `ss_log` 的 RawMonitor 串行化），
+  全局计数用原子自增；
+- `jclass` 只在回读线程的 JNI 局部引用帧内使用（`PushLocalFrame`/`PopLocalFrame`），
+  不缓存到全局，避免引用失效；
+- 不使用 `SuspendThread`/`StopThread`；`RunAgentThread` 不要求额外 capability。
+
+示例（中性占位符，`<...>` 为运行期值）：
+
+```text
+event=check.start delay=30 classes=2 maxMethodsPerClass=200 maxLines=500 mode=RunAgentThread
+event=check.class index=0 name=com.example.Target present=1 methods=12
+event=check.bytecodes class=com.example.Target method=allow desc=()Z len=5 sha12=<12hex> body=04ac000a...
+event=check.class index=1 name=com.example.Other present=0
+event=check.done ok=1 classes=2 present=1 bytecodes=12 skipped=0 lineCap=500 loadedTotal=842
+```
+
+### 4.6 JNI 现场读写执行器（jniops）——M4
+
+> 用途：用 JNI 直接读写字段 / 调方法（绕过 Java 反射/VarHandle/Unsafe 的 caller 判据），
+> 作为攻击侧 L8 与观测层。与 patchDir 一样是**通用工具**：操作完全由运行者的本地声明文件驱动，
+> agent 不内置任何类名/方法名/指纹。
+
+`jniops=<文件>`：TSV，UTF-8 无 BOM；空行与 `#` 开头行忽略；每行一个操作：
+（执行时机可用 `jnioplayat` 延迟，并用 `jniopswaitclass`/`jniopstries`/`jniopsinterval`
+在延迟之后等待目标类全部加载，见下方"执行模型"与"等待类语义"。）
+
+```text
+getstaticfield    <classDot>  <field>   <desc>
+setstaticfield    <classDot>  <field>   <desc>  <value>
+getinstancefield  <refId>     <field>   <desc>
+setinstancefield  <refId>     <field>   <desc>  <value>
+callstatic        <classDot>  <method>  <desc>  [arg...]
+callinstance      <refId>     <method>  <desc>  [arg...]
+```
+
+| 项 | 约定 |
+| --- | --- |
+| `<classDot>` | 点号内部名（也接受斜杠形式），如 `com.example.Target` |
+| `<refId>` | 十进制操作序号（0 基），指向**前面某个返回对象结果的 get/call 操作**；该结果以 JNI 全局引用保存（按 op 序号索引） |
+| `<desc>` | JVM descriptor：字段如 `I`/`Z`/`J`/`Ljava/lang/String;`，方法如 `(II)I`/`()Ljava/lang/Object;` |
+| `<value>`/`arg` | `bool:true`/`bool:false`（也接受裸 `true`/`false`）、`int:N`、`long:N`、`float:N.N`、`double:N.N`、`string:<整段文本>`、`null`、`ref:<opIndex>` |
+| 值类型约束 | **`Ljava/lang/String;`** 参数/字段可用 `string:<文本>`（也可裸文本）或 `ref:<opIndex>`；**其它 `L...;`/数组（含 `Ljava/lang/Object;`）没有字面量编码**，只能用 `ref:<opIndex>`（指向前面返回对象的 get/call）或 `null`；类型不符记 `jniops.op.fail reason=badValue` |
+| 上限 | 操作数 ≤ 256（`SS_JNIOPS_MAX_OPS`）；单个 call* 参数 ≤ 8；全局引用 ≤ 256 |
+
+执行模型：
+
+1. 初始化期解析文件（纯文件 IO），记 `jniops.config`；未配置/空文件记 `jniops.disabled`，**不起线程**；
+2. post-init 阶段用 `RunAgentThread` 起独立 agent 线程，先睡 `jnioplayat` 秒（不持锁、不阻塞 Attach Listener）；
+3. **等待类（可选）**：`jniopswaitclass` 非空时，在延迟之后、执行操作之前轮询等待这些类全部加载（见下方
+   "等待类语义"）；空 = 跳过，直接执行；多轮执行时**只在第一轮之前等一次**；
+4. **多时刻快照（可选）**：`jniopsrepeat=0`（默认）= 只执行一轮，与单轮版本逐字段一致；`jniopsrepeat>0`
+   时先执行第 0 轮，之后每 `jniopsrepeat` 毫秒执行一轮，共 `jniopsrepeatcount`（默认 1）轮。
+   每轮执行前记 `jniops.run index=<0基> atMs=<相对 attach 的毫秒>`；第 0 轮的 `atMs` 约等于
+   `jnioplayat*1000`，后续轮按 `jniopsrepeat` 递增；
+5. 每轮执行全部操作。类查找用 `GetLoadedClasses` + `GetClassSignature`（**不用 FindClass**：ModLauncher GAME 层
+   类加载器不一定能从 agent 线程解析目标类）；一次扫描快照复用给该轮全部操作；
+6. 每个操作独立容错：JNI 异常一律 `ExceptionClear` + `jniops.op.fail`（`reason` 见事件表），继续下一个；
+   **绝不向 VM 抛异常、绝不崩 JVM**；
+7. 每轮结束统一 `DeleteGlobalRef` 释放该轮对象引用，记 `jniops.done`（带 `run=<0基>`）；多轮时下一轮重新
+   扫描类快照、重新建立引用；
+8. VM 进入 `shutting_down`（VMDeath/OnUnload）时：延迟/轮间睡眠立即中断（轮间按 100ms 切片检查），
+   不再开始新一轮、不再执行后续操作。
+
+等待类语义（`jniopswaitclass` / `jniopstries` / `jniopsinterval`）：
+
+| 项 | 约定 |
+| --- | --- |
+| 轮询方式 | 每轮 `GetLoadedClasses` + 逐类 `GetClassSignature`，与本轮数组一起 `Deallocate`，**不跨轮缓存** `jclass`；等待循环里不持 RawMonitor、不 malloc |
+| 期望集合 | 声明里的**全部**类都出现才算成功（`all` 语义，不是任意一个）；最多 16 个；点号/斜杠两种写法等价；`*` 非法（跳过并计入 `options.truncated`） |
+| 成功 | 记 `jniops.wait.ok classes=<n> tries=<n> elapsedMs=<n>` 后继续执行操作 |
+| 超时 | 记 `jniops.wait.timeout classes=<n> tries=<n> elapsedMs=<n> action=continue` 后**继续执行**：未加载的类由单条操作自行记 `jniops.op.fail reason=classNotFound`，不中断后续操作 |
+| 超时上限 | `jniopstries=0`：按 `jniopsinterval` 轮询到 `60000ms` 上限；`jniopstries>0`：最多轮询 `tries` 次（等待预算 `tries*interval`，先到先算超时） |
+| 退出 | VM 进入 `shutting_down`（VMDeath/OnUnload）时等待循环立即返回，不再执行后续操作 |
+| 线程 | 等待发生在 jniops agent 线程内（`jnioplayat` 之后），不阻塞 Attach Listener / Server 线程 |
+
+`result` 编码（`jniops.op`）：
+
+| 返回/字段类型 | `result=` |
+| --- | --- |
+| `Z` | `bool:true` / `bool:false` |
+| `B`/`C`/`S`/`I` | `int:N` |
+| `J` | `long:N` |
+| `F` | `float:N` |
+| `D` | `double:N` |
+| `Ljava/lang/String;` | `string:<内容>` |
+| 其它 `L...;` / 数组 | `object:<点号类名>` |
+| `null` 对象 | `null` |
+| `void` / set 操作 | `none` |
+
+> **结果截断（已知边界）**：`jniops.op` 的 `result=` 缓冲为 256 字节（`SS_JNIOPS_ARG_LEN`），
+> `string:` 内容超过约 248 字节会被**静默截断**（不报错、没有省略号标记，且按字节截断可能切断
+> 多字节 UTF-8 字符）；需要完整内容时请分段读取或改取长度/哈希。方法内部抛出的异常仍照常记
+> `jniops.op.fail reason=exception`（detail=异常类点号名）。
+>
+> `jniops.done` 的 `refs=` 是**该 attach 内累计**创建的全局引用数（多轮时递增，不是单轮值）；
+> `jniops.run atMs` 的参考点是 jniops 执行线程启动时刻（紧随 attach/post-init，误差毫秒级）。
+
+示例（中性占位符）：
+
+```text
+event=jniops.start delay=10 ops=3 mode=RunAgentThread waitClasses=2 tries=0 intervalMs=1000
+event=jniops.wait.ok classes=2 tries=1 elapsedMs=0
+event=jniops.op seq=0 op=getstaticfield name=com.example.Target member=flag desc=Z result=bool:false
+event=jniops.op seq=1 op=setstaticfield name=com.example.Target member=flag desc=Z result=none
+event=jniops.op seq=2 op=callstatic name=com.example.Target member=check desc=(I)Z result=bool:true
+event=jniops.done ok=1 ops=3 okOps=3 failed=0 refs=0 loadedTotal=842
+```
+
+等待超时的示例（`jniopstries=2,jniopsinterval=100`，类一直没出现）：
+
+```text
+event=jniops.wait.timeout classes=1 tries=2 elapsedMs=101 action=continue
+event=jniops.op.fail seq=0 op=getstaticfield name=com.example.NotYetLoaded member=flag desc=Z reason=classNotFound
+```
+
+多时刻快照示例（`jnioplayat=2,jniopsrepeat=2000,jniopsrepeatcount=3`，每次快照 1 个操作）：
+
+```text
+event=jniops.start delay=2 ops=1 mode=RunAgentThread waitClasses=0 tries=0 intervalMs=1000 repeatMs=2000 repeatCount=3
+event=jniops.run index=0 atMs=2003
+event=jniops.op seq=0 op=getstaticfield name=com.example.Target member=flag desc=Z result=bool:false
+event=jniops.done ok=1 ops=1 okOps=1 failed=0 refs=0 loadedTotal=842 run=0
+event=jniops.run index=1 atMs=4005
+event=jniops.op seq=0 op=getstaticfield name=com.example.Target member=flag desc=Z result=bool:false
+event=jniops.done ok=1 ops=1 okOps=1 failed=0 refs=0 loadedTotal=845 run=1
+event=jniops.run index=2 atMs=6007
+event=jniops.op seq=0 op=getstaticfield name=com.example.Target member=flag desc=Z result=bool:false
+event=jniops.done ok=1 ops=1 okOps=1 failed=0 refs=0 loadedTotal=847 run=2
+```
+
+### 4.7 常驻 hook 防覆盖（watchdog）——M5
+
+> 用途：对手在补丁生效后再做 redefine/retransform 把方法改回去时，把补丁重新压回去。
+> 两层保护，`watchdog=0`（默认）时两层都不激活，行为与 M2 一致。
+
+`watchdog=<毫秒>`（`0` 或 `100..3600000`）：
+
+1. **hook 层（总是生效，只要有 patchdir 且该条目已成功应用过补丁）**：
+   补丁在 load 期命中后给条目打 `applied=1`；之后任何 **retransform/redefine** 回调再看到该类时，
+   不再比对原始指纹，而是**直接回放缓存的补丁字节**，记 `patch.reapply`（`refuse=0`）。
+   这样对手通过 retransform 改回去会被立即顶回。
+2. **watchdog 层（`watchdog>0` 且 patchdir 有条目时启用）**：
+   `RunAgentThread` 起常驻线程，每 `<毫秒>` 对 manifest 里 `applied=1` 且已加载、可修改的类做一次
+   `RetransformClasses`（记 `watchdog.start`/`tick`/`skip`/`done`），强制当前定义再经过一次 hook，
+   从而触发第 1 层回放。对手若用了让 hook 观测不到的覆盖路径，这一层也会在下一个周期把补丁压回。
+3. 线程只读 options/patch 表、只写日志与计数器；关类失败只 `watchdog.skip`，不中断；
+   VM 退出（`shutting_down`）时静默退出。
+4. 代价：watchdog 周期越短、补丁类越多，`RetransformClasses` 的 CPU/内存开销越大；
+   建议只在确实需要防覆盖时开启，周期取秒级。
+
+示例（中性占位符）：
+
+```text
+event=watchdog.start intervalMs=2000 entries=1 mode=RunAgentThread
+event=watchdog.tick tick=1 targets=0 retransformed=0 failed=0
+event=patch.apply seq=88 mode=load name=com.example.Target origSha12=<12hex> patchedLen=355 applyCount=1
+event=patch.reapply seq=106 mode=retransform name=com.example.Target patchedLen=355 reapplyCount=1 refuse=0
+event=watchdog.tick tick=2 targets=1 retransformed=1 failed=0
+```
+
+## 5. 能力位说明
+
+| 需求 | 能力位 | 说明 |
+| --- | --- | --- |
+| 观测所有类的加载期字节 | `can_generate_all_class_hook_events` | 运行期 attach 可能申请不到（版本差异）；本机 JDK17 实测可拿到 |
+| M1 重转换 | `can_retransform_classes` | 必需 |
+| M5 watchdog 防覆盖 | `can_retransform_classes` | 必需；缺失时 `watchdog.disabled reason=noRetransformCapability`（hook 层回放仍可工作） |
+| M2 redefine | `can_redefine_classes` | 预留给"不触发 retransform 链"的写法 |
+| M1 字节码回读 | `can_get_bytecodes` | `GetBytecodes` 必需 |
+| 对象反查/早期返回 | `can_tag_objects` / `can_force_early_return` | 可选，失败不致命 |
+| 已加载类枚举 | **无需能力位** | `GetLoadedClasses` 不需要 capability；`jvmti.h` 中不存在 `can_get_loaded_classes` 位 |
+
+## 6. 版本兼容
+
+- 日志协议版本随 `SS_AGENT_VERSION` 递增；新增 event **只加不改**，字段只加不删；
+  0.2.0-m4m5 新增 `jniops.*`（M4）、`watchdog.*` 与 `patch.reapply`（M5）事件，
+  `jniops.wait.ok`/`jniops.wait.timeout` 为 jniops 等待类能力的补充事件，
+  `jniops.run` 为 jniops 多时刻快照（`jniopsrepeat`/`jniopsrepeatcount`）的补充事件，
+  `options.parse`/`jniops.start` 只追加 `jniopsRepeatMs`/`jniopsRepeatCount`、
+  `repeatMs`/`repeatCount` 字段、`jniops.done` 只追加 `run` 字段，旧 event 语义不变；
+- 解析器遇到未知 event 应忽略并计数，不要报错；
+- `manifest.tsv` 算法标识缺失时默认按 SHA-256；
+- dump 导出产物（§4.3）是**只增不改**的离线输入：`dump-index.tsv` 只追加，`.class`/sidecar
+  允许被同类的后续 retransform 导出覆盖（索引保留全部历史，最后一次覆盖为最新字节）；
+- 该协议面向本仓库内部工具，不承诺跨项目兼容。

@@ -1,7 +1,7 @@
-﻿
+
 ## 下载（最新构建）
 
-[**star_sword_mod-2.3.27.jar**](dist/star_sword_mod-2.3.27.jar) · SHA-256 `d03542d6c68b2f4e257601be64756bb55ff668b70c2bd56a16a1655cf237981c` · Minecraft 1.20.1 / Forge 47.x
+[**star_sword_mod-2.3.28.jar**](dist/star_sword_mod-2.3.28.jar) · SHA-256 `805c4e136c7d05e0028eda44f955ce681330a46d2f5091d250877447650c1370` · Minecraft 1.20.1 / Forge 47.x
 
 更多产物与校验见 [`dist/`](dist/README.md)；源码构建见下文。
 
@@ -551,10 +551,28 @@ top-N 折叠但通道数仍为真实值、非法 `maxShown` 至少列 1 条、`t
 `RemovalPolicyTest` 覆盖：白名单矩阵（当前会话 vs 旧实体 × 全部理由）、未知理由被拒绝、`reasonOf`
 的字符串映射，以及「旧黑名单会放行、新白名单必须拒绝」的两条对照。
 
-断根模块（`sever/SeverScan`、`SeverSurgery`、`SeverReflect`、`SeverStorage`、`SeverOptions`）同样
+出站拦截的决策核心 `ProtectedEntityShield`（"受保护且存活"快照 + 移除包/击杀包判定）同样是纯 JDK，
+单独离线验证：
+
+```
+javac -encoding UTF-8 -d build/tools-test ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ProtectedEntityShield.java ^
+  tools/ProtectedEntityShieldTest.java
+java -cp build/tools-test ProtectedEntityShieldTest
+```
+
+`ProtectedEntityShieldTest` 覆盖：空快照不拦、受保护 id 被剔除且其它 id 顺序不变、全被剔除→丢包、
+无变化→原数组不重建、合法移除（登出/换维度/重生）放行、快照整体替换后旧 id 立即失效、
+击杀包判定，以及普通实体/其它玩家不被误伤。
+
+断根模块（`sever/SeverScan`、`SeverSurgery`、`SeverReflect`、`SeverStorage`、`SeverOptions`、
+`IdentitySweeper`、`StaticContainerIsolator`）同样
 刻意不依赖 Minecraft 类型，离线自测覆盖：受保护集合的公开 API 失效但底层 `elementData/size` 手术有效、
 静态 List / Map / 数组的「压缩摘除 / 同类型空容器替换」、大 Map + 无关条目按 v1 约定跳过、
 共享 controller 的第二轮回补、`severclass` 按类清静态容器（FIND/SEVER 两种模式）、
+`IdentitySweeper` 的身份清扫/包装解包/保护集合底层写、
+`StaticContainerIsolator` 的三档身份隔离（整表相关换空+清旧、混合表过滤重建保留无关条目、
+受保护容器退化为就地摘除、数组重建、NOT_FOUND 不动、黑洞容器吞后续写入）、
 没有运行期类枚举能力时的降级，以及开关表默认值/读写：
 
 ```
@@ -564,6 +582,7 @@ javac -encoding UTF-8 -d build/tools-test ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverReflect.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverStorage.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/IdentitySweeper.java ^
+  src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/StaticContainerIsolator.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverScan.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverSurgery.java ^
   src/main/java/cn/autoforged/star_sword_mod_1785589476/sever/SeverSinkContainers.java ^
@@ -574,6 +593,33 @@ java -cp build/tools-test cn.autoforged.star_sword_mod_1785589476.sever.SeverSel
 
 `SeverEngine`（模组侧门面）不属于离线部分：它负责"开关裁决 + 读取已加载类 + 断根后移除实体"，
 需要游戏/Minecraft 类型，运行期行为只能在实机验证。
+
+**JVMTI + native 通道（M0/M2，通用工具）**：方法层的第二条通道（进程外 attach + 原生 JVMTI agent）。
+设计原则：**通用、不针对任何特定模组**——实现里不含其它模组的类名/方法名/字节指纹，改什么由运行者用外部
+spec/patchdir 提供。源码与验证见 [`native/README.md`](native/README.md)、运维手册见 [`docs/jvmti-native.md`](docs/jvmti-native.md)。
+本机全部可回归（全部 exit 0）：
+
+```powershell
+cmd /c tools\jvmti-attach\build.cmd                                                     # ATTACH SELFTEST OK（63 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1           # PATCH SELFTEST OK（1734 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1 # SS_JYMTI SELFCHECK OK（151 项）
+# 真实联调（纯 JDK 测试 JVM，外部进程 attach，不依赖游戏/任何模组）：
+#   run-m0-selftest.ps1 -> SS_JYMTI M0 SELFTEST OK（能力位/hook 探针）
+#   run-m2-selftest.ps1 -> SS_JYMTI M2 SELFTEST OK（patchdir 行为翻转 + 错指纹安全拒绝）
+```
+
+原生 DLL 用本机免安装工具链构建（`C:\Users\luoxi\AppData\Local\native-toolchain`，GCC16/Ninja/CMake；
+命令 `build-jvmti.ps1`，产物 104,556 B，导出 `Agent_OnLoad`/`Agent_OnAttach`/`JNI_OnLoad`）。
+
+**模组侧接线（已实现，2026-12-08）**：`PocAgentBootstrap` 会按 `-Dstar_sword.agent.channel=auto|native|java`
+（默认 auto）选择通道；原生库位置可用 `-Dstar_sword.native.lib=<文件>` / `-Dstar_sword.native.dir=<目录>`
+指定；安装结果写进 `AgentStatus`，由 `/starsword agent status` 首行显示 `方法层通道: NATIVE/JAVA/NONE`。
+默认找不到原生库时仍只走 java agent（与旧版一致），原生库不打包进 mod。离线回归：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest.ps1  # AGENT CHANNEL SELFTEST OK
+```
+
 
 `ScreenClosePolicyTest` 覆盖：未请求时不关屏、死亡态下逐 tick 延迟到上限才强制关、死亡态提前复位则
 下一 tick 立刻关、挂起期间重复请求**不重置**计时（否则强制关永远到不了）、默认上限 40 tick、

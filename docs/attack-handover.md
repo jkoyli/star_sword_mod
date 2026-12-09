@@ -82,6 +82,8 @@
 | `sever/SeverOptions.java` | **断根开关表**（按玩家 + 全局默认；纯 JDK，可离线断言）。面板/编辑器只需读写这里的 getter/setter |
 | `sever/SeverScan.java` | 静态根枚举 + 对象图 BFS + 两轮命中（纯 JDK） |
 | `sever/SeverSurgery.java` | 容器手术：压缩摘除 / 静态字段换同类型空容器 / 数组重建（纯 JDK，不改方法体、不改字节码） |
+| `sever/IdentitySweeper.java` | 通用"按引用身份清扫容器"：Map/Collection/嵌套对象 + 包装解包；Map 的 key 命中；保护 ArrayList 退化写 `elementData/size`（纯 JDK） |
+| `sever/StaticContainerIsolator.java` | **目标模组静态容器的身份隔离**（纯 JDK）：整表相关→换空/黑洞容器 + 清旧容器；混合→过滤式重建 + 清旧；受保护容器→就地摘除；换字段后回读验证 |
 | `sever/SeverReflect.java` / `sever/SeverStorage.java` | Unsafe 字段读写 + `ArrayList.elementData/size` 底层访问（纯 JDK） |
 | `sever/SeverLog.java` | 纯 JDK 日志接口（运行期注入 `ModLog`，离线注入捕获实现） |
 | `sever/SeverEngine.java` | 模组侧门面：开关裁决 → 从 `LoadedClassProvider` 取已加载类 → 扫描/手术 → 可选实体移除 → 冷却/限频 → 日志 |
@@ -156,6 +158,15 @@
   L7 不再点名 `Respawning`/`RESPAWNING_ENTITIES`，改为**从目标类包名前两段推导模组根前缀**，
   枚举同前缀已加载类的静态 Collection/Map 做身份清扫（agent 不可用则静默跳过）。
   全程只用 `Field.get/set` + JDK 容器操作，不调用目标模组方法；回读验证覆盖 `ChunkMap`/同前缀静态容器。
+- **2026-12-08 改动（未发版）：L7 从"就地删条目"升级为"容器身份隔离"**
+  （`sever/StaticContainerIsolator`，纯 JDK、可离线自测）。原因是"只删条目"删不掉"目标模组每 tick 登记"：
+  容器对象还是那一个，模组下一 tick `add()` 加回的仍是**当前生效的同一张表**。现在按"有没有附带损失"分三档：
+  ① **整表相关** → 换同类型空容器（黑洞模式下换 sink 容器，吞掉未来写入）+ **旧容器就地清空**，O(1) 不复制；
+  ② **混合表** → 过滤式重建（新建同类型容器、复制条目、换字段、在新容器上身份清扫）+ 旧容器清空，
+  **保留无关条目**（不误伤同模组其它实体）；③ 构造/写入被保护（`add` 是空操作）/验证失败 → 退回就地摘除。
+  两处相对现成做法的取舍：**换完必须清旧**（只换字段时 JIT/别处缓存的旧引用仍能看到目标，2.3.23 实测）、
+  **先探测再复制**（受保护容器会静默丢条目）。另外 L7 候选静态字段按模组前缀缓存（失效条件=已加载类数量变化），
+  不再每次移除重扫 ~6 万类；`IdentitySweeper` 的 Map 清扫同时支持 **key 身份命中**（目标作 key 的条目也会清）。
 
 ---
 

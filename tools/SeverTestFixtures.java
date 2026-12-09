@@ -223,6 +223,46 @@ public final class SeverTestFixtures {
     }
 
     /**
+     * 模拟"目标模组自己的静态注册表"：用于验证 L7 的<b>身份隔离</b>三档
+     * （换空容器 / 过滤式重建 / 保护容器退化为就地摘除）。
+     *
+     * <p>字段故意覆盖几种声明方式：接口 {@code List/Map}、具体 {@code ProtectedArrayList}、数组，
+     * 以便同时验证"黑洞只对接口字段生效""受保护容器写不进去时不能重建"这些边界。
+     */
+    public static final class ModRegistryLike {
+        /** 混合表：目标 + 无关条目（验证过滤式重建保留无关条目）。 */
+        public static List<Object> LIVE = new ArrayList<>();
+        /** 全表都相关（验证换空容器 + 旧容器就地清空）。 */
+        public static List<Object> ONLY_TARGET = new ArrayList<>();
+        /** 混合 Map：value 是引用目标的包装对象。 */
+        public static Map<String, Object> BY_KEY = new LinkedHashMap<>();
+        /** 混合 Map：目标作为 key（验证 key 身份命中）。 */
+        public static Map<Object, Object> BY_ENTITY_KEY = new LinkedHashMap<>();
+        /** 受保护容器：{@code add} 是空操作，重建会静默丢条目 → 必须退化为就地摘除。 */
+        public static ProtectedArrayList PROTECTED = new ProtectedArrayList();
+        /** 数组：重建更短数组 + 旧数组相关槽位置 null。 */
+        public static Object[] ARRAY = new Object[4];
+        /** 嵌套容器：Map<String, List<Object>>（条目本身要保留，只清内层引用）。 */
+        public static Map<String, List<Object>> NESTED = new LinkedHashMap<>();
+        /** 与目标无关的静态容器（验证 NOT_FOUND 时什么都不动）。 */
+        public static List<Object> ABSENT = new ArrayList<>();
+
+        public static void reset() {
+            LIVE = new ArrayList<>();
+            ONLY_TARGET = new ArrayList<>();
+            BY_KEY = new LinkedHashMap<>();
+            BY_ENTITY_KEY = new LinkedHashMap<>();
+            PROTECTED = new ProtectedArrayList();
+            ARRAY = new Object[4];
+            NESTED = new LinkedHashMap<>();
+            ABSENT = new ArrayList<>();
+        }
+
+        private ModRegistryLike() {
+        }
+    }
+
+    /**
      * 模拟 Flashfur 的静态列表夹具：验证"静态字段被换成新空容器之后，**旧容器也必须就地清空**"。
      *
      * <p>背景（2026-12-06 实机）：只换字段时，旧 {@code ProtectedArrayList} 仍被 tick/渲染循环引用，

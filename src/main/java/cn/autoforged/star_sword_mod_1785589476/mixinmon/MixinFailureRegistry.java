@@ -12,7 +12,7 @@ import java.util.Set;
 /**
  * Mixin <b>自报注入失败</b>的记录表（启动期只写、探测期只读）。
  *
- * <p>移植自星-穹工程的 {@code StarDomeMixinFailureRegistry}（同类实现，改为本模组的配置名与包前缀）。
+ * <p>移植自同类模组工程的一个 Mixin 失败记录表（已改为本模组的配置名与包前缀）。
  *
  * <h2>为什么需要它</h2>
  * <p>注入器 handler 的方法体在 <b>MAIN pass</b> 就合并进了目标类

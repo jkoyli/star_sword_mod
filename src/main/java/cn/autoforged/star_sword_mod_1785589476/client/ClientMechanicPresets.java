@@ -44,7 +44,7 @@ public final class ClientMechanicPresets {
     }
 
     /**
-     * 定位预设文件。三级解析（照搬 stardome-editor 的做法）：
+     * 定位预设文件。三级解析（参考同类编辑器工具的常见做法）：
      * <ol>
      *   <li>{@code -Dstar_sword.mech.file=<绝对路径>} —— 独立编辑器启动游戏时会注入，
      *       因为编辑器的 {@code config/} 与游戏的 {@code run/config/} 通常不是同一目录；</li>

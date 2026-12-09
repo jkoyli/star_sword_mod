@@ -1,0 +1,2 @@
+# build artifacts (regenerate with make-fixture.ps1)
+build/

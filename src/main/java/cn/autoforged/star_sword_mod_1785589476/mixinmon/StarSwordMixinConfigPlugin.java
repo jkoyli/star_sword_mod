@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Mixin 配置插件：唯一职责是把 {@link StarSwordMixinErrorHandler} 注册进 Mixin 的全局错误处理器表。
  *
- * <p>移植自星-穹工程的 {@code StarDomeMixinConfigPlugin}。本模组只有一份 mixin 配置
+ * <p>移植自同类模组工程的 Mixin 配置插件（已改为本模组的配置名与包前缀）。本模组只有一份 mixin 配置
  * （{@code star_sword_mod_1785589476.mixins.json}），它写了
  * {@code "plugin": "cn.autoforged.star_sword_mod_1785589476.mixinmon.StarSwordMixinConfigPlugin"}，
  * Mixin 在 {@code MixinConfig.onSelect()} 里实例化并回调 {@link #onLoad(String)}，这一步发生在该配置的

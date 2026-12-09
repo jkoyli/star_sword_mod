@@ -3,6 +3,7 @@ package cn.autoforged.star_sword_mod_1785589476.helper;
 import cn.autoforged.star_sword_mod_1785589476.discovery.LoadedClassProvider;
 import cn.autoforged.star_sword_mod_1785589476.mixin.PersistentEntitySectionManagerAccessor;
 import cn.autoforged.star_sword_mod_1785589476.sever.IdentitySweeper;
+import cn.autoforged.star_sword_mod_1785589476.sever.StaticContainerIsolator;
 import cn.autoforged.star_sword_mod_1785589476.util.ReflectionHelper;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.server.level.ChunkMap;
@@ -22,7 +23,9 @@ import net.minecraft.world.level.entity.PersistentEntitySectionManager;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.util.Collection;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
@@ -53,8 +56,10 @@ import java.util.function.Predicate;
  *   <li>L6 {@code ChunkMap.entityMap} tracking：不清会让目标模组"重生→forceAddEntity"撞上
  *       {@code IllegalStateException: Entity is already tracked!} 崩溃（2026-12-07 实测）；</li>
  *   <li>L7 目标模组"同包根下的静态容器"（不点名类/字段：包根由目标类包名前两段推导，只扫同前缀类的
- *       静态 Collection/Map，按身份摘掉目标）：这类表通常是目标模组的重生/待处理表，
- *       不清会被它每 tick {@code forceAddEntity} 加回来（不崩也会"删了又回来"）。</li>
+ *       静态引用字段）：这类表通常是目标模组的重生/待处理表，只"删条目"会被它下一 tick 加回<b>同一张
+ *       生效表</b>（不崩也会"删了又回来"）。因此 L7 做<b>身份隔离</b>：整表相关就换空容器、混合表就
+ *       过滤式重建，并且<b>旧容器一并就地清空</b>（只换不清仍有旧引用能看到目标）；构造/写入被保护时
+ *       退回就地摘除。见 {@link StaticContainerIsolator}。</li>
  * </ol>
  *
  * <p>另外必须直写 {@link Entity} 的 {@code removalReason}（否则 {@code isRemoved()} 仍为 false）、
@@ -444,15 +449,50 @@ public final class EntityRemover {
         }
     }
 
+    // ---------------------------------------------------------------- L7 同模组静态容器
+
+    /** L7 递归深度：静态容器 → 元素/包装对象 → 其字段。 */
+    private static final int MOD_STATIC_DEPTH = 2;
+
+    /** 每个模组前缀最多缓存多少个候选静态字段（防病态模组把一次移除变成百万次反射）。 */
+    private static final int MAX_CANDIDATE_FIELDS = 8_192;
+
+    /** 单次移除最多逐条打印多少个"被隔离的容器"。 */
+    private static final int MAX_LOGGED_CONTAINERS = 8;
+
     /**
-     * 通用"同模组静态容器 identity 清扫"：不点名任何模组类/字段。
+     * 候选静态字段缓存：{@code 模组根前缀 -> 该前缀下所有类的静态引用字段}。
      *
-     * <p>做法：从目标实体的类名推导"模组根前缀"（包名前两段），枚举运行期已加载类里同前缀的类，
-     * 反射它们的<b>静态 Collection/Map</b>，按引用身份把目标摘掉。
-     * 目标模组若在静态表里登记了"重生/待处理实体"（这类表通常在实体自身模组内），就会被一起清掉，
-     * 避免它下一 tick 把实体 {@code forceAddEntity} 加回来。</p>
+     * <p>为什么缓存：原先每次移除都要枚举 ~6 万个已加载类 + 每个类的 {@code getDeclaredFields()}，
+     * 而一次攻击可能触发两轮清扫（首轮 + 验证失败重扫），AoE 清场时更是每只怪一次。
+     * 静态字段集合在运行期基本不变，缓存后每次只需 {@code Field.get} + 身份检查。
      *
-     * <p>约束：不调用目标模组的任何方法；枚举能力不可用（agent 未接通）时返回 0，静默降级。</p>
+     * <p>失效条件：已加载类数量变化（{@link LoadedClassProvider#loadedClasses()} 的数组长度）——
+     * 类加载只增不减，长度变化意味着可能有新模组类带静态容器。字段本身可能被重新赋值，
+     * 所以缓存只存 {@link Field}，每次使用都重新读取字段值。
+     */
+    private static final Map<String, List<Field>> MOD_STATIC_FIELDS = new HashMap<>();
+    private static int modStaticFieldEpoch = -1;
+
+    /**
+     * L7：目标模组"同包根下的静态容器"身份隔离。
+     *
+     * <p>不点名任何模组类/字段：从目标实体的类名推导"模组根前缀"（包名前两段），
+     * 取该前缀下所有已加载类的<b>静态引用字段</b>，交给
+     * {@link StaticContainerIsolator} 做三档处理：
+     * <ol>
+     *   <li>整表相关 → <b>换空容器 + 旧容器就地清空</b>（O(1)，不复制）；</li>
+     *   <li>混合表 → <b>过滤式重建</b>（换新容器 + 保留无关条目 + 旧容器清空）；</li>
+     *   <li>构造/写入/验证失败 → 就地摘除（旧行为，至少不丢附带条目）。</li>
+     * </ol>
+     *
+     * <p>为什么要"换容器"而不只是"删条目"：目标模组通常持有 {@code static final List} 引用，
+     * 原地删掉后它下一 tick 再 {@code add()} 又回到<b>当前生效的同一张表</b>，等于白删；
+     * 换容器后它写的是旧容器（已作废且被清空），世界读到的新表保持干净。
+     * 但只换不清也不行——JIT/别处缓存的旧引用仍能看到目标（2.3.23 实测），所以两件事一起做。
+     *
+     * <p>约束：只 {@code Field.get/set} + JDK 容器操作，<b>不调用目标模组方法</b>；
+     * 单个类/字段失败静默；agent 不可用（无运行期类枚举）时返回 0。
      */
     private static int sweepModStaticContainers(Entity entity) {
         Class<?>[] classes = LoadedClassProvider.loadedClasses();
@@ -461,54 +501,71 @@ public final class EntityRemover {
         }
         String prefix = modRootPrefix(entity.getClass());
         if (prefix == null) {
+            // 原版/平台实体：不扫（避免碰 Minecraft/Forge 自己的静态表）
             return 0;
         }
-        int removed = 0;
-        for (Class<?> type : classes) {
-            if (type == null || type == entity.getClass()) {
-                continue;
-            }
-            String name;
+        List<Field> fields = modStaticFields(prefix, classes);
+        if (fields.isEmpty()) {
+            return 0;
+        }
+        int clearSwap = 0;
+        int rebuild = 0;
+        int arrays = 0;
+        int inplace = 0;
+        int failed = 0;
+        int logged = 0;
+        for (Field field : fields) {
+            StaticContainerIsolator.Result r;
             try {
-                name = type.getName();
+                r = StaticContainerIsolator.isolate(field, entity, MOD_STATIC_DEPTH, SWEEP_SKIP);
             } catch (Throwable t) {
+                failed++;
                 continue;
             }
-            if (!name.startsWith(prefix)) {
+            if (r == null) {
                 continue;
             }
-            Field[] fields;
-            try {
-                fields = type.getDeclaredFields();
-            } catch (Throwable t) {
+            if (r.outcome == StaticContainerIsolator.Outcome.FAILED) {
+                failed++;
                 continue;
             }
-            for (Field field : fields) {
-                if (!Modifier.isStatic(field.getModifiers())) {
+            if (!r.acted()) {
+                continue;
+            }
+            switch (r.outcome) {
+                case CLEAR_SWAP -> clearSwap++;
+                case FILTER_REBUILD -> rebuild++;
+                case ARRAY_REBUILD -> arrays++;
+                case INPLACE -> inplace++;
+                default -> {
                     continue;
                 }
-                try {
-                    if (field.getType().isPrimitive()) {
-                        continue;
-                    }
-                    field.setAccessible(true);
-                    Object value = field.get(null);
-                    if (value instanceof Collection<?> || value instanceof Map<?, ?>) {
-                        removed += IdentitySweeper.sweep(value, entity, 2, SWEEP_SKIP);
-                    }
-                } catch (Throwable ignored) {
-                    // 单个类/字段失败静默
-                }
+            }
+            if (logged < MAX_LOGGED_CONTAINERS) {
+                logged++;
+                ModLog.attack("EntityRemover.sweep[层=同mod静态容器] 容器身份隔离", null, entity,
+                        describeCandidate(field) + " → " + r.outcome
+                                + " total=" + r.total + " related=" + r.related
+                                + " kept=" + r.kept + " oldSizeAfter=" + r.oldSizeAfter
+                                + (r.note.isEmpty() ? "" : " | " + r.note));
+            }
+            if (r.fieldReplaced() && r.oldSizeAfter > 0) {
+                ModLog.attack("EntityRemover.sweep[层=同mod静态容器] 旧容器未完全清空，"
+                        + "持有旧引用的代码可能仍看到目标", null, entity,
+                        describeCandidate(field) + " oldSizeAfter=" + r.oldSizeAfter);
             }
         }
-        if (removed > 0) {
+        int acted = clearSwap + rebuild + arrays + inplace;
+        if (acted > 0 || failed > 0) {
             ModLog.attack("EntityRemover.sweep[层=同mod静态容器] 身份清扫", null, entity,
-                    "prefix=" + prefix + " 条目=" + removed);
+                    "prefix=" + prefix + " 候选=" + fields.size()
+                            + " 换空=" + clearSwap + " 过滤重建=" + rebuild
+                            + " 数组重建=" + arrays + " 就地=" + inplace + " 失败=" + failed);
         }
-        return removed;
+        return acted;
     }
 
-    /** 同模组静态容器里是否还挂着目标（验证用）。 */
+    /** 同模组静态容器里是否还挂着目标（验证用，只读）。 */
     private static boolean modStaticContainersContain(Entity entity) {
         Class<?>[] classes = LoadedClassProvider.loadedClasses();
         if (classes == null || classes.length == 0) {
@@ -518,45 +575,96 @@ public final class EntityRemover {
         if (prefix == null) {
             return false;
         }
-        for (Class<?> type : classes) {
-            if (type == null || type == entity.getClass()) {
-                continue;
-            }
-            String name;
+        for (Field field : modStaticFields(prefix, classes)) {
             try {
-                name = type.getName();
-            } catch (Throwable t) {
-                continue;
-            }
-            if (!name.startsWith(prefix)) {
-                continue;
-            }
-            Field[] fields;
-            try {
-                fields = type.getDeclaredFields();
-            } catch (Throwable t) {
-                continue;
-            }
-            for (Field field : fields) {
-                if (!Modifier.isStatic(field.getModifiers())) {
-                    continue;
+                if (StaticContainerIsolator.contains(field, entity, MOD_STATIC_DEPTH, SWEEP_SKIP)) {
+                    return true;
                 }
-                try {
-                    if (field.getType().isPrimitive()) {
-                        continue;
-                    }
-                    field.setAccessible(true);
-                    Object value = field.get(null);
-                    if ((value instanceof Collection<?> || value instanceof Map<?, ?>)
-                            && IdentitySweeper.contains(value, entity, 2, SWEEP_SKIP)) {
-                        return true;
-                    }
-                } catch (Throwable ignored) {
-                    // 静默
-                }
+            } catch (Throwable ignored) {
+                // 读不到不算残留
             }
         }
         return false;
+    }
+
+    /**
+     * 取（并缓存）某模组根前缀下的候选静态字段。
+     *
+     * <p>只保留"静态 + 非原始类型"的字段；值是不是容器、有没有引用目标，留给
+     * {@link StaticContainerIsolator} 在每次调用时判断（字段值可能被模组重新赋值）。
+     */
+    private static List<Field> modStaticFields(String prefix, Class<?>[] classes) {
+        synchronized (MOD_STATIC_FIELDS) {
+            if (classes.length != modStaticFieldEpoch) {
+                MOD_STATIC_FIELDS.clear();
+                modStaticFieldEpoch = classes.length;
+            }
+            List<Field> cached = MOD_STATIC_FIELDS.get(prefix);
+            if (cached != null) {
+                return cached;
+            }
+            List<Field> built = new ArrayList<>();
+            boolean truncated = false;
+            for (Class<?> type : classes) {
+                if (type == null) {
+                    continue;
+                }
+                String name;
+                try {
+                    name = type.getName();
+                } catch (Throwable t) {
+                    continue;
+                }
+                if (!name.startsWith(prefix) || isGeneratedClassName(name)) {
+                    continue;
+                }
+                Field[] fields;
+                try {
+                    fields = type.getDeclaredFields();
+                } catch (Throwable t) {
+                    continue;
+                }
+                for (Field field : fields) {
+                    try {
+                        if (!Modifier.isStatic(field.getModifiers())
+                                || field.getType().isPrimitive()) {
+                            continue;
+                        }
+                        field.setAccessible(true);
+                    } catch (Throwable t) {
+                        continue;
+                    }
+                    if (built.size() >= MAX_CANDIDATE_FIELDS) {
+                        truncated = true;
+                        break;
+                    }
+                    built.add(field);
+                }
+                if (truncated) {
+                    break;
+                }
+            }
+            MOD_STATIC_FIELDS.put(prefix, built);
+            if (truncated) {
+                ModLog.logThrottled("EntityRemover.modStaticFields.truncated", ModLog.TICK_INTERVAL,
+                        ModLog.ATTACK, "EntityRemover L7 候选静态字段超过上限 " + MAX_CANDIDATE_FIELDS
+                                + "，其余模组类本次不扫 | prefix=" + prefix);
+            }
+            return built;
+        }
+    }
+
+    /** 生成类（lambda / mixin 桥 / 匿名类）：没有有意义的静态容器，跳过以省反射。 */
+    private static boolean isGeneratedClassName(String name) {
+        return name.contains("$$Lambda$") || name.contains("/0x");
+    }
+
+    private static String describeCandidate(Field field) {
+        try {
+            return field.getDeclaringClass().getName() + "#" + field.getName();
+        } catch (Throwable t) {
+            return "<field>";
+        }
     }
 
     /**

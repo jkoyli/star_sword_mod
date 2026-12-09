@@ -102,11 +102,23 @@ public final class CoverageReport {
         boolean injects = AgentHooks.methodLayerInjects();
         boolean attached = AgentHooks.agentAttached();
         String mode = AgentHooks.agentMode();
+        AgentStatus.Channel channel = AgentStatus.channel();
+        // 混合通道（native + Java 钩子）必须继续按 Java 注入对账；只有 native-only 才跳过。
+        boolean hybrid = AgentStatus.hybrid();
+        boolean nativeOnly = channel == AgentStatus.Channel.NATIVE && !hybrid;
 
-        lines.add("方法层生效范围（agent="
-                + (attached ? (mode.isEmpty() ? "已附加" : mode) : "未附加")
-                + "，状态=" + AgentStatus.state() + "）");
-        if (!injects) {
+        String agentLabel = nativeOnly
+                ? "native（仅反腐蚀）"
+                : (hybrid ? "native+java钩子" : (attached ? (mode.isEmpty() ? "已附加" : mode) : "未附加"));
+        lines.add("方法层生效范围（agent=" + agentLabel + "，状态=" + AgentStatus.state() + "）");
+        lines.add(" 方法层通道: " + channel
+                + (AgentStatus.channelDetail().isEmpty() ? "" : "（" + AgentStatus.channelDetail() + "）"));
+        if (nativeOnly) {
+            lines.add(" native 通道（仅反腐蚀）：字节码由 JVMTI 原生 agent 接管，Java 钩子未附加，下表规则仅供参考");
+        } else if (hybrid) {
+            lines.add(" hybrid 通道：native 反腐蚀 + Java 钩子，下表按 Java 注入对账（状态="
+                    + AgentStatus.state() + "）");
+        } else if (!injects) {
             // probe / 未附加：这不是"被对手打掉了"，而是本来就没开。两者必须能区分。
             lines.add(" agent 未注入字节码：下列「未生效」表示本层空着，实际防御由 Mixin 兜底承担");
         }

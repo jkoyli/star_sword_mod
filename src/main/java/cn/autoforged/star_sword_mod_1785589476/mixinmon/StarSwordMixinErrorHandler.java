@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 /**
  * Mixin 全局错误处理器：把 Mixin 自己报告的注入失败<b>抄送</b>给 {@link MixinFailureRegistry}。
  *
- * <p>移植自星-穹工程的 {@code StarDomeMixinErrorHandler}。注入点失败（{@code @At} 没命中、
+ * <p>移植自同类模组工程的 Mixin 错误处理器（已改为本模组的配置名与包前缀）。注入点失败（{@code @At} 没命中、
  * 目标方法不存在、{@code @Inject} 校验不通过）只会以 WARN 形式出现一次，游戏照常启动；
  * 服主和开发者都看不见。本处理器把这条信号留下来，供 {@link MixinProbe} 与
  * {@code AgentStatus} 汇总展示。

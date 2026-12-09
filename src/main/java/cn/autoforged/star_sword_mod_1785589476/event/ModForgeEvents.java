@@ -3,6 +3,7 @@ package cn.autoforged.star_sword_mod_1785589476.event;
 import cn.autoforged.star_sword_mod_1785589476.StarSwordMod;
 import cn.autoforged.star_sword_mod_1785589476.helper.*;
 import cn.autoforged.star_sword_mod_1785589476.hijack.PlayerDefense;
+import cn.autoforged.star_sword_mod_1785589476.hijack.ProtectedEntityWatchdog;
 import cn.autoforged.star_sword_mod_1785589476.util.ShadowFieldSampler;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthDataItemInstaller;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.VanillaStateLock;
@@ -310,6 +311,24 @@ public class ModForgeEvents {
                             ModLog.log(ModLog.AGENT, "scope | 结束");
                             return 1;
                         }))
+                // 防御链状态：渠道层拦截（P0）+ 重挂载看门狗（P1/P2/P3）。
+                // 失败可见性是发布形态的硬要求：恢复不了必须有人知道，而不是静默降级。
+                .then(Commands.literal("defense")
+                        .then(Commands.literal("status")
+                                .executes(context -> {
+                                    var source = context.getSource();
+                                    java.util.List<String> lines = new java.util.ArrayList<>();
+                                    lines.add("出站channel层：启用=" + OutgoingChannelGuard.enabled()
+                                            + " " + OutgoingChannelGuard.stats());
+                                    lines.add("重挂载看门狗：启用=" + ProtectedEntityWatchdog.enabled()
+                                            + " " + ProtectedEntityWatchdog.stats());
+                                    lines.add("受保护存活快照=" + OutgoingChannelGuard.snapshotSize());
+                                    for (String line : lines) {
+                                        ModLog.log(ModLog.DEFENSE, "defense status | " + line);
+                                        source.sendSuccess(() -> Component.literal(line), false);
+                                    }
+                                    return 1;
+                                })))
                 // 断根调试入口（服务端 op / 控制台）：对指定目标立刻跑一次断根，用来验收
                 // "真正移除"（摘 EntityLookup + EntitySection + tick 表 + 实体收尾）。
                 // 是否执行仍由 SeverOptions 裁决；控制台调用时没有玩家上下文，按全局默认值。
@@ -442,6 +461,12 @@ public class ModForgeEvents {
         // 断根后清理窗口：rootclass 成功后的 N tick 内持续清持有类/同包孤儿实体
         // （目标模组每 tick 重建代理实体时，单次断根会"清完又出现"；见 SeverEngine 注释）。
         cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine.tickPostSeverPurge(event.getServer());
+        // [DEFENSE-MARK] 防御：容器巡检 / 被抹除后重挂载。
+        // 必须在玩家 tick 之前：对手把实体从 EntityTickList 摘掉后，玩家 tick 不再发生，
+        // PlayerDefense 的"每玩家 tick 防御"随之停摆，只有服务器 tick 上的巡检还能补救。
+        ProtectedEntityWatchdog.tick(event.getServer());
+        // [DEFENSE-MARK] 防御：出站 channel 层拦截的"受保护且存活"快照，每 tick 原子替换。
+        OutgoingChannelGuard.refresh(event.getServer());
     }
 
     @SubscribeEvent
@@ -722,6 +747,8 @@ public class ModForgeEvents {
             ensureAuthorityProxy(serverPlayer);
             // 状态锁：作用域由 -Dstar_sword.stateLock.scope 决定（默认 client，这里就是空操作）。
             VanillaStateLock.applyOn(serverPlayer, false);
+            // [DEFENSE-MARK] 防御：出站 channel 层（Netty pipeline）拦截"绕过 Connection.send 的直写包"。
+            OutgoingChannelGuard.install(serverPlayer);
         }
     }
 
@@ -772,6 +799,9 @@ public class ModForgeEvents {
         cn.autoforged.star_sword_mod_1785589476.discovery.StaticRootWalker.invalidateCache();
         // 断根：冷却表按 UUID 存，停机必须清空（换存档/换世界不残留旧目标的冷却）。
         cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine.clearState();
+        // 看门狗：恢复限频表按 UUID 存，停机清空（统计保留用于事后排查）。
+        ProtectedEntityWatchdog.clearTransientState();
+        OutgoingChannelGuard.clearSnapshot();
     }
 
     /**
