@@ -349,7 +349,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest
 
 ## 9. 相关文档
 
-- **交接文档（2026-12-08，下一会话从这里开始）**：[`handover-2026-12-08-jvmti-native.md`](handover-2026-12-08-jvmti-native.md)
+- **交接文档（当前版，下一会话从这里开始）**：[`handover-jvmti-native.md`](handover-jvmti-native.md)（历史全文：`archive/handover-jvmti-native-full-2026-12-09.md`）
 - 方向：[`JVMTI与native路线.md`](../_research/01-调研/03-注入技术/JVMTI与native路线.md)（研究/证据档案）
 - 目标档案：[`_research/00-模组目标.md`](../_research/00-模组目标.md) §7
 - 交付入口与三件套说明：[`native/README.md`](../native/README.md)

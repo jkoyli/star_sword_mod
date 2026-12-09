@@ -3,7 +3,7 @@
 > 适用：本机 `1.20.1-Forge 47.x` + HMCL/PCL 等启动器；agent 产物为
 > `agent\build\libs\star_sword_agent-*.jar`（MANIFEST 含 `Premain-Class` / `Agent-Class`）。
 > 实测依据：`_research/04-证据/logs/2026-12-09-客户端-E6-env-premain.md`（E6 首轮 + 自重启对照 run2）。
-> 开关落 config 的背景见 `docs/handover-2026-12-08-jvmti-native.md` §3.1b。
+> 开关落 config 的背景见 `docs/handover-jvmti-native.md` §3.8。
 >
 > **本轮（Phase 2 工程化）更新**：agent jar 的 premain 已支持**加载期补丁**
 > （`-javaagent:<jar>=mode=patch,patchdir=<dir>`，在 ModLauncher/任何模组类加载之前替换类字节）；部署脚本
@@ -340,9 +340,9 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
 
 - E6 实测证据：`_research/04-证据/logs/2026-12-09-客户端-E6-env-premain.md`
   （首轮入口验证 §1/§2；自重启对照 run2 §6；对首轮结论的修正 §7）。
-- 开关落 config：`docs/handover-2026-12-08-jvmti-native.md` §3.1b（`AgentConfig`，优先级
+- 开关落 config：`docs/handover-jvmti-native.md` §3.8（`AgentConfig`，优先级
   系统属性 > `<gameDir>/config/star_sword/agent.properties` > 默认值）。
-- 加载期补丁契约（patchdir 目录/匹配判据/dump 生成）：`docs/handover-2026-12-08-jvmti-native.md` §3.2；
+- 加载期补丁契约（patchdir 目录/匹配判据/dump 生成）：`docs/handover-jvmti-native.md` §3.2；
   Phase 2 现状见 §14.2-4 / §14.4。
 - 运行者本地声明（对手专属重启抑制开关、patchdir spec、实机 runbook）：`_research/06-工具与代码/jvmti-对抗验收/`
   与 `_research/04-证据/logs/` 下的对应证据/runbook（本文档与工具不复制对手名/键名）。

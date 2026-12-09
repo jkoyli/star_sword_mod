@@ -1,7 +1,7 @@
 # native/ —— JVMTI + native 通道（M0/M1/M2/M3/M4/M5 已验证，通用工具）
 
 > 目标档案：[`_research/00-模组目标.md`](../_research/00-模组目标.md) §7 · 架构与运行手册：[`docs/jvmti-native.md`](../docs/jvmti-native.md)
-> **交接文档（下一会话从这里开始）**：[`docs/handover-2026-12-08-jvmti-native.md`](../docs/handover-2026-12-08-jvmti-native.md)
+> **交接文档（下一会话从这里开始）**：[`docs/handover-jvmti-native.md`](../docs/handover-jvmti-native.md)
 > **设计原则：通用方法，不针对任何特定模组。** 实现/注释/默认值/本目录文档里不出现任何其他模组的类名、方法名、字节指纹；
 > 要改什么由运行者通过**外部声明**（`targets` spec / `patchdir` / `retransform` / `sampleprefixes` /
 > `jniops` 声明文件 / `watchdog`）提供。
