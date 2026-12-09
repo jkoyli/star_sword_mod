@@ -688,8 +688,12 @@ try {
                             $when = Parse-LogTime $mm.Value.Trim()
                             # reject stale lines: latest.log may still hold the previous
                             # session until the client rotates it, so the line timestamp
-                            # itself must be at/after this launch
-                            if ($when -and $when -lt $tStart.AddSeconds(-10)) { continue }
+                            # itself must be at/after this launch. When the timestamp is
+                            # missing/unparseable we must NOT accept the line: an old log
+                            # left over from the previous session would otherwise be a
+                            # false-positive "in-world at +1s" (see 2026-12-09 Phase 2 A).
+                            if (-not $when) { continue }
+                            if ($when -lt $tStart.AddSeconds(-10)) { continue }
                             $inWorld = $true; $inWorldAt = Get-Date; $worldLine = $mm.Value.Trim()
                             Log "in-world detected at +$([int](((Get-Date) - $tStart).TotalSeconds))s :: $worldLine"
                             break

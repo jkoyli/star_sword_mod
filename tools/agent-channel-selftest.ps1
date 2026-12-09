@@ -122,6 +122,19 @@ try {
         if ($configText -notmatch 'AGENT CONFIG SELFTEST OK') { Write-Host $configText }
     }
 
+    Write-Host '=== [1e/4] premain setup script static checks (read-only) ==='
+    # 部署链静态检查：脚本存在、新参数声明、完整 JAVA_TOOL_OPTIONS 三形式、patchdir 校验函数。
+    # 不启动 JVM、不读 agent jar、不写任何文件。
+    $premainSetup = Join-Path $repoRoot 'tools\starsword-premain-setup.ps1'
+    Check 'premain setup script exists' (Test-Path -LiteralPath $premainSetup -PathType Leaf)
+    $premainSetupText = if (Test-Path -LiteralPath $premainSetup -PathType Leaf) { Get-Content -LiteralPath $premainSetup -Raw } else { '' }
+    Check 'premain setup declares -AgentOptions and -PatchDir parameters' `
+        ($premainSetupText -match '\[string\]\$AgentOptions' -and $premainSetupText -match '\[string\]\$PatchDir')
+    Check 'premain setup prints full JAVA_TOOL_OPTIONS in set/$env:/setx forms' `
+        ($premainSetupText -match 'set "JAVA_TOOL_OPTIONS=' -and $premainSetupText -match '\$env:JAVA_TOOL_OPTIONS' -and $premainSetupText -match 'setx JAVA_TOOL_OPTIONS')
+    Check 'premain setup validates patchdir against manifest.tsv/classes (Assert-PatchDir)' `
+        ($premainSetupText -match 'function Assert-PatchDir' -and $premainSetupText -match 'manifest\.tsv' -and $premainSetupText -match 'patchdir=')
+
     Write-Host '=== [2/4] helper native mode (same code path as the mod) ==='
     $agentJar = Get-ChildItem (Join-Path $repoRoot 'agent\build\libs') -Filter 'star_sword_agent-*.jar' -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1

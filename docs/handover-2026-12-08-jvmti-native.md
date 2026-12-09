@@ -2,9 +2,10 @@
 
 > 给下一个会话：**M0–M5 机制全部完成；M-A 混合通道已在客户端实机闭环（C7，pig2 关/开均 PASS）；
 > ext2/ext3 补丁集已收敛到 5 类/11 方法并在实机验证；P1（`--supervise`/`--marker` 可选化/M5 redefine）已完成；
-> 下一步是 M-E-a（基线/检测/恢复，进行中）→ 分发形态（E6 env premain）→ A1–A3 native 攻击面**。
-> **先读 §13 + §14（最新进展与结论）**，再按 §5 跑回归、§7 看坑；§8–§12 是历史路线与评估，仍有效但部分结论已被
-> §14.2 修正（尤其 §8.2 的 redefine 假设、"接受一次重启"路线）。
+> **M-E-a（基线/检测/恢复）完成；Phase 2 分发路线已成立（E6 env premain → helper → native 早附加，
+> 实测 Entity=184,202、无外部常驻进程）**。**下一轮首选：新对手版本（2.8.3）通用性回归 → M-E-b → A1–A3**。
+> **先读 §13 + §14 + §15（最新进展与结论）**，再按 §5 跑回归、§7 看坑；§8–§12 是历史路线与评估，仍有效但部分结论已被
+> §14.2/§15 修正（尤其 §8.2 的 redefine 假设、"接受一次重启"路线、纯 Java premain 补丁能力）。
 
 ---
 
@@ -1224,3 +1225,83 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1   
 
 
 
+
+---
+
+## 15. 2026-12-09 深夜 · Phase 2 完成：E6 env premain 早注入（分发路线成立）
+
+> 本轮目标：把 E6 env premain 从"可行性实验"做成**可部署的产品路线** —— 用
+> `JAVA_TOOL_OPTIONS=-javaagent:<agent jar>=...` 在 ModLauncher 之前进入 JVM（无外部常驻进程，不新增
+> `ITransformationService`、不触发对手 provider 判脏），并真正把对手的"结构替换 + mixin 剥离"关掉。
+
+### 15.1 结论
+
+| 方案 | 结果 |
+| --- | --- |
+| 纯 Java premain `ClassFileTransformer` + patchdir | ⚠ **能打上但不生效**：4 类在加载期 `patch.apply` 成功、进世界、0 crash，但 `Entity` 仍 156,973（剥离未被阻断）→ java-agent 链里替换对手自有类不足 |
+| **premain 只做最早触发点 → 拉起 `Attacher` helper → native agent（patchdir 由 native CFH 应用）** | ✅ **成立（产品路线）**：干净环境实测 `Entity=184,202 B`（与 A/ext2/ext3 基线逐条一致）、进世界、alive +113 s、0 crash、无自重启；单 helper 642 ms、native 在 **+3.5 s** 就位、4 类加载期命中 |
+
+### 15.2 实现（agent/ 子项目，纯 JDK）
+
+1. **`mode=patch` + `patchdir=<dir>`**（纯 Java 加载期补丁，保留能力；用于非对手自有类的加载期修正，
+   也作为对照/回退）：`PatchDirTransformer` 按"类名 + 入口字节 SHA-256 == manifest orig"命中替换，
+   `patch.apply/patch.reject/patch.error`、`patch.disabled reason=noPatchDir|badManifest`。
+2. **`nativeattach=auto|<dll路径>` + `mode=native`**（Phase 2 主路线）：
+   `NativeEarlyAttach` 在 premain 里定位 DLL（显式路径 → config `star_sword.native.lib`/`native.dir`
+   → `mods/star_sword_mod-*.JAR` 内嵌资源解到 `config/star_sword/premain/native/<sha12>/`），**异步**拉起
+   `java -cp <agent.jar> ...Attacher <pid> --lib <dll> --lib-options "<opts>"`；日志 `premain.native.*`。
+   加固：子进程**移除 `JAVA_TOOL_OPTIONS`/`_JAVA_OPTIONS`/`JDK_JAVA_OPTIONS`**（防递归/错误 attach）、
+   helper 小内存（`-Xms16m -Xmx64m -XX:MaxMetaspaceSize=96m`）、helper 标记属性防递归、失败重试一次。
+3. **部署链** `tools/starsword-premain-setup.ps1`：`-AgentOptions`/`-PatchDir`（patchdir 逐行契约校验：
+   4 列 TAB、64-hex、classes 存在且 SHA 与 manifest 第 3 列一致）、打印 `set`/`$env:`/`setx` 三种
+   `JAVA_TOOL_OPTIONS`、可选包装 cmd；`docs/e6-env-premain-deployment.md` 增补"加载期补丁"与
+   "运行者必传参数"（重启抑制开关走 `-ExtraJvmArgs`，文档零对手名）。
+4. 自测：`agent/selftest/premain-patch-selftest.ps1` **59 项**、`premain-nativeattach-selftest.ps1` **92 项**
+   （含 env 真机形态/递归断言/重试/内嵌提取/负例）；`tools/agent-channel-selftest.ps1` **24 项**。
+
+### 15.3 部署形态（运行者侧，数据化）
+
+```properties
+# <gameDir>/config/star_sword/agent.properties
+star_sword.native.options=log=<gameDir>/logs/star_sword_jvmti.log,patchdir=<patchdir 绝对路径>
+# native.lib 可省略：会自动从 mods/star_sword_mod-*.JAR 内嵌资源提取 DLL（已验证）
+```
+
+```
+JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment>\star_sword_agent.jar=mode=native,nativeattach=auto
+```
+
+- 验证判据：`premain.native.spawned exit=0`（单 helper）+ `premain.native.helperEnv ... cleared`；
+  helper 日志无 `Picked up JAVA_TOOL_OPTIONS`；native 日志 `agent.start`/`patch.manifest.done`/`patch.apply mode=load`；
+  classDump `Entity≈184,202 B`；进世界、0 crash、无自重启。
+- 证据：[`_research/04-证据/logs/2026-12-09-客户端-Phase2-premain早注入.md`](../_research/04-证据/logs/2026-12-09-客户端-Phase2-premain早注入.md)。
+
+### 15.4 两个坑（新踩，务必记住）
+
+1. **helper 继承 `JAVA_TOOL_OPTIONS` → 递归**：helper 进程会再跑我们的 premain 并 spawn 下一层，且
+   `ProcessHandle.current().pid()` 变成 helper 自己 → native attach 到错误 JVM；递归链可泄漏大量孤儿 helper
+   （本轮实测 121 个），最终把游戏 JVM 拖到原生 OOM（`hs_err` G1 mmap 失败）。修复见 §15.2-2。
+2. **mods 目录多版本对手并存污染结论**：本轮运行中途 mods 里多了一个新对手版本 jar，而
+   `-AdversaryJarRegex` 只管理旧版本 → 两个版本同时生效、补丁只命中旧版本 → Entity 判据"假失败"。
+   **判据异常时先核对 mods 目录实际生效的对手文件集合**；`-AdversaryJarRegex` 应覆盖全部可能生效的对手 jar。
+
+### 15.5 下一轮（按优先级）
+
+1. **新对手版本（2.8.3）通用性回归**（本轮发现的新样本，下一轮首选）：用 2.8.3 的类重新生成 patchdir，
+   在 env premain + native 早附加下验证 `Entity` 恢复 —— 满足"换一个同类对手样本、不改 native 代码即自保"。
+2. **M-E-b**：结构/事件不变量基线化 + 检测（Win32 窗口不做）。
+3. **A1–A3 native 攻击面**（§8.4 双通道）。
+4. **孤儿 helper 防护**：agent 侧加 shutdown hook 强杀 helper（本轮修复后未再泄漏，属加固项）。
+5. 用户人工验收项：对手开 + 2.3.30，进世界星辉剑打 Flashfur 验断根。
+
+### 15.6 本轮产物与基线
+
+- **dist 重建**：`dist/star_sword_mod-2.3.30.JAR` = **2,267,790 B**、jar sha256 `4b8ff272…`、
+  内嵌 DLL sha256 `91818167…`（163,673 B）、内含新 `agent/star_sword_agent.jar`（含 premain patch/nativeattach）；
+  `dist/star_sword_mod-2.3.30.sha256` 同步更新；`tools/agent-channel-selftest.ps1` 用新 dist jar 复跑 **OK**。
+- agent 自测（Lead 实测）：premain-patch **59** / premain-nativeattach **92**（`-SkipBuild` 91）/ agent-channel **24**。
+- 其余不变（§5）：attach 145 / patch 1935 / selfcheck 421 / M0 19 / M2 40 / dump 24 / check 11 / jniops 66 /
+  watchdog 92 / verify 77。
+- 现场已恢复：客户端未运行；mods 恢复为 `<对手>.bak_clienttest2` + `pig2mod-1.20.1-2.8.3.jar`（用户新样本，
+  未动）+ `star_sword_mod-2.3.30.JAR`；本轮临时写入的 `config/star_sword/agent.properties`、
+  `config/star_sword/premain/` 与两次 OOM 的 `hs_err_pid*.log` 已清理；孤儿 helper 进程已全部 kill。

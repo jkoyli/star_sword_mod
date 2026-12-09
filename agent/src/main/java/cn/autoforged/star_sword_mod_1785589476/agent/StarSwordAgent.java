@@ -24,9 +24,20 @@ import java.util.Set;
  *
  * <p>Options (comma separated, {@code key=value}):
  * <pre>
- *   mode=bridge|probe|guard   default bridge (the real method-layer guards)
+ *   mode=bridge|probe|guard|patch|native   default bridge (the real method-layer guards)
+ *                                   patch  = install ONLY the patchDir transformer
+ *                                   native = install ONLY patchDir + nativeattach (no java guards)
  *   targets=a.b.C,d.e.F       default net.minecraft.world.entity.LivingEntity
  *   mapping=C:/path/x.tsrg    offline named->SRG table; falls back to built-ins
+ *   patchdir=C:/path/dir      offline patch directory (manifest.tsv + classes/), see
+ *                             {@link PatchDirTransformer}; matched classes are replaced at class
+ *                             load. May be combined with bridge/probe/guard: the patchDir
+ *                             transformer is then registered first.
+ *   nativeattach=auto|off|<dll path>   spawn the attach helper at premain so the native (JVMTI)
+ *                             agent is loaded before any framework/mod class; see
+ *                             {@link NativeEarlyAttach}. Default: off (option absent).
+ *   libOptions=<one native option>     single native agent option for nativeattach; multi-option
+ *                             strings belong in config/star_sword/agent.properties.
  * </pre>
  */
 public final class StarSwordAgent {
@@ -86,35 +97,80 @@ public final class StarSwordAgent {
     /** 默认模式：{@code bridge}（真正注入防御）。只有显式 {@code mode=probe} 才退化成只读诊断。 */
     static final String DEFAULT_MODE = "bridge";
 
+    /** {@code mode=patch}：只安装 patchDir 变换器，不装方法层守卫（纯加载期字节替换）。 */
+    static final String PATCH_MODE = "patch";
+
+    /** {@code mode=native}：不装 java 方法层守卫；nativeattach（缺省 auto）与 patchdir 仍可用。 */
+    static final String NATIVE_MODE = "native";
+
     private static synchronized void init(String source, String args, Instrumentation instrumentation) {
         Map<String, String> options = parse(args);
-        GuardTransformer.Mode mode;
-        try {
-            mode = GuardTransformer.Mode.valueOf(
-                    options.getOrDefault("mode", DEFAULT_MODE).toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException e) {
-            // 写错模式名时也走 bridge：默认必须是“防”，而不是静默不防。
-            AgentLog.warn("unknown mode '" + options.get("mode") + "', falling back to " + DEFAULT_MODE);
-            mode = GuardTransformer.Mode.BRIDGE;
+        String requestedMode = options.getOrDefault("mode", DEFAULT_MODE).trim();
+        boolean patchOnly = PATCH_MODE.equalsIgnoreCase(requestedMode);
+        boolean nativeOnly = NATIVE_MODE.equalsIgnoreCase(requestedMode);
+        boolean skipGuard = patchOnly || nativeOnly;
+        GuardTransformer.Mode mode = null;
+        if (!skipGuard) {
+            try {
+                mode = GuardTransformer.Mode.valueOf(requestedMode.toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                // 写错模式名时也走 bridge：默认必须是“防”，而不是静默不防。
+                AgentLog.warn("unknown mode '" + options.get("mode") + "', falling back to " + DEFAULT_MODE);
+                mode = GuardTransformer.Mode.BRIDGE;
+            }
         }
         Set<String> targets = new LinkedHashSet<>();
-        String requestedTargets = options.get("targets");
-        if (requestedTargets == null || requestedTargets.isBlank()) {
-            targets.addAll(GuardTransformer.defaultTargets());
-        } else {
-            for (String target : requestedTargets.split(",")) {
-                String trimmed = target.trim();
-                if (!trimmed.isEmpty()) {
-                    targets.add(trimmed);
+        if (!skipGuard) {
+            String requestedTargets = options.get("targets");
+            if (requestedTargets == null || requestedTargets.isBlank()) {
+                targets.addAll(GuardTransformer.defaultTargets());
+            } else {
+                for (String target : requestedTargets.split(",")) {
+                    String trimmed = target.trim();
+                    if (!trimmed.isEmpty()) {
+                        targets.add(trimmed);
+                    }
                 }
             }
         }
 
-        AgentLog.info("loaded via " + source + " | mode=" + mode + " | targets=" + targets
+        // native 早附加：与 mode 正交（bridge/probe/guard/patch/native 都可以带它）。
+        // 放在 patchdir 之前，让 helper 尽早开始 attach；不传 nativeattach 时这里什么都不做。
+        // mode=native 未显式给 nativeattach 时默认 auto（"只做 native 早附加"）。
+        String nativeAttach = options.get("nativeattach");
+        if (nativeOnly && (nativeAttach == null || nativeAttach.isBlank())) {
+            nativeAttach = "auto";
+        }
+        NativeEarlyAttach.startIfRequested(nativeAttach, options.get("libOptions"));
+
+        // 加载期补丁：必须在 GuardTransformer 之前注册，这样同一个类若两边都命中，
+        // patchDir 的整类替换先生效。premain 时这里早于任何应用类加载，是"预防"而非"事后恢复"。
+        PatchDirTransformer.LoadResult patchDir = PatchDirTransformer.load(options.get("patchdir"));
+        if (patchDir.transformer() != null) {
+            instrumentation.addTransformer(patchDir.transformer(), true);
+        }
+
+        String modeLabel = patchOnly ? PATCH_MODE.toUpperCase(Locale.ROOT)
+                : nativeOnly ? NATIVE_MODE.toUpperCase(Locale.ROOT) : mode.name();
+        AgentLog.info("loaded via " + source
+                + " | mode=" + modeLabel
+                + " | targets=" + targets
                 // Kept as a log line on purpose: HotSpot has supported retransformation
                 // since Java 6, so this is diagnostics, not a meaningful POC gate.
                 + " | retransformSupported=" + instrumentation.isRetransformClassesSupported()
-                + " | redefineSupported=" + instrumentation.isRedefineClassesSupported());
+                + " | redefineSupported=" + instrumentation.isRedefineClassesSupported()
+                + " | patchEntries=" + patchDir.entries());
+
+        if (skipGuard) {
+            // 无 java 守卫模式（patch / native）：只做加载期替换与 native 早附加，
+            // 不建规则表、不 retransform 守卫目标、不装 watchdog。
+            int retransformed = patchDir.transformer() == null
+                    ? 0 : patchDir.transformer().retransformLoaded(instrumentation);
+            AgentLog.info("ready (" + (patchOnly ? "patch-only" : "native-only")
+                    + ", patchEntries=" + patchDir.entries()
+                    + ", retransformed=" + retransformed + ")");
+            return;
+        }
 
         MappingTable mapping;
         String mappingPath = options.get("mapping");
@@ -154,6 +210,11 @@ public final class StarSwordAgent {
                     retransformed++;
                 }
             }
+        }
+        // 组合模式（bridge/probe/guard + patchdir）：守卫目标之外的 patchDir 类如果已经加载，
+        // 这里补一次 retransform；premain 场景下集合为空，等价于无操作。
+        if (patchDir.transformer() != null) {
+            patchDir.transformer().retransformLoaded(instrumentation);
         }
         if (retransformed == 0) {
             AgentLog.info("no target class loaded yet; the transformer will act when it is defined");
