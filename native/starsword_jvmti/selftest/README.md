@@ -21,6 +21,8 @@
 | `src/starsword/selftest/TamperAgent.java` / `TamperAttachMain.java` / `WatchdogTargetMain.java` | M5 夹具：java agent 模拟"对手覆盖回原始字节"（`mode=retransform` / `mode=redefine`）、外部 loadAgent、长跑目标 JVM |
 | `run-watchdog-selftest.ps1` | M5 端到端：`watchdog` -> tamper 覆盖（retransform / redefineClasses）-> `patch.reapply` 顶回 -> 最终行为仍为补丁值；含 redefine 控制组；`-Injection attach|startup` |
 | `run-verify-selftest.ps1` | M-E 端到端：`baselineDir` + `verify` + `restore` -> tamper 改方法体 -> `verify.drift` -> `restore.done` -> 行为回到基线值；含 `restore=0`/`verify=0`/无基线对照组；`-Injection attach|startup` |
+| `src/starsword/selftest/inv/{A,B,Holder,InvariantTargetMain}.java` | M-E-b 夹具：结构身份对象（A/B）、`Holder`（marker/map/counter）、长跑目标 JVM（打印 BASELINE/STATE，按标记触发篡改/还原） |
+| `run-invariant-selftest.ps1` | M-E-b 端到端：`invariants` 数据文件 + `invariantms` 周期检测 -> `invariant.tick` / `drift` / `recovered` / `error`；含 ok/drift/error/off/badFile 用例；`-Injection attach|startup` |
 
 ## 运行
 
@@ -243,3 +245,37 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-verify-selfte
 
 事件/字段契约见 `../PROTOCOL.md §4.8`；实现机制、检测语义（为什么用 GetBytecodes 而不是整类
 字节 SHA）与实测结论见 `../README.md §11.8 / §13.8 / §15.23-27`。
+
+## M-E-b 结构/事件不变量周期检测
+
+```powershell
+cd native\starsword_jvmti
+# 方式 A（默认，受限沙箱/CI 推荐）：启动期注入（-agentpath，不做跨进程 attach）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-selftest.ps1 -Keep
+# 方式 B：外部 attach（JDK Attach API，正常桌面会话）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-selftest.ps1 -Injection attach -Keep
+# 期望最后一行：SS_JYMTI INVARIANT SELFTEST OK (N checks)
+```
+
+夹具：纯 JDK 合成类 `src/starsword/selftest/inv/{A,B,Holder,InvariantTargetMain}.java`
+（`marker` 声明类型 Object 用于观察运行时类；`map` 预置 2 项；`counter`）。
+目标 JVM 打印 `BASELINE` / 持续 `STATE marker=.. mapSize=.. counter=..`，并按标记文件触发
+**运行期结构篡改**（marker 换成 B / map 加一项 / counter 清零）与还原。
+
+脚本现场生成 6 个不变量声明文件场景（ok / drift / error / badformat / missing；off 不传），
+全部用 `invariants=` + `invariantms=500` 传给 native agent，用例与断言：
+
+1. `ok`：`invariant.start entries=5`、`invariant.tick checks=5 ok=5 drift=0 error=0`
+   （带 `hookCallbacks/patchApplies/watchdogTicks` 健康计数器）、无 drift、进程不崩；
+2. `drift`：篡改后 3 条 `invariant.drift`（`marker.class` `object:...A` -> `object:...B`、
+   `map.size` `2` -> `int:3`、`counter` `7` -> `int:0`，含 `expected/actual/prevActual`），
+   目标 `STATE` 变 B/3/0；还原后 3 条 `invariant.recovered`、tick 回到 `ok=5 drift=0`、
+   STATE 回到 A/2/7；
+3. `error`：一行 probe 引用不存在成员 -> `invariant.error reason=notFound`，同一 tick
+   `ok=3 error=1`（其它行继续），无 drift、进程不崩；
+4. `off`：不传 `invariants` -> `invariant.disabled reason=noFile`（DEBUG）、无 `invariant.tick`；
+5. `badfile-format`：坏格式文件 -> `invariant.disabled reason=badFile skipped=N`、无 tick；
+6. `badfile-missing`：不存在的文件路径 -> `invariant.disabled reason=badFile`、无 tick。
+
+本机实测：`-Injection startup` **73 项检查全绿**；`-Injection attach` **67 项全绿**。
+事件/字段契约见 `../PROTOCOL.md §4.9`；实现机制与实测结论见 `../README.md §11.9 / §13.9 / §15.28-31`。

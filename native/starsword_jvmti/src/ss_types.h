@@ -80,6 +80,17 @@ extern "C" {
 #define SS_VERIFY_MAX_METHODS      200   /* 每个基线类参与方法字节码指纹聚合的方法数上限 */
 #define SS_VERIFY_SHA12_LEN         13   /* sha12 缓冲区（12 hex + NUL） */
 
+/* ---- M-E-b 结构/事件不变量（invariants 数据文件驱动）容量 ----------------- */
+#define SS_INVARIANT_MAX_ENTRIES   128   /* invariants 文件最多条目数 */
+#define SS_INVARIANT_LINE_MAX     4096   /* 单行最长字节数 */
+#define SS_INVARIANT_PROBE_LEN    1024   /* probe 文本最长字节数 */
+#define SS_INVARIANT_NAME_LEN       80   /* 不变量名 / ref 别名长度（含 NUL） */
+#define SS_INVARIANT_VALUE_LEN     320   /* expected/actual 值缓冲（复用 §4.6 值编码，留余量） */
+#define SS_INVARIANT_MAX_REFS       32   /* 当轮命名 ref 表上限（save= 的别名数） */
+#define SS_INVARIANT_MIN_MS        500   /* invariantms= 下限（周期） */
+#define SS_INVARIANT_MAX_MS    3600000   /* invariantms= 上限（1 小时） */
+#define SS_INVARIANT_DEFAULT_MS   2000   /* invariantms= 默认周期 */
+
 /* ---- 日志级别（数值越大越详细） ------------------------------------------ */
 #define SS_LEVEL_ERROR 0
 #define SS_LEVEL_WARN  1
@@ -114,6 +125,8 @@ typedef struct ss_options {
     char baseline_dir[SS_MAX_PATH];                      /* baselineDir=<目录>，默认空 = 关闭（M-E 类字节基线） */
     int  verify_ms;                                      /* verify=<毫秒>，0 = 关闭（默认），非 0 范围 500..3600000 */
     int  restore;                                        /* restore=0|1，检测到 drift 时是否用基线字节恢复，默认 1 */
+    char invariants_file[SS_MAX_PATH];                   /* invariants=<文件>，默认空 = 关闭（M-E-b 结构不变量） */
+    int  invariant_ms;                                   /* invariantms=<毫秒>，0 = 关闭，非 0 范围 500..3600000，默认 2000 */
     int  max_per_class;                                  /* maxPerClass=，每个类名最多写几条，默认 3 */
     int  max_total;                                      /* maxTotal=，hook 采样日志总条数上限，默认 20000 */
     int  selftest;                                       /* selftest=1|0，启动时做 SHA-256 已知向量自测，默认 1 */
@@ -209,6 +222,13 @@ typedef struct ss_agent_state {
     volatile long long verify_restore_failures; /* M-E：restore.fail 次数 */
     volatile long long restore_applied;   /* M-E：hook 里真正用基线字节替换的次数（restore.apply） */
     volatile int verify_thread_started;   /* 1 = verify agent 线程已启动（只启动一次） */
+    volatile long long invariant_entries; /* M-E-b：已加载的不变量条目数 */
+    volatile long long invariant_rounds;  /* M-E-b：不变量检测轮次 */
+    volatile long long invariant_checks;  /* M-E-b：累计执行的不变量检查次数 */
+    volatile long long invariant_drifts;  /* M-E-b：累计 drift 次数（状态翻转） */
+    volatile long long invariant_recovered; /* M-E-b：累计 recovered 次数（drift -> ok） */
+    volatile long long invariant_errors;  /* M-E-b：累计探测错误次数 */
+    volatile int invariant_thread_started; /* 1 = invariant agent 线程已启动（只启动一次） */
     unsigned int caps_class_hook : 1;        /* can_generate_all_class_hook_events */
     unsigned int caps_retransform : 1;       /* can_retransform_classes */
     unsigned int caps_redefine : 1;          /* can_redefine_classes */

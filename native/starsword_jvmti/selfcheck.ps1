@@ -81,6 +81,7 @@ $requiredFiles = @(
     'src/ss_watchdog.h','src/ss_watchdog.c',
     'src/ss_baseline.h','src/ss_baseline.c',
     'src/ss_verify.h',  'src/ss_verify.c',
+    'src/ss_invariant.h','src/ss_invariant.c',
     'src/ss_agent.c',
     'selftest/README.md',
     'selftest/run-m0-selftest.ps1',
@@ -89,6 +90,7 @@ $requiredFiles = @(
     'selftest/run-jniops-selftest.ps1',
     'selftest/run-watchdog-selftest.ps1',
     'selftest/run-verify-selftest.ps1',
+    'selftest/run-invariant-selftest.ps1',
     'selftest/src/starsword/selftest/DummyMain.java',
     'selftest/src/starsword/selftest/Sample.java',
     'selftest/src/starsword/selftest/SampleAux.java',
@@ -99,6 +101,10 @@ $requiredFiles = @(
     'selftest/src/starsword/selftest/TamperAgent.java',
     'selftest/src/starsword/selftest/TamperAttachMain.java',
     'selftest/src/starsword/selftest/WatchdogTargetMain.java',
+    'selftest/src/starsword/selftest/inv/A.java',
+    'selftest/src/starsword/selftest/inv/B.java',
+    'selftest/src/starsword/selftest/inv/Holder.java',
+    'selftest/src/starsword/selftest/inv/InvariantTargetMain.java',
     'selftest/run-m2-selftest.ps1'
 )
 $missing = @()
@@ -134,7 +140,8 @@ $textFiles = @('CMakeLists.txt', 'README.md', 'PROTOCOL.md', 'build-win.ps1', 'b
     'selfcheck.ps1', 'selftest/README.md', 'selftest/run-m0-selftest.ps1',
     'selftest/run-m2-selftest.ps1', 'selftest/run-dump-selftest.ps1',
     'selftest/run-check-selftest.ps1', 'selftest/run-jniops-selftest.ps1',
-    'selftest/run-watchdog-selftest.ps1', 'selftest/run-verify-selftest.ps1')
+    'selftest/run-watchdog-selftest.ps1', 'selftest/run-verify-selftest.ps1',
+    'selftest/run-invariant-selftest.ps1')
 foreach ($rel in $textFiles) {
     $null = Read-TextStrict $rel
 }
@@ -527,7 +534,7 @@ Check ($protocol -match 'hook\.count') 'PROTOCOL 记录 hook.count（未配置�
 Check ($hText['ss_types.h'] -match '"0\.3\.0-me"') 'ss_types.h 版本号与 PROTOCOL 一致'
 
 # 日志事件名与 PROTOCOL 交叉核对（新增 event 必须写进 PROTOCOL，否则解析器会漏）
-$eventMatches = [regex]::Matches($cAll, '"(?<ev>(?:agent|options|sha256|patch|caps|event|hook|log|classes|retransform|m1|vm|dump|check|jniops|watchdog|baseline|verify|restore)\.[a-z0-9._-]+)"')
+$eventMatches = [regex]::Matches($cAll, '"(?<ev>(?:agent|options|sha256|patch|caps|event|hook|log|classes|retransform|m1|vm|dump|check|jniops|watchdog|baseline|verify|restore|invariant)\.[a-z0-9._-]+)"')
 $events = @($eventMatches | ForEach-Object { $_.Groups['ev'].Value } | Sort-Object -Unique)
 Check ($events.Count -ge 20) ("提取到 {0} 个日志 event 名（>=20）" -f $events.Count)
 $missingEvents = @()
@@ -929,6 +936,90 @@ Check ($readme -match 'M-E' -and $readme -match 'baselineDir' -and $readme -matc
 Check ($readme -match 'SS_JYMTI VERIFY SELFTEST OK') 'README 说明 VERIFY 真实联调期望输出'
 Check ($readme -match '11\.8 M-E') 'README 有 M-E 专门章节（§11.8）'
 Check ($selfTestReadmeText -match 'M-E' -and $selfTestReadmeText -match 'verify\.drift' -and $selfTestReadmeText -match 'restore\.done') 'selftest/README 说明 M-E 用例与断言'
+
+# ===========================================================================
+# 11.9 M-E-b 结构/事件不变量周期检测 静态契约
+# ===========================================================================
+$invText = $cText['ss_invariant.c']
+if ($null -eq $invText) { $invText = '' }
+$invHeader = $hText['ss_invariant.h']
+if ($null -eq $invHeader) { $invHeader = '' }
+$runInv = Read-Text 'selftest/run-invariant-selftest.ps1'
+if ($null -eq $runInv) { $runInv = '' }
+$invTarget = Read-Text 'selftest/src/starsword/selftest/inv/InvariantTargetMain.java'
+if ($null -eq $invTarget) { $invTarget = '' }
+$invHolder = Read-Text 'selftest/src/starsword/selftest/inv/Holder.java'
+if ($null -eq $invHolder) { $invHolder = '' }
+
+# --- 模块与 options ---
+Check (($invText + $invHeader) -match 'ss_invariant_init') 'ss_invariant 提供 ss_invariant_init（初始化期加载）'
+Check (($invText + $invHeader) -match 'ss_invariant_start') 'ss_invariant 提供 ss_invariant_start（agent post-init 调用）'
+Check (($invText + $invHeader) -match 'ss_invariant_done') 'ss_invariant 提供 ss_invariant_done（卸载汇总）'
+Check ($optText -match 'SS_KEY_INVARIANTS' -and $optText -match 'SS_KEY_INVARIANTMS') 'options 解析 invariants/invariantms'
+Check ($optText -match '"invariants"' -and $optText -match '"invariantms"') 'options key 名 invariants/invariantms 与 PROTOCOL/脚本一致'
+Check ($optText -match 'opts->invariant_ms = SS_INVARIANT_DEFAULT_MS') 'invariantms 默认 2000ms（SS_INVARIANT_DEFAULT_MS）'
+Check ($optText -match 'SS_INVARIANT_MIN_MS' -and $optText -match 'SS_INVARIANT_MAX_MS') 'invariantms 范围钳制 500..3600000'
+Check ($typesText -match 'invariants_file' -and $typesText -match 'invariant_ms') 'ss_types 定义 invariants_file/invariant_ms options 字段'
+Check ($typesText -match 'SS_INVARIANT_MAX_ENTRIES' -and $typesText -match 'SS_INVARIANT_MAX_REFS') 'ss_types 定义不变量条目/ref 表上限'
+Check ($cAll -match 'ss_invariant_init\(g_ss_opts\.invariants_file\)') 'agent 初始化期加载 invariants 文件'
+Check ($cAll -match 'ss_invariant_start\(g_ss\.jvmti\)') 'agent 在 post-init 阶段启动 invariant 线程'
+Check ($cAll -match 'ss_invariant_done\(\)') 'agent 在卸载路径汇总 invariant 计数'
+Check ($cAll -match 'invariantEntries=%d' -and $cAll -match 'invariantMs=%d') 'agent.ready 带 invariantEntries/invariantMs 状态'
+Check ($typesText -match 'invariant_rounds' -and $typesText -match 'invariant_drifts' -and $typesText -match 'invariant_thread_started') 'ss_agent_state 含 M-E-b 计数器'
+
+# --- 文件解析 / probe / matcher ---
+Check ($invText -match 'invariant\.config' -and $invText -match 'invariant\.limit') '不变量文件解析事件 invariant.config/invariant.limit 已实现'
+Check ($invText -match 'save_alias' -and $invText -match '"save"' -and $invText -match '"ref:"') 'probe 支持 save=<别名> / ref:<别名> 跨行引用'
+Check ($invText -match 'getstaticfield' -and $invText -match 'getinstancefield' -and $invText -match 'callstatic' -and $invText -match 'callinstance') 'probe 复用 §4.6 的四类只读 op'
+Check ($invText -match 'set\*|badProbe') '写操作/非法 probe 记 badProbe（只读探测）'
+foreach ($m in @('equals', 'notequals', 'contains', 'notcontains', 'present', 'absent', 'regex')) {
+    Check ($invText -match ('"' + $m + '"')) ("matcher 支持 {0}" -f $m)
+}
+Check ($invText -match 'ss_inv_regex' -and $invText -match 'cls_start' -and $invText -match '\\d') 'regex matcher 实现受限正则（字面量/量词/字符类/\\d 等）'
+Check ($invText -match 'SS_INV_M_EQUALS' -and $invText -match 'SS_INV_M_NOT_EQUALS') 'NOT_* matcher 与正向 matcher 分离（避免递归取反）'
+Check ($invText -match 'object:%s' -and $invText -match 'string:%s' -and $invText -match '"null"') 'actual 值编码与 §4.6 一致（object:/string:/null）'
+Check ($invText -match 'GetLoadedClasses' -and $invText -match 'GetClassSignature') 'invariant 用 GetLoadedClasses + GetClassSignature 找类'
+Check ($invText -match 'PushLocalFrame' -and $invText -match 'PopLocalFrame') '当轮对象引用用 JNI 局部引用帧管理'
+Check ($invText -match 'ExceptionClear' -or $invText -match 'ss_inv_capture_exception') 'JNI 异常一律捕获清除（不崩 JVM）'
+Check ($invText -match 'invariant\.error' -and $invText -match 'notFound' -and $invText -match 'refInvalid' -and $invText -match 'badProbe') 'invariant.error 覆盖 notFound/refInvalid/badProbe 等原因'
+
+# --- 线程 / 事件 / 刷新策略 ---
+Check ($invText -match 'RunAgentThread') 'invariant 用 JVMTI RunAgentThread 起常驻 agent 线程'
+Check ($invText -match 'ss_sleep_ms') 'invariant 周期睡眠（不持锁）'
+Check ($invText -match 'shutting_down') 'invariant 线程在 VM 退出（shutting_down）时退出'
+Check ($invText -notmatch 'SuspendThread|StopThread|RedefineClasses\s*\(') 'invariant 不使用 SuspendThread/StopThread/RedefineClasses'
+foreach ($ev in @('invariant.disabled', 'invariant.start', 'invariant.tick', 'invariant.drift', 'invariant.recovered', 'invariant.error', 'invariant.done')) {
+    Check ($invText -match ('"' + [regex]::Escape($ev) + '"')) ("不变量事件 {0} 已实现" -f $ev)
+}
+Check ($invText -match 'invariant\.tick' -and $invText -match 'hookCallbacks=%lld' -and $invText -match 'patchApplies=%lld' -and $invText -match 'watchdogTicks=%lld') 'invariant.tick 带健康计数器（hookCallbacks/patchApplies/watchdogTicks）'
+Check ($invText -match 'SS_INV_ST_DRIFT' -and $invText -match 'e->state != SS_INV_ST_DRIFT') 'drift 只在状态翻转时记（避免每轮刷屏）'
+Check ($invText -match 'prev_actual' -and $invText -match 'prevActual=%s') 'drift/recovered 报告 prevActual（上一轮实际值）'
+Check ($invText -match 'g_ss_opts\.invariant_ms') '线程周期来自 invariantms option'
+
+# --- selftest 脚本 / 夹具 ---
+Check ($runInv -match 'Start-Process') 'INVARIANT 联调用 Start-Process 起外部进程'
+Check ($runInv -match 'invariants=' -and $runInv -match 'invariantms=') 'INVARIANT 联调把 invariants=/invariantms= 传给 agent'
+Check ($runInv -match 'invariant\.drift' -and $runInv -match 'invariant\.recovered') 'INVARIANT 联调断言 drift 与 recovered'
+Check ($runInv -match 'invariant\.error' -and $runInv -match 'reason=notFound') 'INVARIANT 联调断言 error（不存在成员）'
+Check ($runInv -match 'invariant\.disabled' -and $runInv -match 'noFile' -and $runInv -match 'badFile') 'INVARIANT 联调断言 off/badFile 关闭路径'
+Check ($runInv -match 'invariant\.tick' -and $runInv -match 'hookCallbacks=' -and $runInv -match 'watchdogTicks=') 'INVARIANT 联调断言 tick 健康计数器'
+Check ($runInv -match 'SS_JYMTI INVARIANT SELFTEST OK') 'INVARIANT 脚本输出 SS_JYMTI INVARIANT SELFTEST OK'
+Check ($runInv -match 'Injection' -and $runInv -match 'startup' -and $runInv -match 'agentpath') 'INVARIANT 联调支持 -Injection startup（-agentpath 启动期注入）'
+Check ($runInv -match 'MUTATED' -and $runInv -match 'RESTORED' -and $runInv -match 'BASELINE') 'INVARIANT 联调有目标侧 BASELINE/MUTATED/RESTORED 断言'
+Check ($invTarget -match 'BASELINE' -and $invTarget -match 'MUTATED' -and $invTarget -match 'RESTORED' -and $invTarget -match 'STATE ') 'InvariantTargetMain 打印 BASELINE/STATE/MUTATED/RESTORED'
+Check ($invHolder -match 'marker' -and $invHolder -match 'map' -and $invHolder -match 'counter') 'Holder 夹具含 marker/map/counter 三个不变量目标'
+Check ($runInv -match "'ok'" -and $runInv -match "'drift'" -and $runInv -match "'error'" -and $runInv -match "'off'" -and $runInv -match 'badfile') 'INVARIANT 联调含 ok/drift/error/off/badfile 用例'
+
+# --- 文档契约 ---
+Check ($protocol -match '4\.9 结构/事件不变量') 'PROTOCOL 记录 M-E-b 契约（§4.9）'
+Check ($protocol -match 'invariants' -and $protocol -match 'invariantms') 'PROTOCOL options 表含 invariants/invariantms'
+foreach ($ev in @('invariant.disabled', 'invariant.start', 'invariant.tick', 'invariant.drift', 'invariant.recovered', 'invariant.error', 'invariant.done')) {
+    Check ($protocol -match [regex]::Escape($ev)) ("PROTOCOL 事件表含 {0}" -f $ev)
+}
+Check ($readme -match 'M-E-b' -and $readme -match 'invariants' -and $readme -match 'invariant\.drift' -and $readme -match 'invariant\.recovered') 'README 说明 M-E-b（invariants/invariantms/事件）'
+Check ($readme -match '11\.9 M-E-b') 'README 有 M-E-b 专门章节（§11.9）'
+Check ($readme -match 'SS_JYMTI INVARIANT SELFTEST OK') 'README 说明 INVARIANT 真实联调期望输出'
+Check ($selfTestReadmeText -match 'M-E-b' -and $selfTestReadmeText -match 'invariant\.drift' -and $selfTestReadmeText -match 'invariant\.recovered') 'selftest/README 说明 M-E-b 用例与断言'
 
 # ===========================================================================
 # 汇总

@@ -39,6 +39,8 @@ enum ss_opt_key {
     SS_KEY_BASELINEDIR,
     SS_KEY_VERIFY,
     SS_KEY_RESTORE,
+    SS_KEY_INVARIANTS,
+    SS_KEY_INVARIANTMS,
     SS_KEY_COUNT
 };
 
@@ -48,7 +50,8 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "maxperclass", "maxtotal", "selftest", "checkclasses", "checkdelay",
     "jniops", "jnioplayat", "jniopswaitclass", "jniopstries", "jniopsinterval",
     "jniopsrepeat", "jniopsrepeatcount",
-    "watchdog", "baselinedir", "verify", "restore"
+    "watchdog", "baselinedir", "verify", "restore",
+    "invariants", "invariantms"
 };
 
 /* 把 raw 值两侧的成对双引号去掉（agent options 不是 shell 命令行，但 attach 器可能带引号） */
@@ -144,6 +147,13 @@ void ss_options_defaults(ss_options *opts)
     opts->baseline_dir[0] = '\0';
     opts->verify_ms = 0;
     opts->restore = 1;
+
+    /*
+     * M-E-b 结构/事件不变量默认**关闭**：invariants= 为空 = 不读不变量文件、不起检测线程。
+     * invariantms= 只在 invariants 非空时有意义：默认 2000ms，0 = 关闭，非 0 范围 500..3600000。
+     */
+    opts->invariants_file[0] = '\0';
+    opts->invariant_ms = SS_INVARIANT_DEFAULT_MS;
 }
 
 static void ss_opt_record_unknown(ss_options *opts, const char *key)
@@ -451,6 +461,20 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
         break;
     case SS_KEY_RESTORE:
         opts->restore = ss_parse_bool(value, opts->restore);
+        break;
+    case SS_KEY_INVARIANTS:
+        /* 运行者本地不变量数据文件；空值等价于关闭 */
+        ss_strlcpy(opts->invariants_file, value, sizeof(opts->invariants_file));
+        break;
+    case SS_KEY_INVARIANTMS:
+        /* 毫秒，0（关）或 500..3600000；非 0 但过小时钳到下限 */
+        {
+            int im = ss_parse_int(value, opts->invariant_ms, 0, SS_INVARIANT_MAX_MS);
+            if (im > 0 && im < SS_INVARIANT_MIN_MS) {
+                im = SS_INVARIANT_MIN_MS;
+            }
+            opts->invariant_ms = im;
+        }
         break;
     default:
         break;

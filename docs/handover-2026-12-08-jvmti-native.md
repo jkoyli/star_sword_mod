@@ -219,8 +219,9 @@ spec 行：internalName TAB kind(boolean|int) TAB value TAB methodName TAB metho
 ## 5. 一键回归（本机，全部 exit 0；数字是当前基线）
 
 > **2026-12-09 晚 最终基线**（本机，Lead 在 danger-full-access 会话实测）：
-> attach **145** / patch **1935** / selfcheck **421** / M0 **19** / M2 **40** / dump **24** / check **11** /
-> jniops **66** / watchdog **92**（5 用例，attach 与 startup 两种注入模式均 92）/ **verify(M-E-a) 77**（4 用例，两种注入模式）。
+> attach **145** / patch **1935** / selfcheck **493** / M0 **19** / M2 **40** / dump **24** / check **11** /
+> jniops **66** / watchdog **92**（5 用例，attach 与 startup 两种注入模式均 92）/ **verify(M-E-a) 77**（4 用例）/
+> **invariant(M-E-b) 73**（6 用例，两种注入模式）。DLL 当前 **180,704 B**（sha `db7624…`，协议 0.3.0-me 含 M-E-b）。
 > 跨进程用例（attach / `--wait-target` / 真机）在**受限于 attach 的上下文**（含部分子代理会话）仍会失败
 > （`VirtualMachine.attach` 拒绝访问、`list()` 恒空）——这是环境限制，不是代码回归；在 unrestricted 会话可全绿。
 > （旧稿数字：attach 78/95、patch 1866、selfcheck 330/344/356、jniops 45、watchdog 32。）
@@ -233,14 +234,15 @@ spec 行：internalName TAB kind(boolean|int) TAB value TAB methodName TAB metho
 ```powershell
 cmd /c tools\jvmti-attach\build.cmd                                                      # ATTACH SELFTEST OK（145 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1            # PATCH SELFTEST OK（1935 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1 # SS_JYMTI SELFCHECK OK（421 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1 # SS_JYMTI SELFCHECK OK（493 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m0-selftest.ps1     # M0（19 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m2-selftest.ps1     # M2（40 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-dump-selftest.ps1   # DUMP（24 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-check-selftest.ps1  # CHECK（11 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-jniops-selftest.ps1 # JNIOPS（66 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1 # WATCHDOG（92 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1  # M-E（77 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1  # M-E-a（77 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1 # M-E-b（73 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest.ps1      # AGENT CHANNEL SELFTEST OK（含 hybrid/extraction/dist jar）
 # 构建 + 分发产物（DLL 自动内嵌，输出 dist/<ver>.JAR + .sha256）：
 $env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'; .\gradlew.bat distJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle
@@ -1213,10 +1215,11 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
 
 ```powershell
 git status --short
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1            # 421 项
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1            # 493 项
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1 # 92 项
 cmd /c tools\jvmti-attach\build.cmd                                                                 # 145 项（需可 attach 的上下文）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1   # M-E（77 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1   # M-E-a（77 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1 # M-E-b（73 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1                      # 1935 项
 # 客户端（需 unrestricted；pwsh 管道禁止，用文件重定向）：
 # -Scenario adversary -AdversaryJarRegex '<runner-regex>' -ExtraJvmArgs "-DPig2.hukkatsu=true" ...
@@ -1351,3 +1354,65 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
 1. **对手继续升级时**：按 §16.2 工作流，零代码改动回归（建议把"对手版本 + 对应 patchdir sha"记入运行者 runbook）。
 2. M-E-b（结构/事件不变量）与 A1–A3（§8.4 双通道）仍是后续主线。
 3. 用户人工验收项不变：对手开 + 2.3.30，进世界星辉剑打 Flashfur 验断根。
+---
+
+## 17. 2026-12-09 深夜（接 §16）· M-E-b 完成：结构/事件不变量基线化 + 周期检测 ✅
+
+> 目标（§12.6 M-E / §15.5-2）：native agent 周期检测"结构身份 / 事件注册规模 / 健康计数器"，**只检测不恢复**；
+> 运行者 TSV 声明、代码零目标名。协议 **v0.3.0-me** 扩展（本轮 DLL **180,704 B** / sha `db7624…`）。
+
+### 17.1 契约（PROTOCOL §4.9）
+
+- options：`invariants=<file>`（运行者本地 TSV，缺省关）+ `invariantms=<ms>`（0=关；500..3600000；默认 2000）。
+- 文件：每行 `name <TAB> probe <TAB> matcher <TAB> expected [<TAB> flags(once)]`；
+  probe 复用 §4.6 **只读 op**（`getstaticfield/getinstancefield/callstatic/callinstance`，`key=value` + `save=/ref:` 跨行引用）；
+  matcher：`equals/notEquals/contains/notContains/present/absent/regex`（受限正则）；
+  actual 编码同 §4.6（`object:<运行时类名>` 即结构身份判据）。
+- 事件：`invariant.disabled|config|limit|start|tick|drift|recovered|error|done`；**稳定轮 tick 为 DEBUG 级**
+  （首轮/有 drift/error 时 INFO），drift/recovered/error 只在状态翻转时记；tick 带健康计数器
+  （hookCallbacks/patchApplies/watchdogTicks）。
+- 自测：`run-invariant-selftest.ps1` **73 项**（6 用例：ok/drift/error/off/badfile×2，`-Injection startup|attach`）；
+  `selfcheck.ps1` **493 项**（+72）。
+
+### 17.2 客户端实机验证（2.8.3，env premain + native 早附加）
+
+- **正例（+patchdir-283）**：9 条不变量（结构身份 5 + 事件 3 + 服务规模 1）**全程无结构性 drift**；
+  仅 `service_lookup_class` 在 ModLauncher 未填充期有 1 次 `null → HashMap` 瞬态 drift 并 `recovered`（时序噪声）。
+  Entity=184,256（剥离已关闭）。
+- **反例（不给 patchdir）**：**第 7 轮（约 +14 s）即检测到对手结构劫持**：
+  - `invariant.drift round=7 name=launch_plugins_class expected=object:cpw.mods.modlauncher.LaunchPluginHandler
+    actual=object:kakiku.pig2mod.xform.MyLaunchPluginHandler prevActual=object:cpw.mods.modlauncher.LaunchPluginHandler`
+  - `invariant.drift round=7 name=service_lookup_size expected=4 actual=int:3`
+  - 持续到 round 96–98（`ok=7 drift=2 error=0`；`hookCallbacks` 持续增长）；Entity=156,806（被剥离，与 drift 一致）。
+- 标定值（运行者数据）：`serviceLookup.size=4`；`EventBus.listeners.size` 启动期增长、稳态约 73–109（不适合固定 equals，
+  用 `regex ^int:[1-9][0-9]+$` 断言"事件注册表仍非空/规模大"）。
+- 运行者不变量文件：`_research/06-工具与代码/jvmti-对抗验收/M-Eb-invariants-283.tsv`
+  （运行时副本 `C:\mcv\client\e2pp\data\meb-invariants.tsv`；ASCII 路径避免 config 编码坑）。
+- 证据：`_research/04-证据/logs/2026-12-09-客户端-M-E-b-不变量检测.md`；
+  会话 `C:\mcv\client\evidence\20261209-meb-positive-b\`、`…-meb-negative\`、`…-meb-calib2\`。
+
+### 17.3 已知限制（README §15.28–31 / PROTOCOL §4.9）
+
+1. 只检测不恢复（恢复 = M-E-a 类字节路径；**结构/事件恢复 = M-E-c 候选**）；
+2. 首轮目标类未加载会先记 `invariant.error reason=notFound`（随后自动转 ok，无需重 attach）；
+3. 启动早期个别行瞬态 `null` drift + `recovered`（时序噪声，非故障）；
+4. 稳定轮 tick 为 DEBUG 级，需要每轮汇总时 `loglevel=debug`；
+5. actual 缓冲 320B 截断；`object:` 只给运行时类名；regex 受限子集；probe 只读；
+6. 事件精确计数跨会话不稳定 → 用正则/相对判据；"某具体事件监听数"需先经 MC 类加载器取事件 Class（本轮未启用）。
+
+### 17.4 本轮产物与基线
+
+- DLL：**180,704 B** / sha256 `db7624…f47`（0.3.0-me，含 M-E-b）。
+- dist 重建：`dist/star_sword_mod-2.3.30.JAR` = **2,275,998 B** / jar sha `45fd5cf6…` / 内嵌 DLL `db7624…`；
+  `dist/star_sword_mod-2.3.30.sha256` 已更新。
+- 全量离线回归（新 DLL）：selfcheck **493** / invariant **73** / verify 77 / watchdog 92 / m0 19 / m2 40 /
+  dump 24 / check 11 / jniops 66 / attach 145（先前实测）全绿。
+- 现场已恢复：客户端未运行；mods 恢复（2.8.2 `.bak`、2.8.3 启用、star_sword 2.3.30.JAR）；
+  临时 `config/star_sword/agent.properties` 与 `config/star_sword/premain/` 已清理。
+
+### 17.5 下一轮
+
+1. **M-E-c（可选）**：结构/事件 drift 的自动恢复（复用 M-E-a restore 思路 + jniops set 原语；结构恢复需谨慎）；
+2. **A1–A3** native 攻击面（§8.4 双通道）仍是主线；
+3. 综合演练：找机会开 `patchdir + verify + watchdog + invariants` 一起跑长会话（30 min），观察开销/误报；
+4. 用户人工验收项不变（星辉剑打 Flashfur 断根观感）。

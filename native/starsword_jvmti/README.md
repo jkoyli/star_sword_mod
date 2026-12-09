@@ -185,6 +185,8 @@ java -agentpath:<绝对路径>/starsword_jvmti.dll=<options> ...
 | `baselineDir` | **空** | M-E：类字节基线目录（`manifest.tsv` + `<点号内部名>.class`）；空 = 不加载基线、行为不变；见 §11.8 |
 | `verify` | `0` | M-E：周期完整性检测间隔毫秒（`0` 或 `500..3600000`）；0 = 不创建检测线程、行为不变 |
 | `restore` | `1` | M-E：检测到 drift 时是否用基线整类字节自动恢复；`0` = 只检测不恢复（对照/取证模式） |
+| `invariants` | **空** | M-E-b：结构/事件不变量数据文件（运行者本地 TSV，4~5 列）；空 = 不读文件、不起检测线程、行为不变；见 §11.9 |
+| `invariantms` | `2000` | M-E-b：不变量周期检测间隔毫秒（`0` = 关闭；非 0 范围 `500..3600000`） |
 
 示例（中性占位符）：
 
@@ -197,6 +199,7 @@ jniops=C:\tmp\spec\jniops.tsv,jniopsAt=10
 jniops=C:\tmp\spec\jniops.tsv,jniopsAt=2,jniopsRepeat=2000,jniopsRepeatCount=4
 patchDir=C:\tmp\spec,watchdog=2000
 baselineDir=C:\tmp\baseline,verify=1000,restore=1
+invariants=C:\tmp\spec\invariants.tsv,invariantms=2000
 ```
 
 ## 9. 运行行为与时序（一次 attach）
@@ -227,7 +230,11 @@ baselineDir=C:\tmp\baseline,verify=1000,restore=1
 11. `verify` 线程每 `verify` 毫秒枚举已加载类，对 `baselineDir` 声明的类做 `GetBytecodes`
     方法字节码指纹比对（首次探测记 `verify.capture`，之后不一致记 `verify.drift`）；
     `restore=1` 时对 drift 类 `RetransformClasses`（`restore.start`），hook 用基线整类字节顶回
-    （`restore.apply`），线程随后记 `restore.done`/`restore.fail`。
+    （`restore.apply`），线程随后记 `restore.done`/`restore.fail`；
+12. `invariantms` 线程每 `invariantms` 毫秒按 `invariants` 文件逐行执行只读 probe
+    （`GetLoadedClasses` 一次快照 + JNI 字段读/方法调用，支持 `save=`/`ref:` 跨行引用），
+    用 matcher 比对并记 `invariant.tick`；状态翻转时记 `invariant.drift` / `invariant.recovered`，
+    单行失败记 `invariant.error` 后继续。
 
 > **时序要点（M0 实测）**：`ClassFileLoadHook` 只对 hook **注册之后**发生的类加载/retransform 生效。
 > 若目标类在 attach 之前已加载，需用 `retransform=<类名>` 主动触发一次；或等运行期新类加载。
@@ -454,6 +461,75 @@ STATE GUARD allow=false limit=1 untouched=5   # 恢复后
 - 与 M5 可同时开启：patchdir 命中的类由 `patch.reapply` 负责，基线检测对其跳过
   （`verify.skip reason=patchManaged`），避免两套字节互顶；
 - 契约见 [PROTOCOL.md §4.8](PROTOCOL.md)。
+
+## 11.9 M-E-b：结构/事件不变量周期检测（invariants / invariantms）
+
+> 交接文档 §12.6 M-E 的"检测"部分：**只检测、不恢复**（类字节恢复由 §11.8 的 M-E-a 负责，
+> Win32 外部窗口不做）。把"运行期结构身份 / 对象成员 / 事件与计数状态"变成**运行者声明的
+> 数据文件**，由 native agent 周期核对。代码零目标名：所有目标/期望值都来自运行者本地文件。
+
+**不变量文件（UTF-8 TSV，`#` 整行注释、空行忽略，每行 4~5 列）：**
+
+```text
+name <TAB> probe <TAB> matcher <TAB> expected [<TAB> flags]
+```
+
+- `probe` 复用 §4.6 jniops 的**单条只读操作**语法：`getstaticfield` / `getinstancefield` /
+  `callstatic` / `callinstance`，参数用 `key=value`（`class=`、`name=ref:<别名>`、`member=`、
+  `desc=`、`a0..a7=`）；`save=<别名>` 把本行对象结果命名，后续行可 `ref:<别名>` 引用
+  ⇒ "先取 static 对象、再读它的成员/运行时类"可以跨行表达；
+- `matcher`：`equals` / `notEquals` / `contains` / `notContains` / `present` / `absent` / `regex`
+  （`regex` 是受限正则：字面量 `.` `*` `+` `?` `^` `$`、字符类 `[...]`、`\d \w \s` 等；
+  不支持分组/选择）；
+- `actual` 值编码与 §4.6 完全一致：`int:N`、`bool:true`、`string:<内容>`、
+  **`object:<点号运行时类名>`**（结构身份判据就靠它）、`null`、`none`；
+- `flags` 可选 `once`：该行只在第 1 轮检查一次。
+
+示例（中性占位符）：
+
+```text
+marker.class    getstaticfield class=com.example.Holder member=marker desc=Ljava/lang/Object; save=marker    equals    object:com.example.Impl
+marker.identity callstatic class=java.lang.System member=identityHashCode desc=(Ljava/lang/Object;)I a0=ref:marker    regex     ^int:[0-9]+$
+map.object      getstaticfield class=com.example.Holder member=map desc=Ljava/util/HashMap; save=map    present
+map.size        callinstance name=ref:map member=size desc=()I    equals    2
+counter         getstaticfield class=com.example.Holder member=counter desc=I    equals    7
+```
+
+**实现分工（与 M-E-a 一致的三层结构）：**
+
+1. `ss_invariant.c` 初始化期解析文件（纯文件 IO，条目 ≤128）；解析失败只记
+   `invariant.error round=0 reason=badProbe` 并跳过该行；全部失败 -> `invariant.disabled reason=badFile`；
+2. post-init 用 `RunAgentThread` 起常驻线程，每 `invariantms` 毫秒一轮（与 verify/watchdog/jniops
+   线程互不阻塞）：`GetLoadedClasses` 一次类快照 -> 逐行 probe（`save=` 建当轮 ref 表，对象用
+   JNI 局部引用保存、轮末统一释放）-> matcher 比对 -> `invariant.tick`；
+3. 状态机 `unknown -> ok/drift/error`，**只在状态翻转时**记 `invariant.drift` /
+   `invariant.recovered`（避免每轮刷屏）；`invariant.error` 连续失败只在首次翻转记；
+   `invariant.tick` 带健康计数器 `hookCallbacks` / `patchApplies` / `watchdogTicks`。
+
+**实测（`selftest/run-invariant-selftest.ps1`；`-Injection startup` 73 项、`-Injection attach` 67 项全绿）**：
+
+```text
+event=invariant.config file=<...>/ok.tsv entries=5 skipped=0
+event=invariant.start entries=5 intervalMs=500 mode=RunAgentThread
+event=invariant.tick round=2 intervalMs=500 checks=5 ok=5 drift=0 error=0 recovered=0 tookMs=0 hookCallbacks=274 patchApplies=0 watchdogTicks=0 loadedTotal=813
+event=invariant.drift round=3 name=marker.class expected=object:starsword.selftest.inv.A actual=object:starsword.selftest.inv.B prevActual=object:starsword.selftest.inv.A line=1
+event=invariant.drift round=3 name=map.size expected=2 actual=int:3 prevActual=int:2 line=4
+event=invariant.drift round=3 name=counter expected=7 actual=int:0 prevActual=int:7 line=5
+event=invariant.recovered round=4 name=marker.class actual=object:starsword.selftest.inv.A prevActual=object:starsword.selftest.inv.B
+# 目标侧（模拟外部结构篡改 -> 还原）
+BASELINE marker=starsword.selftest.inv.A mapSize=2 counter=7
+MUTATED marker=starsword.selftest.inv.B mapSize=3 counter=0
+RESTORED marker=starsword.selftest.inv.A mapSize=2 counter=7
+```
+
+- 默认 `invariants` 空 / `invariantms=0` -> `invariant.disabled`（DEBUG），**不读文件、不建线程，
+  行为与 M5 一致**；
+- 与 M-E-a 互补：M-E-a 看**类字节**（方法字节码指纹），M-E-b 看**对象/字段/方法返回值**层面的
+  结构不变量；两者可同时开启（互不共享状态）；
+- 已知边界：检测的是"每轮探测时的当前值"；`object:` 只给运行时类名（身份稳定性用
+  `System.identityHashCode` 类探针 + `regex`/`equals`）；只读探测（`set*` 记 `badProbe`）；
+  首轮目标类未加载时会先记一次 `invariant.error reason=notFound`，类加载后自动转 ok/drift；
+- 契约见 [PROTOCOL.md §4.9](PROTOCOL.md)。
 
 ## 12. 线程安全与热路径纪律
 
@@ -744,6 +820,43 @@ RESULT GUARD allow=false limit=1 untouched=5     # 初次加载 = 基线值
 STATE  GUARD allow=false limit=1 untouched=5     # tamper -> drift -> restore 后回到基线值
 ```
 
+### 13.9 M-E-b 端到端（结构/事件不变量：invariants + invariantms -> tick/drift/recovered/error）
+
+```powershell
+# 方式 A（默认，受限沙箱/CI 推荐）：启动期注入（-agentpath，不做跨进程 attach）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-selftest.ps1 -Keep
+
+# 方式 B：外部 attach（JDK Attach API；正常桌面会话）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-selftest.ps1 -Injection attach -Keep
+# 期望最后一行：SS_JYMTI INVARIANT SELFTEST OK (N checks)
+```
+
+脚本做的事：编译纯 JDK 合成夹具 `selftest/src/starsword/selftest/inv/`
+（`A`/`B` 两个类型、`Holder.marker` 声明类型 Object + `Holder.map` 预置 2 项 + `Holder.counter`
++ `InvariantTargetMain`）-> 在临时目录生成 5 个不变量声明文件（ok/drift/error/badformat + 一个
+不存在的路径）-> 起目标 JVM 并加载 `Holder`、打印 `BASELINE`/持续 `STATE` -> 由标记文件触发
+**运行期结构篡改**（marker 换成 B 实例 / map 加一项 / counter 清零）与还原 -> 断言：
+
+| 用例 | 配置 | 断言要点 |
+| --- | --- | --- |
+| `ok` | invariants=ok.tsv + invariantms=500 | `invariant.start entries=5`、`invariant.tick checks=5 ok=5 drift=0 error=0`、tick 带 `hookCallbacks/patchApplies/watchdogTicks` 健康计数器、无 `invariant.drift`、目标未崩溃 |
+| `drift` | invariants=drift.tsv + invariantms=500，先篡改再还原 | 3 条 `invariant.drift`（`marker.class` A->B、`map.size` 2->int:3、`counter` 7->int:0，含 `expected/actual/prevActual`）；目标 STATE 变 B/3/0；还原后 3 条 `invariant.recovered`、tick 回到 `ok=5 drift=0`、STATE 回到 A/2/7 |
+| `error` | invariants=error.tsv（一行引用不存在成员） | `invariant.error reason=notFound`；同一 tick `ok=3 error=1`（其它行继续）；无 drift；进程不崩 |
+| `off` | 不传 invariants | `invariant.disabled reason=noFile`（DEBUG）；无 `invariant.tick`；行为不变、进程不崩 |
+| `badfile-format` | 内容是坏格式的 invariants 文件 | `invariant.disabled reason=badFile skipped=N`；无 tick；进程不崩 |
+| `badfile-missing` | 不存在的 invariants 路径 | `invariant.disabled reason=badFile`；无 tick；进程不崩 |
+
+本机实测：`-Injection startup` **73 项检查全绿**；`-Injection attach` **67 项全绿**（attach 少了
+startup 专属断言）。key 日志：
+
+```text
+event=invariant.config file=<...>/ok.tsv entries=5 skipped=0
+event=invariant.start entries=5 intervalMs=500 mode=RunAgentThread
+event=invariant.tick round=2 intervalMs=500 checks=5 ok=5 drift=0 error=0 recovered=0 tookMs=0 hookCallbacks=274 patchApplies=0 watchdogTicks=0 loadedTotal=813
+event=invariant.drift round=3 name=marker.class expected=object:starsword.selftest.inv.A actual=object:starsword.selftest.inv.B prevActual=object:starsword.selftest.inv.A line=1
+event=invariant.recovered round=4 name=marker.class actual=object:starsword.selftest.inv.A prevActual=object:starsword.selftest.inv.B
+```
+
 ## 14. 崩溃隔离与回退约定
 - **native 崩溃 = 整个 JVM 崩溃**：所有 JVMTI 调用检查返回值；入口/回调只做最小动作；不在 hook 内做重活；
   不使用 `SuspendThread`/`StopThread`。
@@ -842,6 +955,17 @@ STATE  GUARD allow=false limit=1 untouched=5     # tamper -> drift -> restore �
 27. **M-E 的代价**：每个 tick 会 `GetLoadedClasses` + 对每个基线类逐方法 `GetBytecodes`，
     基线类多/`verify` 周期短时 CPU 开销明显；建议只对少量关键类建基线、周期取秒级。
     每次恢复会触发一次 `RetransformClasses`（类元数据 churn），频繁 drift 时每个周期都会重试。
+28. **M-E-b 只检测、不恢复**：`invariants` 检测到 drift 只记日志（`invariant.drift`），不会像
+    M-E-a 那样自动顶回；恢复动作留给调用方/其它机制。目标值全部来自运行者文件，代码不含目标名。
+29. **M-E-b 的 probe 是只读的**：`getstaticfield`/`getinstancefield`/`callstatic`/`callinstance`；
+    `set*` 记 `invariant.error reason=badProbe`（真实写操作仍走 §4.6 jniops，职责分离）。
+30. **M-E-b 的 matcher 是字符串语义**：`actual` 走 §4.6 值编码（`object:` 只给运行时类名，
+    不含对象身份 hash）；需要身份稳定性时用 `System.identityHashCode` 这类探针 + `regex`/`equals`。
+    超长字符串按 320 字节缓冲截断；`regex` 是受限子集（无分组/选择）。首轮目标类未加载时该行
+    会先记一次 `invariant.error reason=notFound`，类加载后自动转为 ok/drift。
+31. **M-E-b 的代价**：每轮 `GetLoadedClasses` 一次 + 每行 probe 的 JNI 调用；不变量行数/周期
+    过大时开销上升，建议只声明少量关键不变量、周期取秒级。检测线程与 verify/watchdog/jniops
+    线程互不阻塞、不共享可变状态。
 
 ## 16. 里程碑状态与下一步
 
@@ -862,7 +986,14 @@ STATE  GUARD allow=false limit=1 untouched=5     # tamper -> drift -> restore �
   闭环：tamper 改方法体 -> `verify.drift` -> `restore.done` -> 行为回到基线值；含 `restore=0`、
   `verify=0`、无基线三组对照。检测用 `GetBytecodes` 方法字节码指纹（进程内捕获基线），
   恢复用基线整类字节经 ClassFileLoadHook 顶回；Win32 外部窗口按 §12.11 C 不做。
-  下一步：真机对真实关键类建基线并观察长跑误报/开销；事件订阅数等"结构不变量"留给后续 M-E-b。
+  下一步：真机对真实关键类建基线并观察长跑误报/开销。
+- **M-E-b 结构/事件不变量周期检测（已完成）**：`selftest/run-invariant-selftest.ps1`
+  （`-Injection startup` 73 项、`attach` 67 项，均全绿）验证 `invariants` 数据文件 +
+  `invariantms` 周期检测：跨行 `save=/ref:` probe（复用 §4.6 op/值契约）、matcher
+  （equals/notEquals/contains/notContains/present/absent/regex）、状态翻转才记的
+  `invariant.drift`/`invariant.recovered`、`invariant.tick` 健康计数器、单行失败隔离
+  （`invariant.error` + 进程不崩）、off/badFile 关闭路径。**只检测不恢复**（恢复由 M-E-a 负责）。
+  下一步：真机把"结构身份/事件注册数/补丁应用数"写成不变量文件，观察长跑误报与漂移。
 - **M3（真实目标模组应用）**：机制已通，需运行者提供目标模组 + 运行期 dump -> spec -> patchdir；
   本仓库不携带任何真实目标。
 
@@ -878,7 +1009,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-check-selftes
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-jniops-selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-watchdog-selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-verify-selftest.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-selftest.ps1
 # 受限沙箱/CI（无跨进程 attach）：同样的断言，启动期注入
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-watchdog-selftest.ps1 -Injection startup
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-verify-selftest.ps1 -Injection startup
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-selftest.ps1 -Injection startup
 ```

@@ -18,6 +18,7 @@
 #include "ss_check.h"
 #include "ss_dump.h"
 #include "ss_hook.h"
+#include "ss_invariant.h"
 #include "ss_jniops.h"
 #include "ss_log.h"
 #include "ss_options.h"
@@ -509,12 +510,12 @@ static void ss_run_post_init(void)
     ss_log(SS_LEVEL_INFO, "agent.ready",
            "phase=live hookCallbacks=%lld patchEntries=%d retransformTargets=%d dumpEnabled=%d "
            "checkTargets=%d checkDelay=%d jniopsOps=%d jniopsDelay=%d watchdogMs=%d "
-           "baselineEntries=%d verifyMs=%d restore=%d",
+           "baselineEntries=%d verifyMs=%d restore=%d invariantEntries=%d invariantMs=%d",
            g_ss.hook_callbacks, g_ss_patch_count, g_ss_opts.retransform_count,
            ss_dump_enabled(), g_ss_opts.check_class_count, g_ss_opts.check_delay,
            g_ss_opts.jniops_file[0] != '\0' ? 1 : 0, g_ss_opts.jniops_delay,
            g_ss_opts.watchdog_ms, g_ss_baseline_count, g_ss_opts.verify_ms,
-           g_ss_opts.restore);
+           g_ss_opts.restore, g_ss.invariant_entries, g_ss_opts.invariant_ms);
     ss_report_loaded_classes();
     ss_do_retransform_targets();
     /* 延迟回读：checkClasses 非空时用 RunAgentThread 起独立 agent 线程（不阻塞本线程） */
@@ -525,6 +526,8 @@ static void ss_run_post_init(void)
     (void)ss_watchdog_start(g_ss.jvmti);
     /* M-E：周期完整性检测线程（verify>0 且 baselineDir 有条目才启动）；默认关闭 */
     (void)ss_verify_start(g_ss.jvmti);
+    /* M-E-b：结构/事件不变量周期检测线程（invariants= 非空才启动）；默认关闭 */
+    (void)ss_invariant_start(g_ss.jvmti);
     ss_log(SS_LEVEL_INFO, "agent.post-init.done",
            "hookCallbacks=%lld retransformCallbacks=%lld patched=%lld rejects=%lld logDropped=%lld "
            "dumpFiles=%lld dumpSkipped=%lld dumpFailures=%lld",
@@ -590,7 +593,7 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            "selftest=%d logLevel=%d patchDir=%s dumpDir=%s dumpClasses=%d "
            "maxDumpPerClass=%d maxDumpFiles=%d checkClasses=%d checkDelay=%d "
            "jniops=%s jniopsDelay=%d jniopsRepeatMs=%d jniopsRepeatCount=%d watchdogMs=%d "
-           "baselineDir=%s verifyMs=%d restore=%d",
+           "baselineDir=%s verifyMs=%d restore=%d invariants=%s invariantMs=%d",
            g_ss_opts.max_per_class, g_ss_opts.max_total, g_ss_opts.prefix_count,
            g_ss_opts.retransform_count, g_ss_opts.selftest, g_ss_opts.log_level,
            g_ss_opts.patch_dir[0] != '\0' ? g_ss_opts.patch_dir : "<empty>",
@@ -601,7 +604,9 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            g_ss_opts.jniops_delay, g_ss_opts.jniops_repeat_ms, g_ss_opts.jniops_repeat_count,
            g_ss_opts.watchdog_ms,
            g_ss_opts.baseline_dir[0] != '\0' ? g_ss_opts.baseline_dir : "<empty>",
-           g_ss_opts.verify_ms, g_ss_opts.restore);
+           g_ss_opts.verify_ms, g_ss_opts.restore,
+           g_ss_opts.invariants_file[0] != '\0' ? g_ss_opts.invariants_file : "<empty>",
+           g_ss_opts.invariant_ms);
     for (i = 0; i < g_ss_opts.prefix_count && i < 16; i++) {
         ss_log(SS_LEVEL_INFO, "options.prefix", "index=%d prefix=%s", i, g_ss_opts.prefixes[i]);
     }
@@ -636,6 +641,10 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
     /* 2.6) M4 jniops：解析运行者本地的操作声明文件（纯文件 IO，无 JVMTI 依赖）。
      *      jniops= 为空时只记一条 jniops.disabled，不改变旧行为。 */
     (void)ss_jniops_init(g_ss_opts.jniops_file);
+
+    /* 2.7) M-E-b 结构/事件不变量：解析运行者本地 invariants 文件（纯文件 IO）。
+     *      invariants= 为空时只记一条 invariant.disabled reason=noFile，不改变旧行为。 */
+    (void)ss_invariant_init(g_ss_opts.invariants_file);
 
     /* 3) SHA-256 自测（patch 匹配的正确性依赖它；失败则禁用补丁替换） */
     if (g_ss_opts.selftest) {
@@ -779,6 +788,8 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
            "hookCallbacks=%lld patched=%lld rejects=%lld dumpFiles=%lld dumpFailures=%lld",
            g_ss.hook_callbacks, g_ss.hook_patched, g_ss.hook_rejects,
            g_ss.dump_files, g_ss.dump_failures);
+    /* M-E-b：卸载时汇总不变量检测计数（线程未启动则什么都不记） */
+    ss_invariant_done();
     ss_patch_free(g_ss_patches, g_ss_patch_count);
     g_ss_patch_count = 0;
     ss_baseline_free();
