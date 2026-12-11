@@ -43,6 +43,16 @@ enum ss_opt_key {
     SS_KEY_INVARIANTMS,
     SS_KEY_INVARIANTRESTORE,
     SS_KEY_INVARIANTRESTOREMAX,
+    SS_KEY_FIELDWATCH,
+    SS_KEY_FIELDGUARD,
+    SS_KEY_FIELDREPORT,
+    SS_KEY_FIELDWATCHMS,
+    SS_KEY_FIELDBACKUP,
+    SS_KEY_FIELDBACKUPMS,
+    SS_KEY_TICKMETHOD,
+    SS_KEY_TICKTHREAD,
+    SS_KEY_TICKBRIDGE,
+    SS_KEY_TICKMS,
     SS_KEY_COUNT
 };
 
@@ -53,7 +63,10 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "jniops", "jnioplayat", "jniopswaitclass", "jniopstries", "jniopsinterval",
     "jniopsrepeat", "jniopsrepeatcount",
     "watchdog", "baselinedir", "verify", "restore",
-    "invariants", "invariantms", "invariantrestore", "invariantrestoremax"
+    "invariants", "invariantms", "invariantrestore", "invariantrestoremax",
+    "fieldwatch", "fieldguard", "fieldreport", "fieldwatchms",
+    "fieldbackup", "fieldbackupms",
+    "tickmethod", "tickthread", "tickbridge", "tickms"
 };
 
 /* 把 raw 值两侧的成对双引号去掉（agent options 不是 shell 命令行，但 attach 器可能带引号） */
@@ -164,6 +177,36 @@ void ss_options_defaults(ss_options *opts)
      */
     opts->invariant_restore = 1;
     opts->invariant_restore_max = SS_INVARIANT_RESTORE_DEFAULT_MAX;
+
+    /*
+     * E6 字段写闸门默认**关闭**：fieldwatch= 为空 = 不注册 FieldModification watch、不起同步线程。
+     * fieldwatchms 只在 fieldwatch 非空时有意义（同步受保护对象集合的周期，默认 1000ms）。
+     * fieldguard= 是"受保护对象来源"（Java 静态方法返回 Object/Object[]）；
+     * fieldreport= 是"恢复回调"（可选，Java 静态方法，参数 String 字段名）。
+     */
+    opts->fieldwatch_count = 0;
+    opts->field_guard[0] = '\0';
+    opts->field_report[0] = '\0';
+    opts->fieldwatch_ms = SS_FIELDWATCH_DEFAULT_MS;
+    opts->field_backup[0] = '\0';
+    opts->field_backup_ms = SS_FIELDWATCH_BACKUP_DEFAULT_MS;
+    opts->tick_method[0] = '\0';
+    opts->tick_thread[0] = '\0';
+    opts->tick_bridge[0] = '\0';
+    opts->tick_ms = 0;
+}
+
+/* 追加一条 fieldwatch spec（列表型 key） */
+static void ss_opt_append_fieldwatch(ss_options *opts, const char *value)
+{
+    if (value == NULL || value[0] == '\0') {
+        return;
+    }
+    if (opts->fieldwatch_count >= SS_FIELDWATCH_MAX_TARGETS) {
+        opts->truncated_count++;
+        return;
+    }
+    ss_strlcpy(opts->fieldwatch[opts->fieldwatch_count++], value, SS_FIELDWATCH_SPEC_LEN);
 }
 
 static void ss_opt_record_unknown(ss_options *opts, const char *key)
@@ -258,7 +301,7 @@ static void ss_opt_append_jniops_wait_class(ss_options *opts, const char *value)
 }
 
 /* 处理一个 "key=value" 或"续值"段；last_list 记录上一个列表型 key（-1 表示无） */
-static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned int *seen)
+static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned long long *seen)
 {
     char *eq = NULL;
     char *key = NULL;
@@ -282,6 +325,8 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
             ss_opt_append_check_class(opts, ss_trim(seg));
         } else if (*last_list == SS_KEY_JNIOPWAITCLASS) {
             ss_opt_append_jniops_wait_class(opts, ss_trim(seg));
+        } else if (*last_list == SS_KEY_FIELDWATCH) {
+            ss_opt_append_fieldwatch(opts, ss_trim(seg));
         } else {
             ss_opt_record_unknown(opts, ss_trim(seg));
         }
@@ -313,56 +358,65 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
 
     /* 列表型 key：第一次出现先清空默认值 */
     if (k == SS_KEY_SAMPLEPREFIXES) {
-        if ((*seen & (1u << k)) == 0u) {
+        if ((*seen & (1ull << k)) == 0u) {
             opts->prefix_count = 0;
         }
         ss_opt_append_prefix(opts, value);
-        *seen |= (1u << k);
+        *seen |= (1ull << k);
         *last_list = SS_KEY_SAMPLEPREFIXES;
         return;
     }
     if (k == SS_KEY_RETRANSFORM) {
-        if ((*seen & (1u << k)) == 0u) {
+        if ((*seen & (1ull << k)) == 0u) {
             opts->retransform_count = 0;
         }
         ss_opt_append_retransform(opts, value);
-        *seen |= (1u << k);
+        *seen |= (1ull << k);
         *last_list = SS_KEY_RETRANSFORM;
         return;
     }
     if (k == SS_KEY_DUMPCLASSES) {
-        if ((*seen & (1u << k)) == 0u) {
+        if ((*seen & (1ull << k)) == 0u) {
             opts->dump_class_count = 0;
         }
         ss_opt_append_dump_class(opts, value);
-        *seen |= (1u << k);
+        *seen |= (1ull << k);
         *last_list = SS_KEY_DUMPCLASSES;
         return;
     }
     if (k == SS_KEY_CHECKCLASSES) {
-        if ((*seen & (1u << k)) == 0u) {
+        if ((*seen & (1ull << k)) == 0u) {
             opts->check_class_count = 0;
         }
         ss_opt_append_check_class(opts, value);
-        *seen |= (1u << k);
+        *seen |= (1ull << k);
         *last_list = SS_KEY_CHECKCLASSES;
         return;
     }
     if (k == SS_KEY_JNIOPWAITCLASS) {
-        if ((*seen & (1u << k)) == 0u) {
+        if ((*seen & (1ull << k)) == 0u) {
             opts->jniops_wait_class_count = 0;
         }
         ss_opt_append_jniops_wait_class(opts, value);
-        *seen |= (1u << k);
+        *seen |= (1ull << k);
         *last_list = SS_KEY_JNIOPWAITCLASS;
+        return;
+    }
+    if (k == SS_KEY_FIELDWATCH) {
+        if ((*seen & (1ull << k)) == 0u) {
+            opts->fieldwatch_count = 0;
+        }
+        ss_opt_append_fieldwatch(opts, value);
+        *seen |= (1ull << k);
+        *last_list = SS_KEY_FIELDWATCH;
         return;
     }
 
     /* 标量 key：重复则记录，后值覆盖前值 */
-    if ((*seen & (1u << k)) != 0u) {
+    if ((*seen & (1ull << k)) != 0u) {
         ss_opt_record_duplicate(opts, key);
     }
-    *seen |= (1u << k);
+    *seen |= (1ull << k);
     *last_list = SS_KEY_NONE;
 
     switch (k) {
@@ -495,6 +549,42 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
         opts->invariant_restore_max = ss_parse_int(value, opts->invariant_restore_max,
                                                    0, SS_INVARIANT_RESTORE_MAX_LIMIT);
         break;
+    case SS_KEY_FIELDGUARD:
+        /* 受保护对象来源：<点号类>:<静态方法>:<签名>（签名可省略，默认 ()[Ljava/lang/Object;） */
+        ss_strlcpy(opts->field_guard, value, sizeof(opts->field_guard));
+        break;
+    case SS_KEY_FIELDREPORT:
+        /* 恢复回调（可选）：<点号类>:<静态方法>:<签名>（签名可省略，默认 (Ljava/lang/String;)V） */
+        ss_strlcpy(opts->field_report, value, sizeof(opts->field_report));
+        break;
+    case SS_KEY_FIELDBACKUP:
+        /* native 侧备份回灌：<点号类>:<静态方法>（签名固定 ([Ljava/lang/Object;)V） */
+        ss_strlcpy(opts->field_backup, value, sizeof(opts->field_backup));
+        break;
+    case SS_KEY_FIELDBACKUPMS:
+        opts->field_backup_ms = ss_parse_int(value, opts->field_backup_ms,
+                                              SS_FIELDWATCH_BACKUP_MIN_MS, SS_FIELDWATCH_BACKUP_MAX_MS);
+        break;
+    case SS_KEY_TICKMETHOD:
+        ss_strlcpy(opts->tick_method, value, sizeof(opts->tick_method));
+        break;
+    case SS_KEY_TICKTHREAD:
+        ss_strlcpy(opts->tick_thread, value, sizeof(opts->tick_thread));
+        break;
+    case SS_KEY_TICKBRIDGE:
+        ss_strlcpy(opts->tick_bridge, value, sizeof(opts->tick_bridge));
+        break;
+    case SS_KEY_TICKMS:
+        opts->tick_ms = ss_parse_int(value, opts->tick_ms, 0, SS_TICKTRIGGER_MAX_MS);
+        break;
+    case SS_KEY_FIELDWATCHMS:
+        /* 毫秒，100..60000；非 0 但过小时钳到下限（0 也按默认值处理） */
+        {
+            int fwm = ss_parse_int(value, opts->fieldwatch_ms,
+                                   SS_FIELDWATCH_MIN_MS, SS_FIELDWATCH_MAX_MS);
+            opts->fieldwatch_ms = fwm;
+        }
+        break;
     default:
         break;
     }
@@ -504,7 +594,7 @@ int ss_options_parse(ss_options *opts, const char *raw)
 {
     char buf[8192];
     char *p = NULL;
-    unsigned int seen = 0u;
+    unsigned long long seen = 0ull;
     int last_list = SS_KEY_NONE;
 
     if (opts == NULL) {

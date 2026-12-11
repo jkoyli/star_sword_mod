@@ -22,7 +22,9 @@
 | `run-watchdog-selftest.ps1` | M5 端到端：`watchdog` -> tamper 覆盖（retransform / redefineClasses）-> `patch.reapply` 顶回 -> 最终行为仍为补丁值；含 redefine 控制组；`-Injection attach|startup` |
 | `run-verify-selftest.ps1` | M-E 端到端：`baselineDir` + `verify` + `restore` -> tamper 改方法体 -> `verify.drift` -> `restore.done` -> 行为回到基线值；含 `restore=0`/`verify=0`/无基线对照组；`-Injection attach|startup` |
 | `src/starsword/selftest/inv/{A,B,Holder,InvariantTargetMain}.java` | M-E-b/M-E-c 夹具：结构身份对象（A/B）、`Holder`（marker/map/counter）、长跑目标 JVM（打印 BASELINE/STATE，按标记触发篡改/还原/整只引用替换） |
-| `run-invariant-selftest.ps1` | M-E-b/M-E-c 端到端：`invariants` + `invariantms` 周期检测 -> `invariant.tick`/`drift`/`recovered`/`error`；restore 列 -> `invariant.baseline`/`invariant.restore`/`invariant.restore.limit`；含 ok/drift/error/off/badFile + 5 组恢复用例；`-Injection attach|startup` |
+| `run-invariant-selftest.ps1` | M-E-b/M-E-c 端到端：`invariants` + `invariantms` 周期检测 -> `invariant.tick`/`drift`/`recovered`/`error`；restore 列 -> `invariant.baseline`/`invariant.restore`/`invariant.restore.limit`；含 ok/drift/error/off/badFile + 5 组恢复用例；`-Injection attach|startup` |
+| `run-fieldwatch-selftest.ps1` | E6(+A) 端到端：`fieldwatch`/`fieldguard`/`fieldreport`/`fieldbackup` -> 受保护对象字段被写 -> native 回写；清空 Java 侧集合同步后被 native 备份灌回；未受保护对象不误写；**14 项检查** |
+| `run-ticktrigger-selftest.ps1` | E6-B 端到端：`tickmethod`/`tickthread`/`tickbridge` -> MethodEntry 只在声明线程上开启 -> JNI 调 Java bridge；其它线程不触发；**9 项检查** |
 
 ## 运行
 
@@ -252,6 +254,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-verify-selfte
 cd native\starsword_jvmti
 # 方式 A（默认，受限沙箱/CI 推荐）：启动期注入（-agentpath，不做跨进程 attach）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-selftest.ps1 -Keep
+# E6 字段写闸门（纯 JDK 夹具，-agentpath 启动，不需要跨进程 attach）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-fieldwatch-selftest.ps1 -Build -Keep
+# E6-B 冗余触发（MethodEntry -> Java bridge）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-ticktrigger-selftest.ps1 -Build -Keep
 # 方式 B：外部 attach（JDK Attach API，正常桌面会话）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-selftest.ps1 -Injection attach -Keep
 # 期望最后一行：SS_JYMTI INVARIANT SELFTEST OK (N checks)

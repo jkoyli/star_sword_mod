@@ -83,6 +83,8 @@ public final class EntityIntegrityProbe {
     private static volatile String lastDetail = "尚未采样";
     private static int window;
     private static int summaryWindows;
+    /** 同 tick 去重（Forge tick 与 native MethodEntry 两条触发共用，见 NativeTickBridge）。 */
+    private static volatile long lastTickRan = Long.MIN_VALUE;
 
     private EntityIntegrityProbe() {
     }
@@ -99,6 +101,27 @@ public final class EntityIntegrityProbe {
             return;
         }
         SUPPRESSED.computeIfAbsent(player.getUUID(), key -> new LongAdder()).increment();
+    }
+
+    /** 同 tick 去重入口（两条触发共用；probe 的降采样窗口因此不会被重复调用翻倍消耗）。 */
+    public static void tickOncePerTick(MinecraftServer server) {
+        if (server == null) {
+            return;
+        }
+        long tick;
+        try {
+            tick = server.getTickCount();
+        } catch (Throwable t) {
+            tick(server);
+            return;
+        }
+        synchronized (EntityIntegrityProbe.class) {
+            if (lastTickRan == tick) {
+                return;
+            }
+            lastTickRan = tick;
+        }
+        tick(server);
     }
 
     /** 每个服务器 tick 调用一次；内部按 {@link #WINDOW_TICKS} 降采样。 */
@@ -205,11 +228,83 @@ public final class EntityIntegrityProbe {
             if (player == null) {
                 return false;
             }
-            var level = player.serverLevel();
-            return level.getPlayerByUUID(player.getUUID()) != player;
+            var server = player.serverLevel().getServer();
+            if (server == null) {
+                return false;
+            }
+            var current = server.getPlayerList().getPlayer(player.getUUID());
+            // 旧壳 = "同 UUID 的另一个实例已经顶上"；玩家列表里没有（null）不算旧壳，那是"被摘出玩家列表"，
+            // 由看门狗的 PLAYER_LIST_LOST 分支处理。
+            return current != null && current != player;
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    // ===================== 统一结构读数（E1：供看门狗/分型共用，只读） =====================
+
+    /**
+     * 一次结构读数（{@code Boolean} 三态：null = 读不到，TRUE/FALSE = 读到）。
+     *
+     * <p>与 {@link #sample} 的区别：这里<b>不降采样、不计数、不打日志</b>，只把"当前这一刻的结构事实"
+     * 读出来，供 {@code RemovalTriage} 分型与恢复验证使用。判据只有这一份实现，避免看门狗/探针各写一套。
+     *
+     * @param reasonPresent  直读 {@code removalReason != null}
+     * @param inLookup       {@code EntityLookup.byId/byUuid} 身份包含
+     * @param inTickList     {@code EntityTickList.contains(该实例)}
+     * @param inSection      当前区块 {@code EntitySection.storage} 身份包含
+     * @param inPlayers      {@code ServerLevel.players().contains(该实例)}（非 ServerPlayer 为 null）
+     * @param playerListSame {@code PlayerList.getPlayer(uuid) == 该实例}（非 ServerPlayer 为 null）
+     */
+    public record Structure(boolean reasonPresent, Boolean inLookup, Boolean inTickList,
+                            Boolean inSection, Boolean inPlayers, Boolean playerListSame) {
+    }
+
+    /** 读一次结构事实（纯读；任何一项读不到就是 null，绝不当成 false）。 */
+    public static Structure readStructure(ServerLevel level, Entity entity) {
+        return readStructure(level, entity, false);
+    }
+
+    /**
+     * 读一次结构事实。
+     *
+     * @param includeSection 是否顺带做区块 section 扫描。normal tick 传 {@code false}（section 扫描要遍历
+     *                       当前区块的实体列表，只用于异常确认/恢复验证），避免每 tick 的无谓开销。
+     */
+    public static Structure readStructure(ServerLevel level, Entity entity, boolean includeSection) {
+        if (level == null || entity == null) {
+            return new Structure(false, null, null, null, null, null);
+        }
+        Boolean reason = removedByReason(entity);
+        Boolean lookup = inEntityLookup(level, entity);
+        Boolean tickList = inTickList(level, entity);
+        Boolean section = includeSection ? inSection(level, entity) : null;
+        Boolean players = null;
+        Boolean playerListSame = null;
+        if (entity instanceof ServerPlayer) {
+            try {
+                players = level.players().contains(entity);
+            } catch (Throwable ignored) {
+                players = null;
+            }
+            try {
+                var server = level.getServer();
+                if (server != null) {
+                    playerListSame = server.getPlayerList().getPlayer(entity.getUUID()) == entity;
+                }
+            } catch (Throwable ignored) {
+                playerListSame = null;
+            }
+        }
+        return new Structure(reason != null && reason, lookup, tickList, section, players, playerListSame);
+    }
+
+    /** 直读 {@code removalReason} 的可读名（日志用；字段不可用返回占位符）。 */
+    public static String removalReasonName(Entity entity) {
+        if (entity == null) {
+            return "<null>";
+        }
+        return rawRemovalReasonName(entity);
     }
 
     // ===================== 四元组读取（纯读，失败返回 null） =====================
@@ -548,6 +643,7 @@ public final class EntityIntegrityProbe {
 
     /** 测试/退服用：清空观测状态。 */
     public static void reset() {
+        lastTickRan = Long.MIN_VALUE;
         LAST_TICK_COUNT.clear();
         LAST_VERDICT.clear();
         SUPPRESSED.clear();

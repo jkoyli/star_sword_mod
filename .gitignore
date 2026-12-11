@@ -52,3 +52,6 @@ bin/
 # Local decompiled Minecraft sources kept for reference only (Mojang code,
 # not ours to redistribute). Recreate with your own decompile step.
 /net/
+# Local native build output (gcc/CMake; reproducible from src/, not checked in).
+/native/*/build*/
+

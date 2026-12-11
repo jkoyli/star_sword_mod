@@ -503,3 +503,52 @@ $env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 3. **D3**（无差别清零阈值）——把 `0<v<=2048` 换成"只清判定为影子/可写通道的字段"。
 4. **A35**（唯一候选豁免）——若有"无回指的控制器"用例。
 5. 若要继续做"本体不在实体上"的**移除**，走 **P4 写权威字段驱动它自己的死亡流程**（不要做 A33 的方法调用式）。
+
+---
+
+## 10. L5 第 4 档强化（2026-12-10，对齐 more-avaritia 拆解结论）
+
+> 依据：`_research/07-其他模组拆解分析/more-avaritia/03-攻击复用.md` §2 结论——
+> **"我们 L5 第 4 档应吸收三家之长：kkkkkillgan 的容器重建 + MoreAvaritia 的掉落/收尾/自定义包 +
+> 自己的判据（L7）；同时注意三者都覆盖不到的本体外置/代理重建型目标。"**
+> 落地文件：`helper/EntityRemover.java`（深度移除唯一实现）、`helper/RemovalRecheckPolicy.java`（新）、
+> `helper/LootHelper.java`（沿用）。测试：`tools/L5RemovalUpgradeTest.java`（17 项）。
+
+### 10.1 对照结论逐项补齐
+
+| 结论要点 | 原实现 | 本轮补齐 |
+| --- | --- | --- |
+| **掉落/收尾**（MoreAvaritia：重建掉落表 + 经验 + ForgeHooks） | `LootHelper.dropDeathLoot` 反射调原版 `dropAllDeathLoot`（含 loot table / 自定义掉落 / ForgeHooks），但**经验不掉**：伤害源自建、没有玩家攻击者 → `lastHurtByPlayerTime=0` | 移除前直写 `LivingEntity.lastHurtByPlayerTime=60`，让原版 `dropAllDeathLoot` 走 XP 分支；字段解析失败时按 Forge `getExperienceReward()` 口径 `ExperienceOrb.award` 手动兜底（只补一次） |
+| **死亡收尾 facade** | 只做 `stopRiding` / 放下乘客 / `invalidateCaps` | 新增 `finishDeathFacade`：停速、`removeAllEffects`、`Pose.DYING`、`canUpdate(false)`、`onRemovedFromWorld()`、直写 `dead=true`、`Mob.setNoAi(true)`；另发死亡动画 `ClientboundEntityEventPacket(id,3)` + `GameEvent.ENTITY_DIE`（观感/sculk 一致） |
+| **容器/索引**（kkkkkillgan 重建 map） | L1 lookup / L2 ticklist / L3 section / L4 knownUuids+loadingInbox / L6 ChunkMap / L7 同模组静态容器 | 新增 **L8 `ServerLevel.navigatingMobs`**（正在寻路的 Mob 集合，kkkkkillgan/MoreAvaritia 都清）；索引**不做整体重建**（身份清扫与重建等价，重建字段类型/构造器版本敏感，风险大于收益）——改为"延迟复扫"兜底 |
+| **自定义包/客户端**（kkkkkillgan 绕 `Connection.send` 直写 channel） | 只走 `broadcastAndSend` / 逐玩家 `connection.send` | 新增**第二通道**：`player.connection.connection.channel().writeAndFlush(removePacket)` 直写 Netty channel；并调原版 `ServerChunkCache.removeEntity(entity)` 清 tracking（MoreAvaritia 同款收尾） |
+| **判据（L7）** | removalReason / lookup / section / knownUuids / loadingInbox / ticklist / chunkMap / 静态容器 | 追加：`levelCallback != EntityInLevelCallback.NULL`、`level.getEntity(id) != null`、`navigatingMobs` 残留 |
+| **本体外置/代理重建型** | 单次同步清扫 + 一轮内联重扫；失败只记"仍有残留" | 新增 `RemovalRecheckPolicy` + 延迟复扫队列：移除后按 **2/10/40 tick** 退避再扫+再验证（弱引用持有，服务端 tick 处理）；干净即停，用完仍脏显式记 **`移除判定 FAILED`**（不掩盖）。覆盖"扫完又被加回/代理重建"的窗口；**真正的本体外置型仍需断根/持续清理窗口**（文档已注明，不冒充解决） |
+
+### 10.2 开关（系统属性，缺省开）
+
+| 开关 | 缺省 | 作用 |
+| --- | --- | --- |
+| `star_sword.attack.removeRecheck` | true | 延迟复扫（2/10/40 tick） |
+| `star_sword.attack.removeDeathFacade` | true | 死亡收尾 facade + 死亡动画/GameEvent |
+| `star_sword.attack.removeClientDirect` | true | 直写 Netty channel 发移除包 |
+| `star_sword.attack.removeSccRemove` | true | 原版 `ServerChunkCache.removeEntity` 清 tracking |
+| `star_sword.attack.removeXp` | true | 经验掉落（lastHurtByPlayerTime + 兜底 award） |
+
+### 10.3 约束与已知边界
+
+1. 只在 `RemoveDepth.LIST`（唯一强制移除实现）生效；`VANILLA` 档不改变原版行为。
+2. 延迟复扫的日志会明确区分：`延迟复扫 补刀成功` / `仍有残留` / `移除判定 FAILED`；
+   FAILED 表示"复扫窗口内目标被持续重建"，处置手段是断根（清静态根/落盘）或持续清理窗口，不是再加扫。
+3. 直写 Netty channel 是**绕过 `Connection.send` 的兜底**（防对手把 send 改了）；对同一实体重复 remove 包
+   在客户端幂等。若目标客户端有自己的实体重建逻辑，仍需客户端侧兜底（本模组自己的客户端由 E5 处理）。
+4. `navigatingMobs` 只对 `Mob` 有意义；字段解析失败时静默跳过（不阻塞移除）。
+5. 版本锁：字段名（`f_143246_`/`f_20889_`/`f_20890_` 等）按 1.20.1 SRG；换版本先跑 PatchTool/映射核对。
+
+### 10.4 验证
+
+- 全量 mod `javac`：0 错误。
+- 纯逻辑自测：`tools/L5RemovalUpgradeTest.java` **17/17 通过**（退避表/判定/边界/摘要）。
+- 运行期验收（真机）：清场打一个会被"每 tick 重建"的目标 → 期望日志
+  `延迟复扫 补刀成功` 或 `移除判定 FAILED`（二者都必须可见，不能静默）；掉落含经验；
+  客户端不残留幽灵（`ClientboundRemoveEntitiesPacket` 两条通道）。

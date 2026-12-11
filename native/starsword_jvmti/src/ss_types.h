@@ -23,7 +23,7 @@ extern "C" {
 /* ---- 标识与版本 ---------------------------------------------------------- */
 #define SS_AGENT_NAME    "starsword_jvmti"
 /* 版本号：M0 = 0.1.x；M1 起按里程碑递增，日志里会输出 */
-#define SS_AGENT_VERSION "0.3.0-me"
+#define SS_AGENT_VERSION "0.4.0-e6"
 
 /* ---- 容量上限（全部固定上界，热路径零动态分配） -------------------------- */
 #define SS_MAX_PATH            1024
@@ -98,6 +98,26 @@ extern "C" {
 #define SS_INVARIANT_RESTORE_FAIL_STREAK   3   /* 连续失败达到该次数即停止该行恢复 */
 #define SS_INVARIANT_RESTORE_SPEC_LEN   4096   /* restore 列原始文本上限 */
 
+/* ---- E6 字段写闸门（FieldModification watch）容量 ------------------------ */
+#define SS_FIELDWATCH_MAX_TARGETS    4     /* fieldwatch= 最多声明的 <类>:<字段>:<签名>:<模式> 条目数 */
+#define SS_FIELDWATCH_MAX_ARMED     64     /* 同时 armed 的对象上限（= 受保护玩家数上限） */
+#define SS_FIELDWATCH_SPEC_LEN     512     /* 单条 spec 文本上限（类名 + 字段 + 签名 + 模式） */
+#define SS_FIELDWATCH_NAME_LEN     192     /* 类/字段/方法名缓冲（点号） */
+#define SS_FIELDWATCH_DESC_LEN     192     /* JVM descriptor 缓冲 */
+#define SS_FIELDWATCH_MIN_MS       100     /* fieldwatchms= 下限（同步周期） */
+#define SS_FIELDWATCH_MAX_MS     60000     /* fieldwatchms= 上限（1 分钟） */
+#define SS_FIELDWATCH_DEFAULT_MS  1000     /* fieldwatchms= 默认周期 */
+#define SS_FIELDWATCH_BACKUP_MIN_MS  100    /* fieldbackupms= 下限 */
+#define SS_FIELDWATCH_BACKUP_MAX_MS 60000   /* fieldbackupms= 上限 */
+#define SS_FIELDWATCH_BACKUP_DEFAULT_MS 5000 /* fieldbackupms= 默认周期（Java 表被清后的恢复窗口） */
+#define SS_FIELDWATCH_DISARM_CONFIRM   3    /* 连续多少轮 guard 不再返回该对象才 disarm（抗 Java 表被清） */
+
+/* ---- E6 冗余触发（MethodEntry -> JNI 调 Java patrol） ------------------- */
+#define SS_TICKTRIGGER_SPEC_LEN     512   /* tickmethod/tickbridge spec 文本上限 */
+#define SS_TICKTRIGGER_THREAD_LEN   128   /* tickthread 线程名缓冲 */
+#define SS_TICKTRIGGER_MAX_MS     10000   /* tickms= 上限（节流） */
+#define SS_FIELDWATCH_GUARD_POLL_MS  1     /* guard 线程回写轮询周期（毫秒） */
+
 /* ---- 日志级别（数值越大越详细） ------------------------------------------ */
 #define SS_LEVEL_ERROR 0
 #define SS_LEVEL_WARN  1
@@ -136,6 +156,18 @@ typedef struct ss_options {
     int  invariant_ms;                                   /* invariantms=<毫秒>，0 = 关闭，非 0 范围 500..3600000，默认 2000 */
     int  invariant_restore;                              /* invariantrestore=0|1，默认 1 = 有 restore 列即自动恢复（M-E-c） */
     int  invariant_restore_max;                          /* invariantrestoremax=<n>，每行最多恢复次数，默认 3，范围 0..1000 */
+    /* ---- E6 字段写闸门（FieldModification watch） ------------------------- */
+    char fieldwatch[SS_FIELDWATCH_MAX_TARGETS][SS_FIELDWATCH_SPEC_LEN]; /* fieldwatch=<点号类>:<字段>:<签名>:<null|capture> */
+    int  fieldwatch_count;                               /* fieldwatch 条目数；0 = 关闭（默认） */
+    char field_guard[SS_FIELDWATCH_SPEC_LEN];            /* fieldguard=<点号类>:<静态方法>:<签名>（返回受保护对象） */
+    char field_report[SS_FIELDWATCH_SPEC_LEN];           /* fieldreport=<点号类>:<静态方法>:<签名>（恢复回调，可选） */
+    int  fieldwatch_ms;                                  /* fieldwatchms=<毫秒>，同步受保护对象集合的周期，默认 1000 */
+    char field_backup[SS_FIELDWATCH_SPEC_LEN];           /* fieldbackup=<点号类>:<静态方法>（([Ljava/lang/Object;)V，native 侧备份回灌） */
+    int  field_backup_ms;                                /* fieldbackupms=<毫秒>，备份回灌周期，默认 5000 */
+    char tick_method[SS_TICKTRIGGER_SPEC_LEN];           /* tickmethod=<点号类>:<方法>（()V），冗余触发目标 */
+    char tick_thread[SS_TICKTRIGGER_THREAD_LEN];         /* tickthread=<线程名>，只在这个线程上开 MethodEntry */
+    char tick_bridge[SS_TICKTRIGGER_SPEC_LEN];           /* tickbridge=<点号类>:<静态方法>（()V），回调 Java patrol */
+    int  tick_ms;                                        /* tickms=<毫秒>，两次回调最小间隔（0 = 每个事件都调） */
     int  max_per_class;                                  /* maxPerClass=，每个类名最多写几条，默认 3 */
     int  max_total;                                      /* maxTotal=，hook 采样日志总条数上限，默认 20000 */
     int  selftest;                                       /* selftest=1|0，启动时做 SHA-256 已知向量自测，默认 1 */
@@ -243,6 +275,19 @@ typedef struct ss_agent_state {
     volatile long long invariant_restore_fail;     /* M-E-c：恢复失败（动作失败/复探仍 drift）次数 */
     volatile long long invariant_restore_limits;   /* M-E-c：因上限停止恢复的行次数 */
     volatile int invariant_thread_started; /* 1 = invariant agent 线程已启动（只启动一次） */
+    volatile long long fieldwatch_events;     /* E6：FieldModification 事件数（目标字段被写次数） */
+    volatile long long fieldwatch_restores;   /* E6：实际回写原值的次数 */
+    volatile long long fieldwatch_errors;     /* E6：回写失败/异常次数 */
+    volatile long long fieldwatch_armed;      /* E6：当前 armed 对象数（受保护实体） */
+    volatile long long fieldwatch_syncs;      /* E6：受保护集合同步轮次 */
+    volatile long long ticktrigger_events;    /* E6-B：MethodEntry 事件数（目标方法进入次数） */
+    volatile long long ticktrigger_calls;     /* E6-B：实际回调 Java 的次数（节流后） */
+    volatile long long ticktrigger_errors;    /* E6-B：回调失败/异常次数 */
+    volatile int ticktrigger_thread_started;  /* 1 = E6-B 解析线程已启动 */
+    unsigned int caps_method_entry : 1;       /* can_generate_method_entry_events（E6-B 冗余触发） */
+    volatile int fieldwatch_thread_started;   /* 1 = fieldwatch agent 线程已启动（只启动一次） */
+    volatile int fieldwatch_enabled;          /* 1 = 已有 target 解析成功并开启事件 */
+    unsigned int caps_field_modification : 1;/* can_generate_field_modification_events（E6 字段写闸门） */
     unsigned int caps_class_hook : 1;        /* can_generate_all_class_hook_events */
     unsigned int caps_retransform : 1;       /* can_retransform_classes */
     unsigned int caps_redefine : 1;          /* can_redefine_classes */

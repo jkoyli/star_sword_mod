@@ -18,12 +18,14 @@
 #include "ss_check.h"
 #include "ss_dump.h"
 #include "ss_hook.h"
+#include "ss_fieldwatch.h"
 #include "ss_invariant.h"
 #include "ss_jniops.h"
 #include "ss_log.h"
 #include "ss_options.h"
 #include "ss_patch.h"
 #include "ss_sha256.h"
+#include "ss_ticktrigger.h"
 #include "ss_util.h"
 #include "ss_verify.h"
 #include "ss_watchdog.h"
@@ -159,6 +161,8 @@ static void ss_install_capabilities(void)
 
     /* 可选：失败不致命，只是对应里程碑不可用 */
     SS_TRY_CAPABILITY(can_tag_objects, caps_tag_objects);
+    SS_TRY_CAPABILITY(can_generate_field_modification_events, caps_field_modification);
+    SS_TRY_CAPABILITY(can_generate_method_entry_events, caps_method_entry);
     SS_TRY_CAPABILITY(can_force_early_return, caps_force_early_return);
     SS_TRY_CAPABILITY(can_get_constant_pool, caps_constant_pool);
 
@@ -176,11 +180,12 @@ static void ss_install_capabilities(void)
     }
     ss_log(SS_LEVEL_INFO, "caps.result",
            "classHook=%d retransform=%d redefine=%d getBytecodes=%d tagObjects=%d "
-           "forceEarlyReturn=%d constantPool=%d",
+           "forceEarlyReturn=%d constantPool=%d fieldModification=%d methodEntry=%d",
            (int)g_ss.caps_class_hook, (int)g_ss.caps_retransform,
            (int)g_ss.caps_redefine, (int)g_ss.caps_bytecodes,
            (int)g_ss.caps_tag_objects, (int)g_ss.caps_force_early_return,
-           (int)g_ss.caps_constant_pool);
+           (int)g_ss.caps_constant_pool, (int)g_ss.caps_field_modification,
+           (int)g_ss.caps_method_entry);
 }
 
 static jvmtiError ss_enable_event(jvmtiEvent event, const char *event_name)
@@ -208,13 +213,17 @@ static int ss_install_events(void)
     callbacks.ClassFileLoadHook = ss_class_file_load_hook;
     callbacks.VMInit = ss_cb_vm_init;
     callbacks.VMDeath = ss_cb_vm_death;
+    /* E6：字段写闸门（FieldModification 回调；事件在 ss_fieldwatch_start 里按需开启） */
+    ss_fieldwatch_install_callback(&callbacks);
+    /* E6-B：冗余触发（MethodEntry 回调；事件在 ss_ticktrigger_start 里按需、按线程开启） */
+    ss_ticktrigger_install_callback(&callbacks);
 
     err = (*g_ss.jvmti)->SetEventCallbacks(g_ss.jvmti, &callbacks, (jint)sizeof(callbacks));
     if (err != JVMTI_ERROR_NONE) {
         ss_log_jvmti_error("event.callbacks", "SetEventCallbacks", err);
         return 0;
     }
-    ss_log(SS_LEVEL_INFO, "event.callbacks", "ok=1 count=3");
+    ss_log(SS_LEVEL_INFO, "event.callbacks", "ok=1 count=5");
 
     hook_err = ss_enable_event(JVMTI_EVENT_CLASS_FILE_LOAD_HOOK, "class_file_load_hook");
     hook_ok = (hook_err == JVMTI_ERROR_NONE) ? 1 : 0;
@@ -511,13 +520,16 @@ static void ss_run_post_init(void)
            "phase=live hookCallbacks=%lld patchEntries=%d retransformTargets=%d dumpEnabled=%d "
            "checkTargets=%d checkDelay=%d jniopsOps=%d jniopsDelay=%d watchdogMs=%d "
            "baselineEntries=%d verifyMs=%d restore=%d invariantEntries=%d invariantMs=%d "
-           "invariantRestore=%d invariantRestoreMax=%d",
+           "invariantRestore=%d invariantRestoreMax=%d fieldwatchTargets=%d fieldwatchMs=%d "
+           "tickTrigger=%d tickMs=%d",
            g_ss.hook_callbacks, g_ss_patch_count, g_ss_opts.retransform_count,
            ss_dump_enabled(), g_ss_opts.check_class_count, g_ss_opts.check_delay,
            g_ss_opts.jniops_file[0] != '\0' ? 1 : 0, g_ss_opts.jniops_delay,
            g_ss_opts.watchdog_ms, g_ss_baseline_count, g_ss_opts.verify_ms,
            g_ss_opts.restore, g_ss.invariant_entries, g_ss_opts.invariant_ms,
-           g_ss_opts.invariant_restore, g_ss_opts.invariant_restore_max);
+           g_ss_opts.invariant_restore, g_ss_opts.invariant_restore_max,
+           g_ss_opts.fieldwatch_count, g_ss_opts.fieldwatch_ms,
+           g_ss_opts.tick_method[0] != '\0' ? 1 : 0, g_ss_opts.tick_ms);
     ss_report_loaded_classes();
     ss_do_retransform_targets();
     /* 延迟回读：checkClasses 非空时用 RunAgentThread 起独立 agent 线程（不阻塞本线程） */
@@ -530,6 +542,10 @@ static void ss_run_post_init(void)
     (void)ss_verify_start(g_ss.jvmti);
     /* M-E-b：结构/事件不变量周期检测线程（invariants= 非空才启动）；默认关闭 */
     (void)ss_invariant_start(g_ss.jvmti);
+    /* E6：字段写闸门（fieldwatch= 非空才注册 FieldModification watch / 起同步线程）；默认关闭 */
+    (void)ss_fieldwatch_start(g_ss.jvmti);
+    /* E6-B：冗余触发（tickmethod= 非空才开 MethodEntry / 起解析线程）；默认关闭 */
+    (void)ss_ticktrigger_start(g_ss.jvmti);
     ss_log(SS_LEVEL_INFO, "agent.post-init.done",
            "hookCallbacks=%lld retransformCallbacks=%lld patched=%lld rejects=%lld logDropped=%lld "
            "dumpFiles=%lld dumpSkipped=%lld dumpFailures=%lld",
@@ -560,6 +576,10 @@ static void JNICALL ss_cb_vm_death(jvmtiEnv *jvmti_env, JNIEnv *env)
            g_ss.hook_callbacks, g_ss.hook_patched, g_ss.hook_rejects,
            g_ss.dump_files, g_ss.dump_failures);
     g_ss.shutting_down = 1;
+    /* E6：VMDeath 时先把 fieldwatch 汇总写进日志（线程可能还阻塞在 RawMonitorWait 上，
+     * 这里顺便唤醒它；shutting_down 置位后不再做 JNI 全局引用释放）。 */
+    ss_fieldwatch_done();
+    ss_ticktrigger_done();
     ss_log_close();
 }
 
@@ -596,7 +616,9 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            "maxDumpPerClass=%d maxDumpFiles=%d checkClasses=%d checkDelay=%d "
            "jniops=%s jniopsDelay=%d jniopsRepeatMs=%d jniopsRepeatCount=%d watchdogMs=%d "
            "baselineDir=%s verifyMs=%d restore=%d invariants=%s invariantMs=%d "
-           "invariantRestore=%d invariantRestoreMax=%d",
+           "invariantRestore=%d invariantRestoreMax=%d fieldwatch=%d fieldwatchMs=%d "
+           "fieldguard=%s fieldreport=%s fieldbackup=%s fieldbackupMs=%d "
+           "tickmethod=%s tickthread=%s tickbridge=%s tickMs=%d",
            g_ss_opts.max_per_class, g_ss_opts.max_total, g_ss_opts.prefix_count,
            g_ss_opts.retransform_count, g_ss_opts.selftest, g_ss_opts.log_level,
            g_ss_opts.patch_dir[0] != '\0' ? g_ss_opts.patch_dir : "<empty>",
@@ -610,7 +632,16 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            g_ss_opts.verify_ms, g_ss_opts.restore,
            g_ss_opts.invariants_file[0] != '\0' ? g_ss_opts.invariants_file : "<empty>",
            g_ss_opts.invariant_ms, g_ss_opts.invariant_restore,
-           g_ss_opts.invariant_restore_max);
+           g_ss_opts.invariant_restore_max,
+           g_ss_opts.fieldwatch_count, g_ss_opts.fieldwatch_ms,
+           g_ss_opts.field_guard[0] != '\0' ? g_ss_opts.field_guard : "<empty>",
+           g_ss_opts.field_report[0] != '\0' ? g_ss_opts.field_report : "<empty>",
+           g_ss_opts.field_backup[0] != '\0' ? g_ss_opts.field_backup : "<empty>",
+           g_ss_opts.field_backup_ms,
+           g_ss_opts.tick_method[0] != '\0' ? g_ss_opts.tick_method : "<empty>",
+           g_ss_opts.tick_thread[0] != '\0' ? g_ss_opts.tick_thread : "<empty>",
+           g_ss_opts.tick_bridge[0] != '\0' ? g_ss_opts.tick_bridge : "<empty>",
+           g_ss_opts.tick_ms);
     for (i = 0; i < g_ss_opts.prefix_count && i < 16; i++) {
         ss_log(SS_LEVEL_INFO, "options.prefix", "index=%d prefix=%s", i, g_ss_opts.prefixes[i]);
     }
@@ -796,6 +827,8 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
      * 并尽量释放基线对象全局引用（拿不到 JNIEnv 时交给进程退出回收）。 */
     ss_invariant_done();
     ss_invariant_free();
+    ss_fieldwatch_done();
+    ss_ticktrigger_done();
     ss_patch_free(g_ss_patches, g_ss_patch_count);
     g_ss_patch_count = 0;
     ss_baseline_free();

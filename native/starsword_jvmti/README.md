@@ -45,7 +45,9 @@
 | 运行期字节导出联调 | ✅ `selftest/run-dump-selftest.ps1` 通过（24 项检查）：`.class` + sidecar SHA（Get-FileHash 一致）+ `dump-index.tsv`（load 与 retransform 两种 mode）；输出 `SS_JYMTI DUMP SELFTEST OK` |
 | 运行期已加载类字节回读联调 | ✅ `selftest/run-check-selftest.ps1` 通过（11 项检查）：attach 后才加载的 `Sample` 被延迟 1s 的 agent 线程回读到 `check.class present=1`、`check.bytecodes method=allow len=31 sha12=<...> body=<...>`、`check.done ok=1`；输出 `SS_JYMTI CHECK SELFTEST OK` |
 | **M4 jniops 端到端** | ✅ `selftest/run-jniops-selftest.ps1` 通过（**66 项检查**）：6 类操作 + jniopswaitclass 等待/超时用例（get/set static+instance field、call static+instance）全部生效；坏类名走 `jniops.op.fail reason=classNotFound`；默认单轮恰好一条 `jniops.run index=0`；`jniopsRepeat=300/Count=3` 用例产生 3 条 `jniops.run`（index=0/1/2、`atMs` 递增）+ 3 条 `jniops.done run=0/1/2`；目标 `STATE` 由 `flag=false counter=7 ...` 变为 `flag=true counter=142 ... box=100`；输出 `SS_JYMTI JNIOPS SELFTEST OK` |
-| **M5 watchdog 端到端** | ✅ `selftest/run-watchdog-selftest.ps1` 通过（**92 项检查**，`-Injection startup`）：覆盖 **retransform 覆盖**与 **redefineClasses 覆盖**两条路径。retransform：tamper 覆盖后 `patch.reapply` 顶回、最终 `STATE GUARD` 仍为 AFTER。redefine：控制组先把未补丁类 redefine 成补丁字节（BEFORE->AFTER，证明 redefine 真的生效），再对已补丁类 redefine 回原字节——**本机 JDK17 实测 RedefineClasses 会经过 ClassFileLoadHook**，`patch.reapply` 在 redefine 调用线程内当场顶回（无 transient revert 窗口），脚本按实测分支断言（若某 VM 上 redefine 绕过 hook，脚本会自动改断言"transient revert -> watchdog 下个周期回放恢复"）。`-Injection attach`（外部 attach，原 M5 用例）保留；输出 `SS_JYMTI WATCHDOG SELFTEST OK` |
+| **M5 watchdog 端到端** | ✅ `selftest/run-watchdog-selftest.ps1` 通过（**92 项检查**，`-Injection startup`）：覆盖 **retransform 覆盖**与 **redefineClasses 覆盖**两条路径。retransform：tamper 覆盖后 `patch.reapply` 顶回、最终 `STATE GUARD` 仍为 AFTER。redefine：控制组先把未补丁类 redefine 成补丁字节（BEFORE->AFTER，证明 redefine 真的生效），再对已补丁类 redefine 回原字节——**本机 JDK17 实测 RedefineClasses 会经过 ClassFileLoadHook**，`patch.reapply` 在 redefine 调用线程内当场顶回（无 transient revert 窗口），脚本按实测分支断言（若某 VM 上 redefine 绕过 hook，脚本会自动改断言"transient revert -> watchdog 下个周期回放恢复"）。`-Injection attach`（外部 attach，原 M5 用例）保留；输出 `SS_JYMTI WATCHDOG SELFTEST OK` |
+| **E6 字段写闸门端到端** | ✅ `selftest/run-fieldwatch-selftest.ps1` 通过（**14 项检查**）：合成夹具写受保护对象的私有字段（字节码 PUT）→ native `FieldModification` 回调 + guard 线程回写 → 字段被压回 `null`；未受保护对象不被误写；`fieldreport` 回调计数；实测回写窗口 **avg≈0.2ms（偶发 15–17ms）**；输出 `SS_JYMTI FIELDWATCH SELFTEST OK`；另含 E6-A 抗篡改用例（清空 Java 侧集合 → `fieldwatch.backup` 灌回） |
+| **E6-B 冗余触发端到端** | ✅ `selftest/run-ticktrigger-selftest.ps1` 通过（**9 项检查**）：`tickmethod`/`tickthread`/`tickbridge` → 声明线程上 MethodEntry → JNI 调 Java bridge（calls≈2000）；其它线程不触发；输出 `SS_JYMTI TICKTRIGGER SELFTEST OK` |
 | attach 器崩溃回退 | ✅ `tools/jvmti-attach` 自测通过（**78 项**）：新增 `--watch`；注入后目标窗口内死亡 -> `watch.died` + exit 7，存活 -> `watch.ok` + exit 0 |
 
 ## 3. 能力清单（M0）
@@ -598,6 +600,66 @@ STATE    marker=starsword.selftest.inv.A mapSize=2 counter=7
   测试环境启用；机制保证"动作执行 + 复探 + 上限/异常隔离"，不保证恢复语义一定正确；
 - 契约见 [PROTOCOL.md §4.9](PROTOCOL.md)。
 
+## 11.10 E6：字段写闸门（fieldwatch / fieldguard / fieldreport / fieldwatchms / fieldbackup）
+
+> 解决"private 字段直写没有方法边界"：`removalReason` / `levelCallback` 被 `Field.set`/`Unsafe`/`MethodHandle`
+> 直写时，Mixin 与 java agent 都拦不住；只有 JVMTI `FieldModification` 能在写发生时拿到通知。
+
+### 11.10.1 配置
+
+```text
+fieldwatch=<点号类>:<字段>[:null|capture][,<点号类>:<字段>...]
+fieldguard=<点号类>:<静态方法>            # 返回 Object[]（或单个 Object）= 受保护对象
+fieldreport=<点号类>:<静态方法>           # 可选，签名 (Ljava/lang/String;)V，回写后回调
+fieldwatchms=1000                        # 受保护对象集合同步周期（100..60000）
+```
+
+- 字段名支持 `/` 多候选（运行期映射可能是 SRG 或官方名）：`f_146795_/removalReason`；
+- `null` 模式 = 被写后回写 null；`capture` 模式 = arm 时快照原值、被写后回写快照值（适合 `levelCallback`）；
+- 默认空 = 不申请事件、不起线程，旧行为完全不变。
+
+### 11.10.2 为什么是"两段式"（重要）
+
+实测（解释器与 JIT 一致）：`FieldModification` 事件发生在**字节码 store 落地之前**，
+回调里同步回写会被随后的原始 store 覆盖。因此实现为：
+
+1. 回调（写字段的线程）：身份比较命中后只置 `dirty` + `RawMonitorNotify`；
+2. guard 线程（`RunAgentThread`）：被唤醒后读当前值、与期望值不同则回写；`RawMonitorWait` 阻塞等待。
+
+`dirty` 保留最多 3 轮重试，覆盖"回调先于 store"的窄窗口。实测回写窗口典型 **avg≈0.2ms**；偶发单次 **≈15–17ms**（事件先于 store 且写线程被抢占时需要一次等待后回写）。
+
+### 11.10.3 事件与边界
+
+事件：`fieldwatch.disabled/config/config.bad/target.missing/target.fail/watch/watch.fail/lock/event/
+hook/hook.missing/arm/arm.limit/restore/done`，契约见 `PROTOCOL.md` §4.10。
+边界：只支持对象字段（引用类型）；target ≤4、armed ≤64；默认关闭；能力位缺失时 `fieldwatch.disabled
+reason=noFieldModificationCapability`（不致命）。
+
+### 11.10.3b E6-A：native 备份回灌（fieldbackup / fieldbackupms）
+
+`fieldbackup=<点号类>:<静态方法>`（`([Ljava/lang/Object;)V`）把 native 独立持有的 armed 实例
+周期推回 Java（`NativeFieldGuard.noteNativeBackup`），用于**对手清空 Java 侧受保护集合/权威表**后自动恢复；
+disarm 改为按时间 grace（`max(1000, 2*fieldbackupms)`），保证回灌有机会。事件 `fieldwatch.backup`。
+
+### 11.10.3c E6-B：冗余触发（tickmethod / tickthread / tickbridge / tickms）
+
+`MethodEntry` 只挂在 `tickthread` 声明的线程上，命中 `tickmethod`（`()V`）就 JNI 调 `tickbridge`，
+是"Forge 事件总线被摘"时的根触发；Java 侧 `NativeTickBridge.gameTick()` 与 Forge tick 做同 tick 去重。
+事件 `ticktrigger.start/watch/wait/call/done`；默认关闭；需要 `can_generate_method_entry_events`。
+
+### 11.10.4 与 mod 侧接线
+
+Java 侧 `helper/NativeFieldGuard`：看门狗在 `CONSISTENT`/恢复验证通过后 `arm(受保护玩家)`，
+退服/合法离场 `disarm`；native 的 `fieldguard=` 周期调用 `watchedEntities()`，
+`fieldreport=` 调用 `noteNativeRestore(String)` 供 `/starsword scope` 显示原生回写次数。
+部署时的 native options 示例（见 `docs/defense-worklog.md` §18）：
+
+```text
+fieldwatch=net.minecraft.world.entity.Entity:f_146795_/removalReason,
+           net.minecraft.world.entity.Entity:f_146801_/levelCallback:capture
+fieldguard=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:watchedEntities
+fieldreport=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:noteNativeRestore
+```
 ## 12. 线程安全与热路径纪律
 
 - **ClassFileLoadHook 会被多线程并发调用**：日志写入与"每类限流表"都在 JVMTI `RawMonitor` 内；
@@ -936,6 +998,20 @@ event=invariant.recovered round=4 name=marker.class actual=object:starsword.self
 REPLACED marker=starsword.selftest.inv.B mapSize=0 counter=0
 # 目标自身没有 RESTORED 行；下一行 STATE 是 native restore 生效后的值
 STATE marker=starsword.selftest.inv.A mapSize=2 counter=7
+```
+
+### 13.10 E6 字段写闸门端到端（FieldModification -> guard 回写 + 备份回灌）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-fieldwatch-selftest.ps1 -Build -Keep
+# 期望：SS_JYMTI FIELDWATCH SELFTEST OK (14 checks)；DLL 内部重建（gcc，工作区内 TMP）
+```
+
+### 13.11 E6-B 冗余触发端到端（MethodEntry -> JNI Java bridge）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-ticktrigger-selftest.ps1 -Build -Keep
+# 期望：SS_JYMTI TICKTRIGGER SELFTEST OK (9 checks)
 ```
 
 ## 14. 崩溃隔离与回退约定

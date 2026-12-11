@@ -322,6 +322,11 @@ public class ModForgeEvents {
                                             + " " + OutgoingChannelGuard.stats());
                                     lines.add("重挂载看门狗：启用=" + ProtectedEntityWatchdog.enabled()
                                             + " " + ProtectedEntityWatchdog.stats());
+                                    lines.add("防移除链：统一分型=" + ProtectedEntityWatchdog.triageEnabled()
+                                            + " 存在性权威=" + ProtectedEntityWatchdog.existenceEnabled()
+                                            + "（" + ProtectedEntityWatchdog.authority() + "）");
+                                    lines.add("Native字段闸门：" + NativeFieldGuard.describe());
+                                    lines.add("Native冗余触发：" + NativeTickBridge.describe());
                                     lines.add("受保护存活快照=" + OutgoingChannelGuard.snapshotSize());
                                     for (String line : lines) {
                                         ModLog.log(ModLog.DEFENSE, "defense status | " + line);
@@ -464,7 +469,9 @@ public class ModForgeEvents {
         // [DEFENSE-MARK] 防御：容器巡检 / 被抹除后重挂载。
         // 必须在玩家 tick 之前：对手把实体从 EntityTickList 摘掉后，玩家 tick 不再发生，
         // PlayerDefense 的"每玩家 tick 防御"随之停摆，只有服务器 tick 上的巡检还能补救。
-        ProtectedEntityWatchdog.tick(event.getServer());
+        ProtectedEntityWatchdog.tickOncePerTick(event.getServer());
+        // L5 第 4 档补刀：处理深度移除后的延迟复扫（抗"扫完又被加回"的重建/代理型目标）。
+        EntityRemover.tickRechecks(event.getServer());
         // [DEFENSE-MARK] 防御：出站 channel 层拦截的"受保护且存活"快照，每 tick 原子替换。
         OutgoingChannelGuard.refresh(event.getServer());
     }
@@ -476,7 +483,7 @@ public class ModForgeEvents {
             KillHelper.processScheduledKills(event.getServer());
         }
         // 实体完整性自检：采样点必须在服务器 tick，玩家 tick 被跳过时就采不到了。
-        EntityIntegrityProbe.tick(event.getServer());
+        EntityIntegrityProbe.tickOncePerTick(event.getServer());
         // 发现器（P1）差分复核：到期结算"写完几 tick 内又被覆盖回去"的派生字段候选。
         // 开关关闭时这里只是一次空表遍历。
         try {
@@ -679,6 +686,9 @@ public class ModForgeEvents {
         // 同时给新实体清掉可能继承来的“离开”状态。
         PlayerDefense.markLegitimateRemoval(event.getOriginal().getId());
         SwordGuard.clearLeaving(event.getEntity());
+        // E0 存在性权威：克隆（死亡重生/换维度）会换一个同 UUID 的新实例，把权威记录平移到新实例，
+        // 否则看门狗会一直按旧实例判断"结构异常"（误恢复/误报）。
+        ExistenceAuthority.markReplaced(event.getOriginal(), event.getEntity(), tickOf(event.getEntity()));
     }
 
     /**
@@ -694,6 +704,8 @@ public class ModForgeEvents {
         Player player = event.getEntity();
         // 重生是新实体重建点：清掉可能残留的“离开”标记，并按当前背包重新裁决保护状态。
         SwordGuard.clearLeaving(player);
+        // E0 存在性权威：重生完成 = 该 UUID 重新"应该存在"（身份平移到新实例）。
+        ExistenceAuthority.markPresent(player, tickOf(player));
         // 语义层：重生同样是“新实体 + 新同步数据”的重建点，且常发生在已经丢剑、isProtected
         // 为 false 的窗口里——必须在这条早退之前补装，不能等 serverTick。
         ensureAuthorityProxy(player);
@@ -716,6 +728,8 @@ public class ModForgeEvents {
             SelfTest.afterLogin(serverPlayer);
             // 登录即清除“离开标记”：否则该 UUID 会一直处于“不受保护”状态（登录/重登必须复位）。
             SwordGuard.clearLeaving(serverPlayer);
+            // E0 存在性权威：登录 = 该 UUID（重新）"应该存在"，身份平移到本次会话实例。
+            ExistenceAuthority.markPresent(serverPlayer, tickOf(serverPlayer));
             // 机制面板：把玩家 NBT 里的反击/反射开关灌回内存表（重启或重登后仍保持上次状态）。
             MechanicPlayerState.syncFromNbt(serverPlayer);
             AntiDisarm.onLogin(serverPlayer);
@@ -755,6 +769,23 @@ public class ModForgeEvents {
     /** 游戏开始时按玩家名发剑所匹配的玩家名。 */
     private static final String MOD_OWNER_NAME = "zongduolibie";
 
+    /**
+     * 取实体所在服务器的当前 tick（E0 存在性权威的时间基准）。
+     *
+     * <p>读不到（客户端侧/服务器未就绪）返回 0 而不是抛异常：权威表的时间只用于限频/清理，
+     * 时间不准也不会导致误恢复（恢复判据是结构读数，不是 tick 值）。
+     */
+    private static long tickOf(Entity entity) {
+        try {
+            if (entity != null && entity.level() != null && entity.level().getServer() != null) {
+                return entity.level().getServer().getTickCount();
+            }
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        return 0L;
+    }
+
     /** 玩家登出：广播其“不再受保护”，避免其他客户端缓存里残留一个已下线的受保护 UUID。 */
     // [DEFENSE-MARK] 防御：玩家登出广播“不再受保护”。
     @SubscribeEvent
@@ -764,6 +795,10 @@ public class ModForgeEvents {
             // 此刻背包里星辉剑还在、isProtected 仍为 true；不标记的话出站过滤会把合法移除包吞掉，
             // 观察者端留下幽灵实体（实测日志：OutgoingFilter ... 丢弃实体移除包 ... ids=[190] 紧随退服）。
             SwordGuard.markLeaving(serverPlayer);
+            // E0 存在性权威：退服/踢出是合法离场，置 expected=false（看门狗据此不恢复、不留幽灵）。
+            ExistenceAuthority.markLeaving(serverPlayer, "logout");
+            // E6：撤销 native 字段闸门登记（native 侧下一轮同步会释放全局引用）。
+            NativeFieldGuard.disarm(serverPlayer);
             PlayerDefense.markLegitimateRemoval(serverPlayer.getId());
             ProtectedState.onPlayerLoggedOut(serverPlayer);
             // 语义层：退服时先还原数据项（把当前值写回原始项），再清登记，避免代理留在
@@ -801,6 +836,8 @@ public class ModForgeEvents {
         cn.autoforged.star_sword_mod_1785589476.sever.SeverEngine.clearState();
         // 看门狗：恢复限频表按 UUID 存，停机清空（统计保留用于事后排查）。
         ProtectedEntityWatchdog.clearTransientState();
+        // L5：清空延迟复扫队列（跨世界不残留旧实体/level 引用）。
+        EntityRemover.clearRechecks();
         OutgoingChannelGuard.clearSnapshot();
     }
 
@@ -814,6 +851,8 @@ public class ModForgeEvents {
     @SubscribeEvent
     public static void onServerStarted(ServerStartedEvent event) {
         try {
+            /* E6-B：预加载 native tickbridge 类（native 按类名解析 bridge 前必须先加载）。 */
+            NativeTickBridge.warmUp();
             MechanicGlobalState.get(event.getServer());
             ModLog.defense("onServerStarted[层=机制设置] 已加载全服机制开关", null,
                     "spawn_prevention=" + ModConstants.PREVENT_SPAWN_ENABLED

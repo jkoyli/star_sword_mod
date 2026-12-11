@@ -6,12 +6,18 @@ import cn.autoforged.star_sword_mod_1785589476.sever.IdentitySweeper;
 import cn.autoforged.star_sword_mod_1785589476.sever.StaticContainerIsolator;
 import cn.autoforged.star_sword_mod_1785589476.util.ReflectionHelper;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -23,8 +29,10 @@ import net.minecraft.world.level.entity.PersistentEntitySectionManager;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -73,8 +81,30 @@ import java.util.function.Predicate;
  */
 public final class EntityRemover {
 
+    /* ---- L5 第 4 档强化开关（对齐 kkkkkillgan / MoreAvaritia 样本的可用手法） ---- */
+    /** 延迟复扫（抗"本体外置/代理重建"：扫完又被加回时按退避再收几次）。 */
+    private static final boolean RECHECK_ENABLED = truthy(System.getProperty("star_sword.attack.removeRecheck", "true"));
+    /** 死亡收尾 facade（dead/pose/药水/停 AI/移出导航集合等"像死亡"的收尾）。 */
+    private static final boolean DEATH_FACADE = truthy(System.getProperty("star_sword.attack.removeDeathFacade", "true"));
+    /** 客户端包双通道（原版 Connection.send 之外再直写 Netty channel，绕过 send 拦截）。 */
+    private static final boolean CLIENT_DIRECT = truthy(System.getProperty("star_sword.attack.removeClientDirect", "true"));
+    /** 走原版 ServerChunkCache.removeEntity 清 tracking（MoreAvaritia 同款收尾）。 */
+    private static final boolean SCC_REMOVE = truthy(System.getProperty("star_sword.attack.removeSccRemove", "true"));
+    /** 经验掉落：先给 lastHurtByPlayerTime 造"被玩家击杀"标记，让 dropAllDeathLoot 走 XP 分支。 */
+    private static final boolean DROP_XP = truthy(System.getProperty("star_sword.attack.removeXp", "true"));
+
     /** 清扫递归深度：section → ClassInstanceMultiMap → byClass 的 List，3 层足够。 */
     private static final int SWEEP_DEPTH = 3;
+
+    /**
+     * <b>红队回归开关</b>（仅开发/专用服）：{@code -Dstar_sword.attack.playerDeepRemove=true}。
+     *
+     * <p>背景（防御设计稿 §8）：验收"防移除"最强的方式是<b>让我们自己最强的 L5 攻击直接打受保护玩家</b>。
+     * 默认关：受保护玩家是"攻击侧豁免"对象（不是靠调用方"礼让"），普通玩家仍走原 {@code remove(KILLED)} 回退。
+     * 打开后对玩家也执行五层清扫，防御（看门狗）必须赢；这是红队矩阵的驱动开关，发布环境不要开。
+     */
+    private static final boolean PLAYER_DEEP_REMOVE =
+            Boolean.getBoolean("star_sword.attack.playerDeepRemove");
 
     /** 不跟随 Entity / Level 引用，避免走出目标对象图。 */
     private static final Predicate<Object> SWEEP_SKIP = o -> o instanceof Entity || o instanceof Level;
@@ -103,6 +133,12 @@ public final class EntityRemover {
     private static volatile boolean levelCallbackResolved;
     private static volatile Field chunkMapField;
     private static volatile boolean chunkMapResolved;
+    private static volatile Field navigatingMobsField;
+    private static volatile boolean navigatingMobsResolved;
+    private static volatile Field lastHurtByPlayerTimeField;
+    private static volatile boolean lastHurtByPlayerTimeResolved;
+    private static volatile Field deadField;
+    private static volatile boolean deadResolved;
 
     private EntityRemover() {
     }
@@ -128,6 +164,7 @@ public final class EntityRemover {
             return;
         }
         int swept = sweepStorage(entity, level);
+        swept += sweepNavigatingMobs(level, entity);
         swept += sweepChunkMap(entity, level);
         swept += sweepModStaticContainers(entity);
         setRemovalReason(entity, Entity.RemovalReason.KILLED);
@@ -150,6 +187,11 @@ public final class EntityRemover {
                 null, entity, "档位=" + depth.label() + " 清扫条目=" + swept
                         + " 验证通过=" + clean);
         finish(entity, level, depth);
+        if (RECHECK_ENABLED && depth == RemoveDepth.LIST) {
+            /* L5 第 4 档补刀：目标可能是"本体外置/代理重建"型（扫完又被加回）。
+             * 按退避再扫几次并用升级后的判据验证；全部失败时显式记 FAILED（不假装成功）。 */
+            scheduleRecheck(entity, level, depth);
+        }
     }
 
     /**
@@ -166,15 +208,34 @@ public final class EntityRemover {
                             + " clientSide=" + (entity != null && entity.level().isClientSide));
             return false;
         }
-        if (entity instanceof Player) {
+        if (entity instanceof Player player) {
             // 玩家走 PlayerList + ServerGamePacketListenerImpl：直接摘 EntityLookup 会让玩家列表与实体不一致。
-            ModLog.attack("EntityRemover[层=玩家回退] 对玩家改用 remove(KILLED)", null, entity,
-                    "档位=" + depth.label());
-            entity.remove(Entity.RemovalReason.KILLED);
-            return false;
+            // 防御设计稿 §8：受保护玩家默认是"攻击侧豁免"对象（红队回归必须显式开开关才能打）。
+            if (SwordGuard.isProtected(player) && !PLAYER_DEEP_REMOVE) {
+                ModLog.attack("EntityRemover[层=玩家豁免] 目标是受保护玩家，攻击侧默认不动作"
+                        + "（红队回归需 -Dstar_sword.attack.playerDeepRemove=true）", null, entity,
+                        "档位=" + depth.label());
+                return false;
+            }
+            if (!PLAYER_DEEP_REMOVE) {
+                ModLog.attack("EntityRemover[层=玩家回退] 对玩家改用 remove(KILLED)", null, entity,
+                        "档位=" + depth.label());
+                entity.remove(Entity.RemovalReason.KILLED);
+                return false;
+            }
+            ModLog.attack("EntityRemover[层=红队] 玩家深度移除开关已打开，按五层清扫执行（防御回归）",
+                    null, entity, "档位=" + depth.label());
+            // fall through：红队模式下玩家与普通实体走同一条五层清扫
         }
+        // 先给"被玩家击杀"标记：原版 dropAllDeathLoot 用 lastHurtByPlayerTime>0 决定是否掉经验
+        // （我们的伤害源自建、没有玩家攻击者，不写这一位就不会掉 XP）。对齐 MoreAvaritia 的收尾。
+        boolean xpMarked = DROP_XP && markLastHurtByPlayerTime(entity, 60);
         // 先主动掉落（与正常路径共用 LOOT_DROPPED 单次保证），再摘除。
         LootHelper.dropDeathLoot(entity, ModConstants.createStarSwordAbsoluteDamageSource(level, null));
+        if (DROP_XP && !xpMarked) {
+            // 字段解析失败时的手动兜底：按 Forge 的 getExperienceReward 口径补 XP（只补一次）。
+            awardExperienceFallback(entity, level);
+        }
         // 补上 remove() 会做、而"手工摘除"不会做的收尾（见方法注释）。
         finishHooks(entity, depth);
         return true;
@@ -218,6 +279,66 @@ public final class EntityRemover {
             ModLog.attack("EntityRemover.finishHooks invalidateCaps 抛异常（能力不会失效）", null, entity,
                     "异常=" + t);
         }
+        if (DEATH_FACADE) {
+            finishDeathFacade(entity, depth);
+        }
+    }
+
+    /**
+     * 死亡收尾 facade（对齐 MoreAvaritia 的收尾清单，取其中<b>通用且低风险</b>的部分）。
+     *
+     * <p>目的不是"替代真正的删除"（我们已经从所有容器里摘掉了），而是让实体在"已删除但还有
+     * 别的代码短暂持有它"的窗口里表现得像死了：不 tick、不寻路、不掉药水、姿态是死亡姿态、
+     * 并且从 {@code ServerLevel.navigatingMobs} 这类导航集合里退出来（kkkkkillgan/MoreAvaritia
+     * 都清这一层）。所有动作 best-effort，失败只记日志。
+     */
+    private static void finishDeathFacade(Entity entity, RemoveDepth depth) {
+        try {
+            entity.setDeltaMovement(0.0, 0.0, 0.0);
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        try {
+            if (entity instanceof LivingEntity living) {
+                living.removeAllEffects();
+            }
+        } catch (Throwable t) {
+            ModLog.attack("EntityRemover.facade removeAllEffects 抛异常（药水可能残留）", null, entity,
+                    "异常=" + t);
+        }
+        try {
+            entity.setPose(Pose.DYING);
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        try {
+            entity.canUpdate(false);
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        try {
+            entity.onRemovedFromWorld();
+        } catch (Throwable t) {
+            ModLog.attack("EntityRemover.facade onRemovedFromWorld 抛异常（忽略）", null, entity,
+                    "异常=" + t);
+        }
+        try {
+            Field deadField = deadField();
+            if (deadField != null && entity instanceof LivingEntity) {
+                deadField.setBoolean(entity, true);
+            }
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        try {
+            if (entity instanceof Mob mob) {
+                mob.setNoAi(true);
+            }
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        ModLog.attack("EntityRemover[层=死亡收尾] 已补死亡 facade（停速/清药水/死亡姿态/停AI/移出导航集合）",
+                null, entity, "档位=" + depth.label());
     }
 
     // ---------------------------------------------------------------- 字段清扫
@@ -756,6 +877,10 @@ public final class EntityRemover {
             residual = true;
             where += "ChunkMap,";
         }
+        if (navigatingMobsContains(level, entity)) {
+            residual = true;
+            where += "navigatingMobs,";
+        }
         if (modStaticContainersContain(entity)) {
             residual = true;
             where += "同mod静态容器,";
@@ -764,10 +889,207 @@ public final class EntityRemover {
             residual = true;
             where += "removalReason=null,";
         }
+        try {
+            Field callbackField = levelCallbackField();
+            if (callbackField != null && callbackField.get(entity) != EntityInLevelCallback.NULL) {
+                residual = true;
+                where += "levelCallback,";
+            }
+        } catch (Throwable ignored) {
+            // 读不到不算残留
+        }
+        try {
+            if (level.getEntity(entity.getId()) != null) {
+                residual = true;
+                where += "level.getEntity非空,";
+            }
+        } catch (Throwable ignored) {
+            // 读不到不算残留
+        }
         if (residual) {
             ModLog.attack("EntityRemover.verify[层=回读验证] 仍有残留位置=" + where, null, entity);
         }
         return !residual;
+    }
+
+    // ---------------------------------------------------------------- L5 第 4 档补刀 / XP / 导航集合
+
+    /** 延迟复扫的一条记录（只被服务端主线程读写）；实体用弱引用，避免移除后阻止 GC。 */
+    private record Recheck(WeakReference<LivingEntity> entity, ServerLevel level, RemoveDepth depth,
+                           int attempt, long dueTick) {
+    }
+
+    private static final List<Recheck> RECHECKS = new ArrayList<>();
+
+    /** 每个服务端 tick 调用一次（处理延迟复扫；空表时只是一次空遍历）。 */
+    public static void tickRechecks(MinecraftServer server) {
+        if (!RECHECK_ENABLED || RECHECKS.isEmpty() || server == null) {
+            return;
+        }
+        long now;
+        try {
+            now = server.getTickCount();
+        } catch (Throwable t) {
+            return;
+        }
+        Iterator<Recheck> iterator = RECHECKS.iterator();
+        while (iterator.hasNext()) {
+            Recheck recheck = iterator.next();
+            if (now < recheck.dueTick()) {
+                continue;
+            }
+            LivingEntity entity = recheck.entity().get();
+            if (entity == null) {
+                iterator.remove();
+                continue;
+            }
+            int attempt = recheck.attempt();
+            boolean clean;
+            try {
+                int swept = sweepStorage(entity, recheck.level());
+                swept += sweepNavigatingMobs(recheck.level(), entity);
+                swept += sweepChunkMap(entity, recheck.level());
+                swept += sweepModStaticContainers(entity);
+                setRemovalReason(entity, Entity.RemovalReason.KILLED);
+                setLevelCallbackNull(entity);
+                clean = verifyRemoved(entity, recheck.level());
+                if (clean) {
+                    ModLog.attack("EntityRemover[层=延迟复扫] 补刀成功（目标可能被外部重建，本轮已清干净）",
+                            null, entity, "尝试=" + attempt + " 清扫条目=" + swept);
+                } else {
+                    ModLog.attack("EntityRemover[层=延迟复扫] 仍有残留，按退避再试或收手", null, entity,
+                            "尝试=" + attempt + " 清扫条目=" + swept);
+                }
+            } catch (Throwable t) {
+                clean = false;
+                ModLog.attack("EntityRemover[层=延迟复扫] 复扫抛异常（按残留处理）", null, entity,
+                        "尝试=" + attempt + " 异常=" + t);
+            }
+            switch (RemovalRecheckPolicy.afterAttempt(attempt, clean)) {
+                case DONE -> iterator.remove();
+                case FAILED -> {
+                    iterator.remove();
+                    ModLog.attack("EntityRemover[层=延迟复扫] 复扫用完仍不干净：移除判定 FAILED"
+                                    + "（不掩盖；目标可能是本体外置/代理重建型，需要断根或持续清理窗口）",
+                            null, entity, "尝试=" + attempt + " " + RemovalRecheckPolicy.describe());
+                }
+                case RETRY -> {
+                    int nextAttempt = attempt + 1;
+                    iterator.remove();
+                    RECHECKS.add(new Recheck(recheck.entity(), recheck.level(), recheck.depth(),
+                            nextAttempt, now + RemovalRecheckPolicy.delayForAttempt(nextAttempt)));
+                    return; // 只改一条即返回，下一 tick 继续处理其它记录
+                }
+            }
+        }
+    }
+
+    /** 停机/换存档清理延迟复扫队列（避免跨世界持有旧 level/实体引用）。 */
+    public static void clearRechecks() {
+        RECHECKS.clear();
+    }
+
+    private static void scheduleRecheck(LivingEntity entity, ServerLevel level, RemoveDepth depth) {
+        if (entity == null || level == null || entity instanceof Player) {
+            return;
+        }
+        long now;
+        try {
+            now = level.getServer() != null ? level.getServer().getTickCount() : 0L;
+        } catch (Throwable t) {
+            now = 0L;
+        }
+        RECHECKS.add(new Recheck(new WeakReference<>(entity), level, depth, 1,
+                now + RemovalRecheckPolicy.delayForAttempt(1)));
+        ModLog.attack("EntityRemover[层=延迟复扫] 已登记补刀（抗重建/代理型目标）", null, entity,
+                RemovalRecheckPolicy.describe());
+    }
+
+    /** L8：{@code ServerLevel.navigatingMobs}（正在寻路的 Mob 集合）里去掉目标。 */
+    private static int sweepNavigatingMobs(ServerLevel level, Entity entity) {
+        Field field = navigatingMobsField();
+        if (field == null) {
+            return 0;
+        }
+        try {
+            Object value = field.get(level);
+            if (value instanceof Set<?> set) {
+                if (set.remove(entity)) {
+                    ModLog.attack("EntityRemover.sweep[层=navigatingMobs] 已移出导航集合", null, entity);
+                    return 1;
+                }
+            }
+        } catch (Throwable t) {
+            ModLog.attack("EntityRemover.sweep[层=navigatingMobs] 清扫抛异常（忽略）", null, entity,
+                    "异常=" + t);
+        }
+        return 0;
+    }
+
+    private static boolean navigatingMobsContains(ServerLevel level, Entity entity) {
+        Field field = navigatingMobsField();
+        if (field == null) {
+            return false;
+        }
+        try {
+            Object value = field.get(level);
+            if (value instanceof Set<?> set) {
+                for (Object candidate : set) {
+                    if (candidate == entity) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // 读不到不算残留
+        }
+        return false;
+    }
+
+    /**
+     * 给 {@code LivingEntity.lastHurtByPlayerTime} 写正数：原版 {@code dropAllDeathLoot} 用
+     * "最近被玩家打的时间 &gt; 0"决定是否掉经验；本模组的伤害源自建、没有玩家攻击者，
+     * 不写这一位就不会掉 XP。返回是否写成功。
+     */
+    private static boolean markLastHurtByPlayerTime(LivingEntity entity, int ticks) {
+        Field field = lastHurtByPlayerTimeField();
+        if (field == null) {
+            return false;
+        }
+        try {
+            field.setInt(entity, ticks);
+            return true;
+        } catch (Throwable t) {
+            ModLog.attack("EntityRemover[层=经验掉落] lastHurtByPlayerTime 直写失败，改走手动补 XP",
+                    null, entity, "异常=" + t);
+            return false;
+        }
+    }
+
+    /** 字段写失败时的手动 XP 兜底（按 Forge {@code getExperienceReward()} 口径，只补一次）。 */
+    private static void awardExperienceFallback(LivingEntity entity, ServerLevel level) {
+        try {
+            if (!entity.shouldDropExperience()) {
+                return;
+            }
+            int xp = entity.getExperienceReward();
+            if (xp > 0) {
+                ExperienceOrb.award(level, entity.position(), xp);
+                ModLog.attack("EntityRemover[层=经验掉落] 手动补 XP（字段写失败兜底）", null, entity,
+                        "xp=" + xp);
+            }
+        } catch (Throwable t) {
+            ModLog.attack("EntityRemover[层=经验掉落] 手动补 XP 失败", null, entity, "异常=" + t);
+        }
+    }
+
+    private static boolean truthy(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String v = raw.trim();
+        return v.equalsIgnoreCase("true") || v.equalsIgnoreCase("1") || v.equalsIgnoreCase("yes")
+                || v.equalsIgnoreCase("on");
     }
 
     // ---------------------------------------------------------------- 收尾 / 通知客户端
@@ -775,6 +1097,20 @@ public final class EntityRemover {
     private static void finish(LivingEntity entity, ServerLevel level, RemoveDepth depth) {
         ClientboundRemoveEntitiesPacket packet = new ClientboundRemoveEntitiesPacket(entity.getId());
         boolean sent = false;
+        // 死亡动画（EntityEvent 3 = 死亡）：让客户端先看到"死亡"再收到移除包（对齐 MoreAvaritia 的"像死亡"收尾）。
+        if (DEATH_FACADE) {
+            try {
+                level.getChunkSource().broadcastAndSend(entity,
+                        new ClientboundEntityEventPacket(entity, (byte) 3));
+            } catch (Throwable ignored) {
+                // 动画只是观感，失败不影响删除
+            }
+            try {
+                level.gameEvent(entity, GameEvent.ENTITY_DIE, entity.position());
+            } catch (Throwable ignored) {
+                // ignore
+            }
+        }
         try {
             // 通知客户端移除；否则客户端会保留一个幽灵实体。
             level.getChunkSource().broadcastAndSend(entity, packet);
@@ -795,11 +1131,47 @@ public final class EntityRemover {
                         + "客户端可能残留幽灵实体", null, entity, "异常=" + t);
             }
         }
+        // 第二通道：直写 Netty channel（绕过被 mixin 改过的 Connection.send，对齐 kkkkkillgan 手法）。
+        // 对同一 id 重复 remove 包在客户端是幂等的（实体已不在则忽略）。
+        if (CLIENT_DIRECT) {
+            int direct = sendRemoveDirect(level, packet);
+            if (direct > 0) {
+                ModLog.attack("EntityRemover[层=通知客户端] 已直写 Netty channel 发送移除包（绕过 send）", null,
+                        entity, "接收端=" + direct);
+            }
+        }
+        // tracking 收尾：走原版 ServerChunkCache.removeEntity（只清 tracking，不再进 remove 方法链）。
+        if (SCC_REMOVE) {
+            try {
+                level.getChunkSource().removeEntity(entity);
+            } catch (Throwable t) {
+                ModLog.attack("EntityRemover[层=tracking收尾] ServerChunkCache.removeEntity 失败（可忽略）",
+                        null, entity, "异常=" + t);
+            }
+        }
         if (sent) {
             ModLog.attack("EntityRemover[层=通知客户端] 已发送 ClientboundRemoveEntitiesPacket", null, entity,
                     "档位=" + depth.label());
         }
         ModLog.attack("EntityRemover 移除完成", null, entity, "档位=" + depth.label());
+    }
+
+    /** 直写 Netty channel 发送移除包；返回成功写出的玩家数（不依赖 Connection.send）。 */
+    private static int sendRemoveDirect(ServerLevel level, ClientboundRemoveEntitiesPacket packet) {
+        int sent = 0;
+        try {
+            for (ServerPlayer player : level.getServer().getPlayerList().getPlayers()) {
+                try {
+                    player.connection.connection.channel().writeAndFlush(packet);
+                    sent++;
+                } catch (Throwable ignored) {
+                    // 单个玩家失败不影响其它
+                }
+            }
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        return sent;
     }
 
     // ---------------------------------------------------------------- 字段写入
@@ -960,6 +1332,45 @@ public final class EntityRemover {
             }
         }
         return chunkMapField;
+    }
+
+    private static Field navigatingMobsField() {
+        if (!navigatingMobsResolved) {
+            synchronized (EntityRemover.class) {
+                if (!navigatingMobsResolved) {
+                    navigatingMobsField = ReflectionHelper.findFieldCompat(
+                            ServerLevel.class, "f_143246_", "navigatingMobs");
+                    navigatingMobsResolved = true;
+                }
+            }
+        }
+        return navigatingMobsField;
+    }
+
+    private static Field lastHurtByPlayerTimeField() {
+        if (!lastHurtByPlayerTimeResolved) {
+            synchronized (EntityRemover.class) {
+                if (!lastHurtByPlayerTimeResolved) {
+                    lastHurtByPlayerTimeField = ReflectionHelper.findFieldCompat(
+                            LivingEntity.class, "f_20889_", "lastHurtByPlayerTime");
+                    lastHurtByPlayerTimeResolved = true;
+                }
+            }
+        }
+        return lastHurtByPlayerTimeField;
+    }
+
+    private static Field deadField() {
+        if (!deadResolved) {
+            synchronized (EntityRemover.class) {
+                if (!deadResolved) {
+                    deadField = ReflectionHelper.findFieldCompat(
+                            LivingEntity.class, "f_20890_", "dead");
+                    deadResolved = true;
+                }
+            }
+        }
+        return deadField;
     }
 
 }

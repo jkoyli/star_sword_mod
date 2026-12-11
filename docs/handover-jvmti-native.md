@@ -16,8 +16,29 @@
 **Phase 2 分发路线成立**（`JAVA_TOOL_OPTIONS` env premain → 拉起 helper → native 早附加，无外部常驻进程）；
 对目标对手（2.8.2 / 2.8.3）**补丁集收敛到 5 类/11 方法并实机关闭 mixin 剥离**（Entity 184,202/184,256）；
 **M-E 三件套完成**（M-E-a 类字节基线/检测/恢复、M-E-b 结构/事件不变量检测、M-E-c drift 自动恢复）。
-**下一轮主线：A1–A3 native 攻击面（双通道）**；其余候选见 §9。
+**下一轮主线：A1–A3 native 攻击面（双通道）**；**防御线（防移除 E0–E3 + E6 A/B + E5 客户端兜底）已首轮落地**，见 §0.2；**dist 产物已重建**（`dist/star_sword_mod-2.3.30.JAR` 2,342,563 B / sha `31d9002c…`，内嵌 0.4.0-e6 DLL）；其余候选见 §9。
 
+### 0.2 防御线（防移除）入口
+
+> 设计/落地文档：`_research/01-调研/05-攻击层级/防移除-玩家存在性防御设计.md`（§11 = 首轮落地）。
+> 工作日志：`docs/defense-worklog.md` §17（E0–E3）/ §18（E6）。
+
+| 落点 | 文件 | 状态 |
+| --- | --- | --- |
+| E0 存在性权威 | `helper/ExistenceLedger.java` + `helper/ExistenceAuthority.java` | ✅ 离线 e2e（36 项） |
+| E1/E3 分型+验证 | `helper/RemovalTriage.java`、`EntityIntegrityProbe.readStructure` | ✅ 离线 e2e（36 项） |
+| E2 恢复执行 | `hijack/ProtectedEntityWatchdog.java`（枚举源=PlayerList∪权威表；全链重挂补 tick 表；恢复后显式验证） | ✅ 离线；真机红队待跑 |
+| 红队驱动 | `helper/EntityRemover.playerDeepRemove`（默认攻击侧豁免受保护玩家） | ✅ 开关就绪 |
+| E6-A 备份回灌 | `ss_fieldwatch.c`（fieldbackup）+ `NativeFieldGuard.noteNativeBackup` | ✅ 离线 e2e（清空 Java 表→native 灌回） |
+| E6-B 冗余触发 | `ss_ticktrigger.c` + `helper/NativeTickBridge.java` + 同 tick 去重 | ✅ 离线 e2e（9 项；MethodEntry→Java） |
+| E5 客户端兜底 | `client/LocalPlayerPresence*.java` + `RemovalPacketFilter` + `ClientPacketListenerMixin` | ✅ 离线 e2e（19 项）；真机待验 |
+| native tag 备份 | — | ⏳ 未做（E6-A 已用 native 独立 global ref 集合做等效备份） |
+
+**真机验收（下一轮）**：开 `-Dstar_sword.attack.playerDeepRemove=true`，对受保护玩家跑
+`/starsword root <玩家>` 打五层清扫，期望 `检测到受保护玩家结构异常 → 已执行恢复动作 → 恢复验证通过`；
+对手直写 `removalReason/levelCallback` 时期望 native `fieldwatch.restore`（配置见 defense-worklog §18）；
+E6-A 期望 `fieldwatch.backup armed=N`；E6-B 期望 `ticktrigger.watch ok=1` + Java 侧 `NativeTickBridge` 计数增长；
+E5 期望客户端本地玩家不再"立正/透明"（`LocalPlayerPresence[层=客户端存在性兜底]` 日志）。
 ### 0.1 里程碑总表
 
 | 里程碑 | 状态 | 一句话结果 |
@@ -49,17 +70,28 @@
 | watchdog（M5） | **92** | `…\run-watchdog-selftest.ps1`（`-Injection startup\|attach`） |
 | verify（M-E-a） | **77** | `…\run-verify-selftest.ps1` |
 | invariant（M-E-b/c） | **153** | `…\run-invariant-selftest.ps1` |
+| E6 字段写闸门 + 备份 | **14** | `…\run-fieldwatch-selftest.ps1`（`-agentpath` 直启，不依赖 attach） |
+| E6-B 冗余触发 | **9** | `…\run-ticktrigger-selftest.ps1`（同上） |
 | agent 通道 | 24 PASS | `powershell -File tools\agent-channel-selftest.ps1` |
 | premain patch / nativeattach | 59 / 92 | `agent\selftest\premain-*-selftest.ps1` |
 
 **产物**：
-- 原生 DLL：`C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll`
-  = **190,911 B**，sha256 `43b08c10…e9380`，协议 **0.3.0-me**（含 M-E-c）。
-- 分发 jar：`dist/star_sword_mod-2.3.30.JAR` = **2,280,282 B**，jar sha256 `fd65bf76…`，
-  内嵌 `starsword/native/win-x64/starsword_jvmti.dll`（sha `43b08c10…`）；`dist/star_sword_mod-2.3.30.sha256` 为准。
-- agent jar：`agent/build/libs/star_sword_agent-1.0.0.jar`（含 premain patch/nativeattach），由 `distJar` 内嵌进 mod jar。
+- 原生 DLL：`native/starsword_jvmti/build-e6/starsword_jvmti.dll` = **213,445 B**，sha256
+  `f1a0d27dfa30…2b04`，协议 **0.4.0-e6**（含 E6-A/B）；工具链 out 里的旧 DLL（190,911 B / `43b08c10…` / 0.3.0-me）已弃用。
+- 分发 jar：`dist/star_sword_mod-2.3.30.JAR` = **2,342,563 B**，jar sha256
+  `31d9002c2ec55a3ab6feb5e1569330f2121d0a4bbe40628e37a3abf415c313cd`，内嵌
+  `starsword/native/win-x64/star_sword_jvmti.dll`（213,445 B，sha `f1a0d27d…`）；
+  `dist/star_sword_mod-2.3.30.sha256` 为准（2026-12-10 00:52:25 由
+  `gradlew distJar -PssNativeLib=…build-e6\starsword_jvmti.dll` 重建，jar 与 `build/libs` reobf 包逐字节一致）。
+- agent jar：`agent/build/libs/star_sword_agent-1.0.0.jar`（**845,909 B**，含 premain patch/nativeattach），
+  由 `distJar` 内嵌进 mod jar（`agent/star_sword_agent.jar`，sha `a17406a1060a0937…`）。
 
-> **跨进程用例（attach / `--wait-target` 类）在受限上下文（含部分子代理会话）会失败**：
+> **E6 增量（2026-12-10）**：native 新增字段写闸门（`fieldwatch*`）+ 备份回灌（`fieldbackup*`）+ 冗余触发（`tickmethod/tickthread/tickbridge/tickms`），协议 **0.4.0-e6**，
+> 本地 DLL 在 `native/starsword_jvmti/build-e6/starsword_jvmti.dll`（213,445 B，sha `f1a0d27dfa30…`）；
+> **dist jar 已重建**（2026-12-10 00:52，`dist/star_sword_mod-2.3.30.JAR` 2,342,563 B / sha `31d9002c…`，
+> 内嵌同一新 DLL；旧 0.3.0-me DLL 已不在包内）。
+> 自测：`run-fieldwatch-selftest.ps1`（14 项）/ `run-ticktrigger-selftest.ps1`（9 项），均 `-agentpath` 直启、不依赖 attach。
+>> **跨进程用例（attach / `--wait-target` 类）在受限上下文（含部分子代理会话）会失败**：
 > `VirtualMachine.attach` 被拒、`VirtualMachine.list()` 恒空 —— 环境限制，不是代码回归；换 unrestricted 终端复跑即可。
 > 每次 DLL 重链接 sha 都会变（PE 时间戳），功能看行为/自测。
 
@@ -77,6 +109,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-watchdog-selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-verify-selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-fieldwatch-selftest.ps1 -Build
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-ticktrigger-selftest.ps1 -Build
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File agent\selftest\premain-patch-selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File agent\selftest\premain-nativeattach-selftest.ps1 -SkipBuild
@@ -95,7 +129,7 @@ $env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 | 路径 | 作用 |
 | --- | --- |
 | `tools/jvmti-attach/` | 进程外 attach 器（纯 JDK）：PID 发现/`--list`、就绪标记 `--marker [--marker-optional/--marker-wait]`、PID 跟随、`--wait-target`、`--lib`(loadAgentPath 优先)/`--lib-dir`/`--lib-options`、`--java-agent-jar` 回退、`--watch`(died→7)、`--supervise`(giveup→8)、独立日志；自测 **145** |
-| `native/starsword_jvmti/` | 原生 JVMTI agent（C11）：入口/能力、`ClassFileLoadHook`（探针 + `patchdir` 应用 + M5 `patch.reapply` 回放 + `dumpdir`）、`GetLoadedClasses`、`retransform`+`GetBytecodes`、`checkclasses/checkdelay`、`jniops`（含 repeat/waitclass）、`watchdog`、**`baselinedir/verify/restore`（M-E-a）**、**`invariants/invariantms/invariantrestore/invariantrestoremax`（M-E-b/c）** |
+| `native/starsword_jvmti/` | 原生 JVMTI agent（C11）：入口/能力、`ClassFileLoadHook`（探针 + `patchdir` 应用 + M5 `patch.reapply` 回放 + `dumpdir`）、`GetLoadedClasses`、`retransform`+`GetBytecodes`、`checkclasses/checkdelay`、`jniops`（含 repeat/waitclass）、`watchdog`、**`baselinedir/verify/restore`（M-E-a）**、**`invariants/invariantms/invariantrestore/invariantrestoremax`（M-E-b/c）**、**`fieldwatch/fieldguard/fieldreport/fieldwatchms/fieldbackup`（E6 字段写闸门 + 备份回灌）**、**`tickmethod/tickthread/tickbridge/tickms`（E6-B MethodEntry 冗余触发）** |
 | `native/patch/` | 纯 JDK 离线补丁工具：`scan/fingerprint/baseline/patch/verify/diff`；jar **或** `--classes=<dir>`；spec 5/6 列 TSV；kind `boolean/int/void/null/identity`；输出 patchdir（manifest 4 列 + classes + fingerprints.json）；自测 **1935** |
 | `native/selftest/` | 通用合成夹具 + `make-fixture.ps1`（M2 合成类验证） |
 
@@ -149,6 +183,12 @@ $env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 | `verify` / `restore` | 0 / 1 | M-E-a：方法字节码指纹周期检测间隔 / 检测到 drift 时是否恢复 |
 | `invariants` / `invariantms` | 空 / 2000 | M-E-b：结构/事件不变量声明文件 + 周期（0=关；500..3600000） |
 | `invariantrestore` / `invariantrestoremax` | 1 / 3 | M-E-c：是否启用 restore 列 / 每行累计恢复上限（0..1000，0=只报告） |
+| `fieldwatch` | 空 | E6：`<点号类>:<字段>[:null|capture]`，字段名可写 `f_146795_/removalReason` 多候选；空 = 关闭 |
+| `fieldguard` | 空 | E6：`<点号类>:<静态方法>`（`()[Ljava/lang/Object;`）返回受保护对象；不配则 arm 不到 |
+| `fieldreport` | 空 | E6：`<点号类>:<静态方法>`（`(Ljava/lang/String;)V`）回写回调，供 Java 侧计数 |
+| `fieldwatchms` | 1000 | E6：受保护对象集合同步周期（100..60000ms；回写由事件唤醒，不受它限制） |
+| `fieldbackup` / `fieldbackupms` | 空 / 5000 | E6-A：`<点号类>:<静态方法>`（`([Ljava/lang/Object;)V`）native→Java 备份回灌周期 |
+| `tickmethod` / `tickthread` / `tickbridge` / `tickms` | 空 | E6-B：`<类>:<方法>` + 线程名 + `<类>:<静态方法>` + 节流；MethodEntry 冗余触发 |
 | `selftest` | 1 | SHA-256 自测开关 |
 
 ### 3.2 patchDir 契约
@@ -359,7 +399,8 @@ powershell -File tools\mc-native-verify.ps1
 
 ## 9. 下一轮路线
 
-**主线：A1–A3 native 攻击面（双通道）** —— 不重写玩法，只给被对手拦掉的通道各修一条 native 路：
+**主线：A1–A3 native 攻击面（双通道）** —— 不重写玩法，只给被对手拦掉的通道各修一条 native 路；
+**防御线已先行**（E0–E3 + E6 字段写闸门/备份/冗余触发 + E5 客户端兜底，见 §0.2）：
 
 | 编号 | 内容 | 验收 |
 | --- | --- | --- |
@@ -397,7 +438,9 @@ git status --short
 git log --oneline -5
 # 现状核对（本机基线见 §1）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1   # 548
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1 # 153
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-fieldwatch-selftest.ps1 -Build
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-ticktrigger-selftest.ps1 -Build
 cmd /c tools\jvmti-attach\build.cmd                                                          # 145
 powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1               # 1935
 # 然后按 §9 接 A1–A3（先读 PROTOCOL.md §4.6/§4.9 与 native/starsword_jvmti/README.md）

@@ -527,11 +527,12 @@ Check (($protocol -match 'ts=') -and ($protocol -match 'ERROR\|WARN\|INFO\|DEBUG
 Check ($protocol -match 'manifest\.tsv' -and $protocol -match 'origClassSha256Hex' -and $protocol -match 'patchedClassSha256Hex') 'PROTOCOL 定义 manifest.tsv 四列格式'
 Check ($protocol -match 'Agent_OnAttach' -and $protocol -match '返回 0') 'PROTOCOL 给出 attach 成功/失败判据'
 Check ($protocol -match 'can_get_loaded_classes.*无需能力位|无需能力位') 'PROTOCOL 澄清 can_get_loaded_classes 不是能力位'
-Check ($protocol -match '0\.3\.0-me') 'PROTOCOL 标注协议版本与代码版本一致'
+$versionMatch = [regex]::Match($hText['ss_types.h'], 'SS_AGENT_VERSION\s+"([^"]+)"')
+Check ($versionMatch.Success -and $protocol.Contains($versionMatch.Groups[1].Value)) 'PROTOCOL 标注协议版本与代码版本一致'
 Check ($protocol -match 'com\.example\.') 'PROTOCOL 示例使用中性占位符（com.example.*）'
 Check ($protocol -match 'sampleprefixes.*空') 'PROTOCOL 说明 sampleprefixes 默认空'
 Check ($protocol -match 'hook\.count') 'PROTOCOL 记录 hook.count（未配置前缀时的 DEBUG 计数）'
-Check ($hText['ss_types.h'] -match '"0\.3\.0-me"') 'ss_types.h 版本号与 PROTOCOL 一致'
+Check ($versionMatch.Success -and $protocol.Contains($versionMatch.Groups[1].Value)) 'ss_types.h 版本号与 PROTOCOL 一致'
 
 # 日志事件名与 PROTOCOL 交叉核对（新增 event 必须写进 PROTOCOL，否则解析器会漏）
 $eventMatches = [regex]::Matches($cAll, '"(?<ev>(?:agent|options|sha256|patch|caps|event|hook|log|classes|retransform|m1|vm|dump|check|jniops|watchdog|baseline|verify|restore|invariant)\.[a-z0-9._-]+)"')

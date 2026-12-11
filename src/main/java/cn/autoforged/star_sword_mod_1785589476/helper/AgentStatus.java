@@ -348,6 +348,14 @@ public final class AgentStatus {
         lines.add("方法层心跳: " + MethodLayerState.describe());
         lines.add("逐钩子存活: " + HookLiveness.describe());
         lines.add("实体完整性: " + EntityIntegrityProbe.describe());
+        lines.add("存在性权威: " + ExistenceAuthority.describe());
+        lines.add("Native字段闸门: " + NativeFieldGuard.describe());
+        lines.add("Native冗余触发: " + NativeTickBridge.describe());
+        lines.add("防移除链: 统一分型="
+                + cn.autoforged.star_sword_mod_1785589476.hijack.ProtectedEntityWatchdog.triageEnabled()
+                + " 存在性权威="
+                + cn.autoforged.star_sword_mod_1785589476.hijack.ProtectedEntityWatchdog.existenceEnabled()
+                + " " + cn.autoforged.star_sword_mod_1785589476.hijack.ProtectedEntityWatchdog.stats());
         lines.add("未知浮点通道: " + ForeignChannelGuard.describe());
         lines.add("外部通道趋势: " + ChannelTrend.describe());
         lines.add("状态锁: " + cn.autoforged.star_sword_mod_1785589476.hijack.authority.VanillaStateLock

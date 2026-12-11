@@ -452,6 +452,8 @@ public class ModClientForgeEvents {
         MethodLayerState.tick(true);
         // 实体完整性的另一半：服务端好、客户端坏是"立正/空血"最常见的组合。
         EntityIntegrityProbe.tickClient(mc.player);
+        // E5：本地玩家实体被移除/替换时挂回客户端世界并回写最后快照。
+        LocalPlayerPresence.tick(mc);
 
         // 先消费挂起的关屏请求（死亡态复位后再关屏），再做其它界面/控制权恢复。
         processPendingCloseScreen(mc);
@@ -501,6 +503,7 @@ public class ModClientForgeEvents {
     @SubscribeEvent
     public static void onClientLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         try {
+            LocalPlayerPresence.reset();
             cn.autoforged.star_sword_mod_1785589476.hijack.authority.AuthorityHealthStore
                     .asClientMap().clear();
         } catch (Throwable ignored) {

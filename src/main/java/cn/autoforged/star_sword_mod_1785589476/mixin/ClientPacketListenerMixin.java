@@ -1,6 +1,8 @@
 package cn.autoforged.star_sword_mod_1785589476.mixin;
 
+import cn.autoforged.star_sword_mod_1785589476.client.LocalPlayerPresence;
 import cn.autoforged.star_sword_mod_1785589476.client.ModClientForgeEvents;
+import cn.autoforged.star_sword_mod_1785589476.client.RemovalPacketFilter;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
 import cn.autoforged.star_sword_mod_1785589476.helper.ProtectedState;
 import cn.autoforged.star_sword_mod_1785589476.helper.SwordGuard;
@@ -11,6 +13,9 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.PacketUtils;
 import net.minecraft.network.protocol.game.ClientboundPlayerCombatKillPacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -108,4 +113,47 @@ public abstract class ClientPacketListenerMixin {
                 "ClientPacketListenerMixin[层=handleSetHealth TAIL] 用旁路真实血量覆盖原版血量包",
                 player, "包内血量=" + packet.getHealth() + " -> " + real);
     }
-}
+
+    /**
+     * <b>E5-1：移除包过滤（客户端）</b>。
+     *
+     * <p>受保护本地玩家（以及已知受保护玩家）的实体 id 不允许被移除包摘掉：
+     * 全部命中 → 直接丢包；部分命中 → 用过滤后的 id 重建包再交给原版处理。
+     *
+     * <p>线程模型：沿用本类既有约定——先在 HEAD 显式 {@code ensureRunningOnSameThread}，
+     * netty 线程上它会把包重新排到主线程并抛出（由 Connection 吞掉），主线程上继续执行。
+     */
+    // [DEFENSE-MARK] 防御：客户端移除包过滤，本地/受保护玩家不能被摘出客户端世界。
+    @Inject(method = "handleRemoveEntities", at = @At("HEAD"), cancellable = true)
+    private void starSword$filterProtectedRemoval(ClientboundRemoveEntitiesPacket packet, CallbackInfo ci) {
+        Minecraft mc = Minecraft.getInstance();
+        PacketUtils.ensureRunningOnSameThread(packet, starSword$self(), mc);
+        LocalPlayer player = mc.player;
+        if (player == null || mc.level == null) {
+            return;
+        }
+        ProtectedState.setClientLocalPlayer(player.getUUID());
+        if (!PlayerDefense.isAuthorityLocal(player) || !SwordGuard.isProtected(player)) {
+            return;
+        }
+        int[] ids = packet.getEntityIds().toIntArray();
+        RemovalPacketFilter.Result result = RemovalPacketFilter.filter(ids, id -> {
+            if (id == player.getId()) {
+                return true;
+            }
+            Entity entity = mc.level.getEntity(id);
+            if (entity instanceof Player other) {
+                return SwordGuard.isProtected(other) || ProtectedState.clientIsProtected(other.getUUID());
+            }
+            return false;
+        });
+        if (!result.changed()) {
+            return;
+        }
+        ci.cancel();
+        LocalPlayerPresence.noteBlockedRemovePacket(ids.length, result.blockedCount());
+        if (!result.emptyAfterFilter()) {
+            // 主线程上重新交给原版处理（过滤后的 id 不再命中受保护判据，不会递归）。
+            starSword$self().handleRemoveEntities(new ClientboundRemoveEntitiesPacket(result.kept()));
+        }
+    }}

@@ -74,6 +74,16 @@ value        := 两侧空白/成对双引号会被去掉
 | `invariantms` | int | `2000` | `0` 或 `500..3600000` 毫秒；M-E-b 周期检测间隔；`0` = 关闭；仅在 `invariants` 非空时有意义 |
 | `invariantrestore` | bool | `1` | M-E-c：`1`（默认）= 文件里声明了 restore 列即自动恢复；`0` = 全局只检测不恢复 |
 | `invariantrestoremax` | int | `3` | M-E-c：每行最多恢复次数（`0..1000`）；`0` = 该行只报告不恢复；达到上限/连续失败 3 次后停止该行恢复并记 `invariant.restore.limit` |
+| `fieldwatch` | 列表 | **空（关闭）** | E6 字段写闸门目标，最多 4 条：`<点号类>:<字段>[:null\|capture]`；字段名可用 `/` 写多个候选（运行期映射可能是 SRG 或官方名，如 `f_146795_/removalReason`）；空 = 不注册 FieldModification watch、不起线程，行为与旧版一致 |
+| `fieldguard` | spec | **空（不 arm）** | E6 受保护对象来源：`<点号类>:<静态方法>`（签名固定 `()[Ljava/lang/Object;`，也接受返回单个 Object）；native 线程每 `fieldwatchms` 调一次 |
+| `fieldreport` | spec | **空（不回传）** | E6 回写回调（可选）：`<点号类>:<静态方法>`（签名固定 `(Ljava/lang/String;)V`）；native 每次成功回写后调一次，供 Java 侧计数展示 |
+| `fieldwatchms` | int | `1000` | E6 受保护对象集合同步周期（`100..60000` 毫秒）；guard 线程本身在事件通知下立即回写，不依赖该周期 |
+| `fieldbackup` | spec | **空（不回灌）** | E6-A 抗篡改：`<点号类>:<静态方法>`（签名固定 `([Ljava/lang/Object;)V`）；native 侧独立持有的受保护实例周期性灌回 Java（对手清空 Java 表时的恢复通道） |
+| `fieldbackupms` | int | `5000` | E6-A 回灌周期（`100..60000` 毫秒）；同时决定 disarm grace（`max(1000, 2*backupms)` 毫秒内不因"guard 暂时返回空"立刻 disarm） |
+| `tickmethod` | spec | **空（关闭）** | E6-B 冗余触发：`<点号类>:<方法>`（`()V`），如服务端 tick 入口；空 = 不申请 MethodEntry、不起线程，旧行为不变 |
+| `tickthread` | 字符串 | **空（必填）** | E6-B：只在该线程名上开启 `MethodEntry`（如服务端线程），避免全 JVM 事件开销 |
+| `tickbridge` | spec | **空（必填）** | E6-B：`<点号类>:<静态方法>`（`()V`），命中时 JNI 调用它（Java 侧跑 patrol） |
+| `tickms` | int | `0` | E6-B 节流：两次 Java 回调最小间隔毫秒（`0..10000`；0 = 每个事件都调） |
 
 > `sampleprefixes` 默认空：agent 不内置任何目标前缀。不配置时 hook 只做计数，
 > DEBUG 级别每 1000 次回调写一条 `hook.count`，不写逐条 `hook.callback`。
@@ -105,6 +115,19 @@ value        := 两侧空白/成对双引号会被去掉
 > `invariantrestore=0` 或 `invariantrestoremax=0` 时只检测不恢复。恢复是**写操作**（setfield/call），
 > 要求不变量文件可信；有每行次数上限与连续失败保护（见 §4.9）。
 
+> `fieldwatch` 默认空 = **不启用字段写闸门**（不申请 `FieldModification` 事件、不创建线程，行为与旧版完全一致）。
+> 非空时 post-init 阶段注册 watch，并用 `RunAgentThread` 起 guard 线程：`fieldguard` 返回的对象被 arm，
+> 其目标字段被写时由 guard 线程**立即回写**（实测窗口 < 1ms），记 `fieldwatch.*` 事件。见 §4.10。
+> `fieldwatchms` 只管"受保护对象集合多久同步一次"，不影响回写延迟。
+
+> `fieldbackup` 默认空 = 不做 native→Java 回灌。配置后 native 线程把**自己独立持有的** armed 实例集合
+> 周期推给 Java（`NativeFieldGuard.noteNativeBackup`），用于对手清空 Java 侧受保护集合/存在性权威表后自动恢复；
+> 同时 disarm 改成按时间 grace（`max(1000, 2*fieldbackupms)`），保证回灌至少有一次机会。见 §4.10.4。
+
+> `tickmethod` 默认空 = **不启用冗余触发**（不申请 `MethodEntry`、不起线程，行为与旧版完全一致）。
+> 非空时 native 用 `MethodEntry` 只挂在 `tickthread` 声明的线程上，命中 `tickmethod` 就 JNI 调 `tickbridge`；
+> 这是"对手摘掉 Forge 事件总线后"的根触发通道（Java 侧对应 `NativeTickBridge.gameTick()`）。见 §4.11。
+
 ### 2.3 示例（中性占位符）
 
 ```text
@@ -118,6 +141,8 @@ jniops=D:/spec/jniops.tsv,jniopsAt=2,jniopsRepeat=2000,jniopsRepeatCount=4
 patchDir=D:/spec,watchdog=2000
 baselineDir=D:/baseline,verify=1000,restore=1
 invariants=D:/spec/invariants.tsv,invariantms=2000
+fieldwatch=com.example.Holder:f_1_/field,f_2_/callback:capture,fieldguard=com.example.Side:watched,fieldreport=com.example.Side:noteRestore,fieldwatchms=1000
+fieldbackup=com.example.Side:backup,fieldbackupms=5000,tickmethod=com.example.Server:tick,tickthread=Server thread,tickbridge=com.example.Side:onTick,tickms=0
 ss_log=legacy.log,ss_selftest=off
 ```
 
@@ -185,7 +210,7 @@ ss_log=legacy.log,ss_selftest=off
 | `patch.reject` | WARN | `seq` `mode` `name` `expectedOrigSha12` `actualSha12` `refuse=1` | 指纹不符，**拒绝替换** |
 | `caps.potential` | INFO | `ok=1` `note=can_get_loaded_classes_requires_no_capability` | 能力探测 |
 | `caps.add` | INFO/WARN | `cap` `ok=0/1` `err` `reason=notInPotential` | 单个能力位申请结果 |
-| `caps.result` | INFO | `classHook` `retransform` `redefine` `getBytecodes` `tagObjects` `forceEarlyReturn` `constantPool` | 能力位汇总 |
+| `caps.result` | INFO | `classHook` `retransform` `redefine` `getBytecodes` `tagObjects` `forceEarlyReturn` `constantPool` `fieldModification` `methodEntry` | 能力位汇总 |
 | `caps.degraded` | WARN | `reason` `effect` | 关键能力缺失的降级说明 |
 | `event.callbacks` | INFO/ERROR | `ok=1` `count=3` | SetEventCallbacks |
 | `event.enable` | INFO/WARN | `event` `ok=0/1` `err` | SetEventNotificationMode |
@@ -269,6 +294,21 @@ ss_log=legacy.log,ss_selftest=off
 | `invariant.restore.fail` | WARN | `name` `reason=notFound`/`exception`/`refInvalid`/`badSpec`/`badBaseline`/`baselineUnavailable`/`badValue` `attempt` | **M-E-c**：restore 动作执行失败（只记日志并计入连续失败，不崩 JVM） |
 | `invariant.restore.limit` | WARN | `round` `name` `reason=maxAttempts`/`consecutiveFailures` `attempts` `failStreak` `max` | **M-E-c**：该行达到恢复次数上限/连续失败上限，之后不再尝试恢复（只记一次） |
 | `invariant.done` | INFO | `rounds` `checks` `drifts` `recovered` `errors` `baselines` `restoreAttempts` `restoreOk` `restoreFail` `restoreLimits` | 卸载汇总（Agent_OnUnload；线程未启动则不记） |
+| `fieldwatch.disabled` | DEBUG/WARN | `reason` | E6 未启用/启用失败（不致命，见 §4.10.3） |
+| `fieldwatch.config` | INFO | `index` `class` `field` `desc` `mode` | E6 target 解析成功 |
+| `fieldwatch.watch` | INFO | `index` `class` `field` `desc` `mode` `ok=1` | E6 `SetFieldModificationWatch` 成功 |
+| `fieldwatch.hook` | INFO | `kind` `class` `method` `desc` `ok=1` | E6 Java 侧 guard/report 方法解析成功 |
+| `fieldwatch.arm` | INFO | `armed` `targets` `added` `removed` | E6 受保护对象集合变化 |
+| `fieldwatch.restore` | WARN | `field` `new` `expected` `restores` | E6 回写成功（被写值的类 → 回写期望值类） |
+| `fieldwatch.done` | INFO | `events` `restores` `errors` `armed` `syncs` | E6 卸载汇总 |
+| `fieldwatch.backup` | INFO | `armed` `ok=1` | E6-A native→Java 回灌成功（armed 实例数） |
+| `fieldwatch.backup.fail` | WARN | `armed` `reason` `class` | E6-A 回灌失败（Java 异常/数组类不可用等，不致命） |
+| `ticktrigger.start` | INFO | `class` `method` `threadName` `bridge` `throttleMs` `module=methodEntry` | E6-B 配置解析完成、开始等待类/线程 |
+| `ticktrigger.watch` | INFO | `class` `method` `threadName` `bridge` `bridgeMethod` `throttleMs` `ok=1` | E6-B MethodEntry 已在声明线程上开启 |
+| `ticktrigger.wait` | INFO | `attempt` `target` `bridge` `thread` `method` `threadName` | E6-B 类/方法/线程尚未就绪（前 5 次打印，之后静默重试） |
+| `ticktrigger.call` | DEBUG | `count` `method` | E6-B 已回调 Java（每 1000 次记一条 DEBUG） |
+| `ticktrigger.disabled` | WARN | `reason` `err` `spec` | E6-B 未启用/启用失败（不致命） |
+| `ticktrigger.done` | INFO | `events` `calls` `errors` `ready` | E6-B 卸载汇总 |
 | `vm.init` | INFO | `ok=1` `phase=live` | OnLoad 模式 VMInit 回调 |
 | `vm.death` | INFO | `hookCallbacks` `patched` `rejects` `dumpFiles` `dumpFailures` | VMDeath（随后关闭日志） |
 
@@ -785,6 +825,112 @@ event=invariant.recovered round=9 name=marker.class actual=object:com.example.Im
 event=invariant.restore.limit round=9 name=other.row reason=maxAttempts attempts=3 failStreak=3 max=3
 ```
 
+## 4.10 字段写闸门（FieldModification watch）——E6
+
+> 用途：`removalReason` / `levelCallback` 这类 private 字段**没有方法边界**，外部实现的
+> `Field.set` / `Unsafe` / `MethodHandle` 直写拦不住；JVMTI `FieldModification` 是唯一能在
+> "写发生的那一刻"拿到通知的通道。与 §4.6 jniops（一次性计划）互补：这里做**常驻字段写闸门**。
+
+### 4.10.1 target / guard / report
+
+- `fieldwatch=<点号类>:<字段>[:null|capture]`（可多条，最多 4）：
+  - `null`（默认）= 字段被写后立即回写 `null`（对应 `removalReason`）；
+  - `capture` = arm 时快照当前值，被写后回写快照值（对应 `levelCallback`：攻击者把它写成 no-op 回调）；
+  - 字段名可用 `/` 写多个候选名（运行期映射可能是 SRG 或官方名，如 `f_146795_/removalReason`），
+    解析时按 `GetClassFields` + `GetFieldName` 匹配**第一个存在的名字**；只支持对象类型字段；
+- `fieldguard=<点号类>:<静态方法>`：受保护对象来源，签名固定 `()[Ljava/lang/Object;`
+  （也接受返回单个 Object）。agent 线程按 `fieldwatchms` 周期调用，返回值集合即 arm 集合：
+  新对象 `NewGlobalRef` 后 arm，消失的对象 `DeleteGlobalRef` 后 disarm；
+- `fieldreport=<点号类>:<静态方法>`：可选回写回调，签名固定 `(Ljava/lang/String;)V`，
+  每次成功回写后调用一次（参数 = 字段名），Java 侧据此计数展示；
+- `fieldwatchms=<毫秒>`：集合同步周期（100..60000，默认 1000）。**不决定回写延迟**（见下）。
+
+### 4.10.2 执行模型（重要：事件先于 store 落地）
+
+实测（解释器与 JIT 一致）：`FieldModification` 事件在**字节码 store 真正写入字段之前**触发。
+因此**不能在回调里同步回写**（会被随后的原始 store 覆盖）。实现是两段式：
+
+1. 回调（写字段的线程，热路径）：O(armed) 身份比较命中后只置 `dirty` 并
+   `RawMonitorNotify` 唤醒 guard 线程；不做分配/日志/JVMTI 重活；
+2. guard 线程（独立 agent 线程，`RunAgentThread`）：被唤醒后读当前值，与期望值不同则回写；
+   `RawMonitorWait` 阻塞等待，事件驱动无忙等。
+
+实测回写窗口（合成夹具忙等测量）：**avg ≈ 0.17ms，max ≈ 0.56ms**（同一进程、JDK17）。
+`dirty` 有"读到期望值仍保留最多 3 轮"的重试，覆盖"回调先于 store"的窄窗口。
+
+### 4.10.3 事件
+
+| 事件 | 级别 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| `fieldwatch.disabled` | DEBUG/WARN | `reason=notConfigured`/`noFieldModificationCapability`/`noValidTargets`/`enableEventFailed`/`runAgentThreadFailed` | E6 未启用/启用失败（不致命）；`notConfigured` 为 DEBUG |
+| `fieldwatch.config` | INFO | `index` `class` `field` `desc` `mode` | 一条 target 解析成功（`desc` 为运行期解析出的签名） |
+| `fieldwatch.config.bad` | WARN | `index`/`key` `spec` `reason=badSpec` | target/guard/report spec 非法被跳过 |
+| `fieldwatch.target.missing` | WARN | `index` `class` `reason=classNotLoaded` `tries` | 目标类还没加载（前 3 次打印，之后静默重试） |
+| `fieldwatch.target.fail` | WARN | `index` `class` `field` `reason=noSuchFieldOrNotObject`/`notObjectField`/`GetClassFields` | 字段不存在/非对象字段/枚举失败（该 target 不再重试） |
+| `fieldwatch.watch` | INFO | `index` `class` `field` `desc` `mode` `ok=1` | `SetFieldModificationWatch` 成功（至少一个成功后 E6 生效） |
+| `fieldwatch.watch.fail` | WARN | `index` `class` `field` `err` | 注册 watch 失败 |
+| `fieldwatch.lock` | INFO/WARN | `ok` `err` `action=degradedUnlocked` | guard 锁创建结果 |
+| `fieldwatch.event` | INFO | `event=field_modification` `ok=1` | 事件已开启 |
+| `fieldwatch.hook` | INFO | `kind=guard/report` `class` `method` `desc` `ok=1` | Java 侧静态方法解析成功 |
+| `fieldwatch.hook.missing` | WARN | `kind` `class` `method` `desc` `reason=classNotLoaded`/`noSuchMethod` | guard/report 方法暂时/永久不可用（只记一次） |
+| `fieldwatch.arm` | INFO | `armed` `targets` `added` `removed` | 受保护对象集合发生变化（arm/disarm 计数） |
+| `fieldwatch.arm.limit` | WARN | `max` `reason=armedCapacity` | arm 对象数到顶（`SS_FIELDWATCH_MAX_ARMED`，其余对象不 arm） |
+| `fieldwatch.restore` | WARN | `field` `new` `expected` `restores` | 回写成功：`new` = 被攻击写入的值的类（`null` 表示写的是 null），`expected` = 回写的期望值类；`restores` = 累计次数 |
+| `fieldwatch.restore.rewrite` | WARN | `field` `rewrites` | 回写后自旋复读时又发现原始 store 落地，再次回写（事件先于 store 的竞态兜底；`rewrites` = 本轮补写次数） |
+| `fieldwatch.done` | INFO | `events` `restores` `errors` `armed` `syncs` | VMDeath/卸载汇总 |
+
+### 4.10.5 边界
+
+- 只 watch **对象字段**（引用类型）；基本类型字段不支持（回写需要按类型派生）；
+- arm 集合上限 `SS_FIELDWATCH_MAX_ARMED`（64 个对象）；target 上限 4 条；
+- private 字段由 `GetClassFields` 拿 `jfieldID`，不需要描述符，所以 options 里不会出现 `;`；
+- 事件先于 store 落地的语义是 JVM 实现细节，agent 已用"标记 + 紧接回写"适配；
+  如果某 JVM 改成 store 后发事件，本实现仍然正确（只是多一轮判断）；
+- 默认关闭：不配置 `fieldwatch=` 时不申请事件、不起线程，旧行为完全不变。
+
+### 4.10.4 E6-A：native 侧备份回灌（fieldbackup）与 disarm grace
+
+> 动机（防御设计稿 §4.1 P2 / §6）：对手可以反射清空 Java 侧的"存在性权威表 / 受保护集合"。
+> native 侧的 `s_armed` 是**独立于 Java 的**实例集合（持有全局引用），可作为抗篡改备份：
+> 周期把实例推回 Java，Java 侧据此重建 `expected=true` 与受保护集合，fieldguard 下一轮又能看到它们。
+
+- `fieldbackup=<点号类>:<静态方法>`：签名固定 `([Ljava/lang/Object;)V`；armed 非空且距上次
+  ≥ `fieldbackupms` 时调用一次，参数是当前 armed 实例数组（全局引用 → 局部引用数组）；
+- **disarm grace**：`fieldguard` 暂时不返回某对象时，不立刻 disarm，而是等
+  `max(1000, 2*fieldbackupms)` 毫秒仍没再出现才释放（保证回灌至少有一次机会）；
+- 事件：成功 `fieldwatch.backup armed=N ok=1`；失败 `fieldwatch.backup.fail`（不致命）；
+- 默认关闭：不配置 `fieldbackup=` 时不做回灌，旧行为不变。
+
+## 4.11 E6-B：冗余触发（MethodEntry → JNI 调 Java patrol）
+
+> 动机（防御设计稿 §5.4）：对手能反射清空 Forge `EVENT_BUS` 里我们模组的监听，导致"每 tick 巡检"
+> 失去触发。JVMTI `MethodEntry` 是**不依赖事件总线**的触发通道：挂在服务端 tick 方法上，
+> 每次进入直接 JNI 调用 Java 的 `gameTick()`（由 Java 在游戏线程上跑 patrol）。
+
+### 4.11.1 配置
+
+```text
+tickmethod=<点号类>:<方法>      # 目标方法，必须 ()V（如服务端 tick 入口；运行者声明）
+tickthread=<线程名>             # 只在该线程上开启 MethodEntry（如 "Server thread"）
+tickbridge=<点号类>:<静态方法>  # 命中时调用的 Java 静态方法，必须 ()V
+tickms=0..10000                # 两次回调最小间隔（0 = 每个事件都调）
+```
+
+- 默认 `tickmethod=` 空 = 完全不启用（不申请事件、不起线程、旧行为不变）；
+- 类/方法/线程可能晚于 attach 就绪：agent 线程每 200ms 重试解析（前 5 次记 `ticktrigger.wait`）；
+- 只对声明的线程开启 `MethodEntry`，避免全 JVM 事件开销；
+- 线程名/类名/方法名全部来自运行者 options，agent 不内置任何 MC 名字。
+
+### 4.11.2 执行模型与边界
+
+1. 解析成功 → `SetEventNotificationMode(ENABLE, METHOD_ENTRY, thread)` → `ticktrigger.watch ok=1`；
+2. `MethodEntry` 回调（目标线程）：`methodID` 比较 + 节流（`tickms`）→ `CallStaticVoidMethod(bridge)`；
+   异常一律 ExceptionClear；回调内有再入保护；
+3. 卸载/VMDeath 记 `ticktrigger.done events= calls= errors= ready=`；
+4. **已知边界**：在 MethodEntry 回调里跑 Java 业务代码属于重活（设计稿认可、需真机验证）；
+   默认关闭，只在确认 Forge 事件被摘时开启；Java 侧 `NativeTickBridge` 与 Forge tick 入口
+   做同 tick 去重（`tickOncePerTick`），两条触发同时活着也只跑一遍巡检。
+
 ## 5. 能力位说明
 
 | 需求 | 能力位 | 说明 |
@@ -798,6 +944,7 @@ event=invariant.restore.limit round=9 name=other.row reason=maxAttempts attempts
 | M-E 自动恢复 | `can_retransform_classes` | 恢复必需（缺失时 `restore.fail reason=noRetransformCapability`，检测仍可工作） |
 | M-E-b 结构不变量检测 | **无需额外能力位** | 只用 JNI 字段读/方法调用 + `GetLoadedClasses`；`invariants` 为空时不起线程 |
 | M-E-c 不变量 drift 自动恢复 | **无需额外能力位** | 只用 JNI 字段写/方法调用（有次数上限与异常隔离）；`invariantrestore=0` 时只检测 |
+| E6 字段写闸门（FieldModification） | `can_generate_field_modification_events` | 必需；缺失时 `fieldwatch.disabled reason=noFieldModificationCapability`
 | 对象反查/早期返回 | `can_tag_objects` / `can_force_early_return` | 可选，失败不致命 |
 | 已加载类枚举 | **无需能力位** | `GetLoadedClasses` 不需要 capability；`jvmti.h` 中不存在 `can_get_loaded_classes` 位 |
 
@@ -821,6 +968,11 @@ event=invariant.restore.limit round=9 name=other.row reason=maxAttempts attempts
     `invariant.start` 只追加 `restore`/`restoreMax` 字段、`invariant.done` 只追加计数，
     `agent.ready`/`options.parse` 只追加 `invariantRestore`/`invariantRestoreMax` 字段，
     旧 event 语义不变；
+- **0.4.0-e6** 新增 E6 字段写闸门：`fieldwatch`/`fieldguard`/`fieldreport`/`fieldwatchms` 四个 options 与
+  `fieldwatch.*` 事件（见 §4.10）；E6-A 新增 `fieldbackup`/`fieldbackupms` 与 `fieldwatch.backup*` 事件；
+  E6-B 新增 `tickmethod`/`tickthread`/`tickbridge`/`tickms` 与 `ticktrigger.*` 事件（见 §4.11）；
+  `caps.result` 追加 `fieldModification`/`methodEntry` 字段，`agent.ready` 追加
+  `fieldwatchTargets`/`fieldwatchMs` 字段，`options.parse` 追加对应字段；旧 event 语义不变；
 - 解析器遇到未知 event 应忽略并计数，不要报错；
 - `manifest.tsv` 算法标识缺失时默认按 SHA-256；
 - dump 导出产物（§4.3）是**只增不改**的离线输入：`dump-index.tsv` 只追加，`.class`/sidecar

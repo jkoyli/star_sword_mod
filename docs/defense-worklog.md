@@ -488,3 +488,153 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 clean build
 - `src/main/java/.../helper/ModLog.java`（启动横幅两行）
 - `build.gradle`（`star_sword.health.lockStrict` 运行期属性）
 - `README.md`（日志 / 注入自检 / 权威血量 / 死亡语义 / 架构取舍 五节）
+
+---
+
+## 17. 防移除链首轮落地（2026-12-10，E0–E3，纯 Java）
+
+> 依据：`_research/01-调研/05-攻击层级/防移除-玩家存在性防御设计.md`（设计稿 §11 = 本轮落地）。
+> 目标：把"零件散落"收成一条链 —— **统一判据 → 分型 → 多层恢复 → 验证 → 覆盖报告**。
+
+**新增**
+- `src/main/java/.../helper/ExistenceLedger.java`：E0 存在性权威纯逻辑核心（引用身份 + last-valid 状态 + expected 状态机）。
+- `src/main/java/.../helper/ExistenceAuthority.java`：E0 服务端落点（登录/重生/换维度/退服接线、枚举源扩展）。
+- `src/main/java/.../helper/RemovalTriage.java`：E1 分型 + E3 恢复验证的纯逻辑核心（同一份必查项）。
+- `tools/ExistenceLedgerTest.java`（36 项）、`tools/RemovalTriageTest.java`（36 项）：纯 JDK 离线自测。
+
+**修改**
+- `src/main/java/.../hijack/ProtectedEntityWatchdog.java`：枚举源 = PlayerList ∪ 权威表；按分型执行
+  理由还原 / 加回 tick 表 / 补玩家列表 / 全链重挂；全链重挂补"显式加回 EntityTickList"；
+  恢复后 2 tick 显式验证（7 结构 + tick 推进），失败记"恢复验证失败"。
+- `src/main/java/.../helper/EntityIntegrityProbe.java`：抽出 `Structure` + `readStructure(...)`，判据只写一份；
+  `normal tick` 不做 section 扫描。
+- `src/main/java/.../event/ModForgeEvents.java`：E0 生命周期接线；`/starsword defense status` 增权威表/分型信息。
+- `src/main/java/.../helper/EntityRemover.java`：受保护玩家默认攻击侧豁免；红队开关
+  `-Dstar_sword.attack.playerDeepRemove=true` 打开后才对玩家执行五层清扫。
+- `src/main/java/.../helper/AgentStatus.java`：`/starsword agent status` 增"存在性权威""防移除链"。
+
+**开关**：`star_sword.defense.reAttach`（总）、`star_sword.defense.existence`（E0）、
+`star_sword.defense.triage`（E1–E3；false = 旧逻辑）、`star_sword.attack.playerDeepRemove`（红队，默认关）。
+
+**验证（本轮）**
+- 全量 `javac`（165→168 源文件，Forge merged jar + client-extra + gradle 缓存 + local-maven 为 classpath）通过。
+- `ExistenceLedgerTest` 36/36、`RemovalTriageTest` 36/36、既有 `RemovalPolicyTest` / `ProtectedEntityShieldTest` 全绿。
+- 未跑真机（本会话沙箱内 gradle wrapper 与 attach 跨进程不可用；真机红队矩阵见设计稿 §11.4）。
+
+**下一步**：真机红队矩阵（防御必须赢）→ E5 客户端兜底（`handleRemoveEntities`/`ClientLevel`）→
+E6 native（`FieldModification` 即时字段写 + native tag 备份 + CFH 加固）。
+
+---
+
+## 18. E6 首轮落地：native 字段写闸门（2026-12-10）
+
+> 依据：`_research/01-调研/05-攻击层级/防移除-玩家存在性防御设计.md` §5.3 / §11.5。
+> 目标：补上"private 字段直写没有方法边界"的缺口——`removalReason` / `levelCallback` 被
+> `Field.set`/`Unsafe`/`MethodHandle` 直写时，Mixin 与 java agent 都拦不住，只有 JVMTI
+> `FieldModification` 能在写发生的那一刻介入。
+
+**新增（native）**
+- `native/starsword_jvmti/src/ss_fieldwatch.c` / `.h`：target 解析（`GetClassFields` + `GetFieldName`，
+  字段名支持 `f_146795_/removalReason` 这类 SRG/官方名多候选）、`SetFieldModificationWatch`、
+  guard 线程（`RunAgentThread` + `RawMonitorWait` 事件驱动）、回写、`fieldwatch.*` 事件。
+- `native/starsword_jvmti/selftest/run-fieldwatch-selftest.ps1` + 夹具 `FWTarget`/`FWTargetMain`：
+  `-agentpath` 直接启动（不需要跨进程 attach），**12 项检查**。
+- `src/main/java/.../helper/NativeFieldGuard.java`：受保护对象登记表（引用身份语义）+
+  `watchedEntities()`（native fieldguard= 调用）+ `noteNativeRestore(String)`（native fieldreport= 调用）。
+
+**修改**
+- `native/starsword_jvmti/src/ss_options.c`：新增 `fieldwatch`/`fieldguard`/`fieldreport`/`fieldwatchms`；
+  顺带把重复 key 位图 `seen` 从 32 位扩到 64 位（key 数量将超过 32）。
+- `native/starsword_jvmti/src/ss_agent.c`/`ss_types.h`：申请 `can_generate_field_modification_events`、
+  注册回调、post-init 启动、VMDeath 汇总；版本 `0.3.0-me -> 0.4.0-e6`。
+- `native/starsword_jvmti/src/ss_fieldwatch.c`：`ss_fw_split`/`ss_fw_field_name_matches` 等解析工具。
+- `native/starsword_jvmti/selfcheck.ps1`：版本断言由硬编码 `0.3.0-me` 改成"从 ss_types.h 取版本、PROTOCOL 必须包含"（仍 **548 项**全绿）。
+- `src/main/java/.../hijack/ProtectedEntityWatchdog.java`：`CONSISTENT`/恢复验证通过后 `NativeFieldGuard.arm`，
+  离场 `disarm`，停机 `clearAll`。
+- `src/main/java/.../event/ModForgeEvents.java`、`helper/AgentStatus.java`：退服 disarm；
+  `/starsword defense status`、`/starsword agent status` 显示 `NativeFieldGuard.describe()`。
+
+**关键实测结论（影响实现）**：`FieldModification` 事件在**字节码 store 落地之前**触发
+（`-Xint` 与 JIT 一致）→ 回调内同步回写会被随后原始 store 覆盖。实现改为**两段式**：
+回调只置 `dirty` + `RawMonitorNotify`；guard 线程被唤醒后读值并回写；`dirty` 保留最多 3 轮
+"读到期望值"的重试覆盖窄窗口。实测回写窗口典型 **avg≈0.2ms**；偶发单次 **≈15–17ms**（事件先于 store 且写线程被抢占时需要一次等待后回写）。连跑 **20 次**自测稳定通过。
+
+**验证（本轮）**
+- `run-fieldwatch-selftest.ps1`：**12/12 检查通过**，连跑 4 次稳定；输出 `SS_JYMTI FIELDWATCH SELFTEST OK`。
+- `native/starsword_jvmti/selfcheck.ps1`：**548 项，0 失败**（版本断言改为动态后不回归）。
+- 全量 mod `javac`：0 错误（新增 `NativeFieldGuard` 接线）。
+- dist 产物：**已重建**（2026-12-10 00:52，`gradlew distJar -PssNativeLib=…build-e6\starsword_jvmti.dll`）：
+  `dist/star_sword_mod-2.3.30.JAR` = 2,342,563 B / sha `31d9002c…`，内嵌 DLL 213,445 B / sha
+  `f1a0d27d…`（旧 0.3.0-me DLL 已不在包内）；`dist/star_sword_mod-2.3.30.sha256` 同步更新。
+
+**部署 native options（片段）**
+
+```text
+fieldwatch=net.minecraft.world.entity.Entity:f_146795_/removalReason,
+           net.minecraft.world.entity.Entity:f_146801_/levelCallback:capture
+fieldguard=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:watchedEntities
+fieldreport=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:noteNativeRestore
+fieldwatchms=1000
+```
+
+**下一步**：真机红队矩阵（dist 产物已就绪，直接用 `dist/star_sword_mod-2.3.30.JAR`）：
+`-Dstar_sword.attack.playerDeepRemove=true` + 对手直写 `removalReason/levelCallback` →
+期望 `fieldwatch.restore` 出现 + 看门狗 `恢复验证通过`；③ E6 其余项（CFH 加固/M5 回放已具备，
+native tag 备份未做）。
+
+---
+
+## 19. E6 收尾 + E5 客户端兜底（2026-12-10）
+
+> 依据：设计稿 `_research/01-调研/05-攻击层级/防移除-玩家存在性防御设计.md` §4（E5/E6）。
+
+**E6-A · native 备份回灌（抗 Java 表被清）**
+- `ss_fieldwatch.c` 新增 `fieldbackup=<点号类>:<静态方法>`（`([Ljava/lang/Object;)V`）与 `fieldbackupms`：
+  native 独立持有的 armed 实例按周期推回 Java（`NativeFieldGuard.noteNativeBackup`），
+  Java 侧重建存在性权威/受保护集合；disarm 改为按时间 grace（`max(1000, 2*fieldbackupms)`）。
+- 事件：`fieldwatch.backup` / `fieldwatch.backup.fail`。
+- 自测：fieldwatch 用例新增"清空 Java 侧集合 → native 灌回 → 继续回写"，**14 项检查**。
+
+**E6-B · 冗余触发（MethodEntry → JNI 调 Java patrol）**
+- 新增 `ss_ticktrigger.c/.h`：options `tickmethod`/`tickthread`/`tickbridge`/`tickms`；
+  只对声明线程开 `MethodEntry`，命中 `tickmethod`（`()V`）就 JNI 调 `tickbridge`；能力位
+  `can_generate_method_entry_events`；事件 `ticktrigger.start/watch/wait/call/disabled/done`。
+- Java：新增 `helper/NativeTickBridge.java`（`gameTick()`：取 server → `tickOncePerTick`），
+  watchdog/probe 加"同 tick 去重"入口，Forge tick 与 native 触发两条路只跑一遍；
+  开服 `warmUp()` 预加载 bridge 类。
+- 自测：`run-ticktrigger-selftest.ps1` **9 项检查**（声明线程 calls≈2000；其它线程不触发）。
+
+**E5 · 客户端兜底**
+- 新增 `client/RemovalPacketFilter.java`（纯逻辑）+ `client/LocalPlayerPresenceLogic.java`（纯逻辑）
+  + `client/LocalPlayerPresence.java`（客户端 glue）：本地玩家被移除/替换时
+  `ClientLevel.addPlayer(id, local)` 挂回同一实例并回写最后快照（位置/朝向/血量/饥饿）。
+- `mixin/ClientPacketListenerMixin.java` 新增 `handleRemoveEntities` HEAD 过滤：受保护本地玩家与
+  已知受保护玩家的 id 不允许被移除包摘掉；部分命中时重建过滤后的包；沿用既有线程跳转约定。
+- `client/ModClientForgeEvents.java`：客户端 tick 调 `LocalPlayerPresence.tick`；登出 `reset`。
+- 离线自测：`tools/E5ClientPresenceTest.java` **19 项全过**（包过滤 4 类 + 存在性决策 3 组）。
+
+**开关（全部默认开/默认关已注明）**
+`star_sword.defense.fieldGuard`（Java 侧登记开关，默认开）、`star_sword.defense.nativeTickTrigger`（默认开）、
+native options：`fieldbackup*`（默认空=关）、`tickmethod*`（默认空=关）。
+
+**部署 native options 全量片段（E6）**
+
+```text
+fieldwatch=net.minecraft.world.entity.Entity:f_146795_/removalReason,
+           net.minecraft.world.entity.Entity:f_146801_/levelCallback:capture
+fieldguard=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:watchedEntities
+fieldreport=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:noteNativeRestore
+fieldbackup=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:noteNativeBackup
+fieldwatchms=1000,fieldbackupms=5000
+tickmethod=net.minecraft.server.level.ServerLevel:tick,tickthread=Server thread,
+tickbridge=cn.autoforged.star_sword_mod_1785589476.helper.NativeTickBridge:gameTick,tickms=0
+```
+
+**验证（本轮）**
+- E6：`run-fieldwatch-selftest.ps1` **14/14**（连跑 8 次稳定）、`run-ticktrigger-selftest.ps1` **9/9**；
+  native `selfcheck.ps1` **548 项 0 失败**；全量 mod `javac` 0 错误。
+- E5：`tools/E5ClientPresenceTest` **19/19**；全量 `javac` 含 mixin 变更 0 错误。
+- dist 产物：**已重建**（2026-12-10 00:52，见 §18）：`dist/star_sword_mod-2.3.30.JAR` 2,342,563 B / sha `31d9002c…`，内嵌新 DLL `f1a0d27d…`；E5/E6 真机验收待下一轮。
+
+**下一步**：① 真机红队矩阵（dist 产物已就绪；E6-A/B 日志 + E5 客户端表现）；
+② E5 真机重点：对手发移除包/客户端本地实体被换时，`LocalPlayerPresence` 挂回 + 画面恢复。
