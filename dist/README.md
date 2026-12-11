@@ -1,4 +1,11 @@
-# 构建产物下载
+# 发布产物与下载
+
+> **正式下载请走 GitHub Releases**：<https://github.com/jkoyli/star_sword_mod/releases>
+> 最新版直链（固定 URL，始终指向最新 Release）：
+> <https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.3.30.JAR>
+>
+> 本目录保留发布包副本与 SHA-256 表，便于在仓库内核对；新版本由 `v*` 标签触发
+> `.github/workflows/release.yml` 自动发布。
 
 | 版本 | 文件 | SHA-256 | 内容摘要 |
 |---|---|---|---|
@@ -11,8 +18,10 @@
 
 ## 直接下载
 
-- GitHub 网页：<https://github.com/jkoyli/star_sword_mod/blob/main/dist/star_sword_mod-2.3.30.JAR>
-- Raw（可直接给启动器/curl）：<https://github.com/jkoyli/star_sword_mod/raw/main/dist/star_sword_mod-2.3.30.JAR>
+- **Releases 页面（推荐）**：<https://github.com/jkoyli/star_sword_mod/releases>
+- **最新版直链（可给启动器/curl）**：
+  <https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.3.30.JAR>
+- 仓库内副本（仅供核对）：[`star_sword_mod-2.3.30.JAR`](star_sword_mod-2.3.30.JAR)
 
 ## 安装
 

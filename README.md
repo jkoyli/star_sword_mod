@@ -10,12 +10,13 @@
 | 项 | 值 |
 | --- | --- |
 | 当前版本 | **2.3.30**（`gradle.properties` 的 `mod_version`） |
-| 发布产物 | [`dist/star_sword_mod-2.3.30.JAR`](dist/star_sword_mod-2.3.30.JAR)（大写 `.JAR`，内嵌 native DLL 0.4.0-e6） |
+| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.3.30.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.3.30.JAR)（内嵌 native DLL 0.4.0-e6） |
 | 运行环境 | Minecraft 1.20.1 · Forge 47.x · JDK 17 |
 | 构建 | Gradle 8.14.x（wrapper 已带）+ JDK 17 |
 | 许可 | All Rights Reserved（见 [许可与声明](#许可与声明)） |
 
-**下载**：[`dist/README.md`](dist/README.md) 有版本表与 SHA-256；`dist/` 里是发布包（大写 `.JAR`），
+**下载**：优先用 [Releases](https://github.com/jkoyli/star_sword_mod/releases)（每个版本附 jar 与 `.sha256`）；
+仓库 [`dist/`](dist/README.md) 保留发布包副本与校验表，仅供核对。`dist/` 里是发布包（大写 `.JAR`），
 `build/libs/` 里是本地开发包（小写 `.jar`），两者不要互相改名。
 
 ## 功能概览
@@ -52,7 +53,7 @@
 ## 安装
 
 1. Minecraft **1.20.1** + **Forge 47.x**，装 **JDK 17**；
-2. 下载 [`dist/star_sword_mod-2.3.30.JAR`](dist/star_sword_mod-2.3.30.JAR)，放进 `mods/`；
+2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.3.30.JAR`，放进 `mods/`；
 3. 客户端与服务端都要装（单人游戏只需客户端）；
 4. 断根相关命令与开关见 [`docs/sever-commands.md`](docs/sever-commands.md)。
 

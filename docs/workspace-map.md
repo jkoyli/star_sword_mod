@@ -63,6 +63,16 @@
   或在 `gradle.properties` 里取消注释 `org.gradle.java.home`。
 - 大写 `.JAR`（发布包）与小写 `.jar`（开发/生产包）是**刻意区分**，不是笔误，别互相改名。
 
+**发版（正式下载走 GitHub Releases）**：改版本号 → 构建 `distJar` → 提交 → 打标签并推送：
+
+```powershell
+git tag v2.3.30
+git push origin v2.3.30
+```
+
+`.github/workflows/release.yml` 会被 `v*` 标签触发，自动创建 GitHub Release 并上传
+`dist/star_sword_mod-*.JAR` 与 `.sha256`。下载页：<https://github.com/jkoyli/star_sword_mod/releases>。
+
 ## 5. 版本与产物现状（2026-12-11）
 
 - `gradle.properties`：`mod_version=2.3.30`。
