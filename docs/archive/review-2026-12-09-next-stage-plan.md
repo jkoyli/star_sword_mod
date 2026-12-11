@@ -1,8 +1,14 @@
 # 下一阶段方案评估（v2，2026-12-09 修订）
 
+> **已归档（2026-12-11）**：这是 2026-12-09 时点的计划评审，文中数字均为**当时中间快照**，不是最终产物。
+> 落地结果：Phase 0/1/2/4 已完成，2.3.30 已发布（`dist/star_sword_mod-2.3.30.JAR` = 2,342,563 B /
+> sha `31d9002c…`，内嵌 DLL 0.4.0-e6 = 213,445 B / `f1a0d27d…`）；M-C/M-D 未做。剩余待办已并入
+> [`../handover-jvmti-native.md`](../handover-jvmti-native.md) §9。文中“交接文档 §11–§12”等节号指已归档的
+> [`handover-jvmti-native-full-2026-12-09.md`](handover-jvmti-native-full-2026-12-09.md)，非当前入口。
+
 > 评审对象：交接文档 §11–§12 的五项计划（M-A ~ M-E）。
 > 依据：交接文档 §11–§12、`_research/04-证据/logs/2026-12-09-客户端-M3早注入与产品路径.md`、
-> `C:\mcv\client\exp2\P2.md` + `C:\mcv\client\P2-agent.log` + `C:\mcv\client\dump-P2\`、pig2mod 反编译证据
+> `<client-dir>\exp2\P2.md` + `<client-dir>\P2-agent.log` + `<client-dir>\dump-P2\`、pig2mod 反编译证据
 > `_research/04-证据/dumps/pig2mod/decoded/`、以及本轮对工作区/产物的实际核对。
 
 **v2 修订记录（采纳用户纠正）**
@@ -18,7 +24,7 @@
   `tools/mc-client-verify.ps1` 入库。实跑：attach 95 / patch 1866 / selfcheck 330（后随 native 改动升到 344）/ agent-channel OK / distJar OK。
 - **E0：完成（数据部分）**。pig2 关/开均可进世界、overlay 逐帧、无 crash；classDump A/B/C 对比证明"被剥的是其它模组 mixin，
   本模组 mixin 恒在"（§2.3，证据文档 `_research/04-证据/logs/2026-12-09-客户端-E0-classDump对比与mixin归属.md`，
-  归档 `C:\mcv\client\evidence\classdump-archive-20261209\`）。
+  归档 `<client-dir>\evidence\classdump-archive-20261209\`）。
 - **E2'' 工具链：就绪**。
   - native `jniopsrepeat=<ms>` / `jniopsrepeatcount=<n>` 已实现并重建 DLL（151,781 B，sha256 `d4c0c34579a0…`）；
     selfcheck 344 / jniops 自测 66 / M0 19 全绿。
@@ -65,7 +71,7 @@
   - **M-A 开关落 config ✅**：`agent/AgentConfig.java`（`<gameDir>/config/star_sword/agent.properties`，系统属性 > config > 默认，
     缺文件行为不变）已接 `NativeChannel`/`PocAgentBootstrap`；`AgentConfigSelfTest` 54 项、agent-channel PASS、`compileJava` 通过。
     E6 实验证实了动机（自重启确实丢 `-Dstar_sword.poc.agent=0`/`-Dstar_sword.log=true`）。
-  - **最终 dist 产物**：`dist/star_sword_mod-2.3.30.JAR` 2,244,076 B，jar sha256 `09d5372f…`，内嵌 DLL sha256 `d4c0c345…`。
+  - **当时中间 dist 产物（非最终）**：`dist/star_sword_mod-2.3.30.JAR` 2,244,076 B，jar sha256 `09d5372f…`，内嵌 DLL sha256 `d4c0c345…`；最终版见文首。
 
 ---
 
@@ -81,7 +87,7 @@
 3. **`dump-P2` 的 Entity 里，本模组 mixin 和其它模组 mixin 都在**（§2.3）：`cn.autoforged...mixin.EntityMixin`、
    `EntityIsRemovedMixin`、stardome/rainbow/jerotes/irons_spellbooks/trialmonolith/omnimobs/l2library/youkaishomecoming
    等的 mixin 痕迹齐全。→ "pig2 剥离所有其它 mod 的 mixin"至少在 P2 会话**不成立**；
-   "Entity 181,270 → 156,752 B"的干净基线**在当前磁盘上找不到对应工件**（搜遍 `C:\mcv` 只有 `dump-P2` 的 156,919 B）。
+   "Entity 181,270 → 156,752 B"的干净基线**在当前磁盘上找不到对应工件**（搜遍 `<test-env-dir>` 只有 `dump-P2` 的 156,919 B）。
 4. **"面板无文字 / 闪电渲染不全"与"其它 mod mixin 被剥离"之间缺少因果链**：本模组 mixin 只碰
    `Entity/LivingEntity/Player/ServerPlayer/SynchedEntityData/PersistentEntitySectionManager/ClientPacketListener/LocalPlayer`，
    **不碰** `Screen/GameRenderer/LevelRenderer/Font/ParticleEngine`。所以 §9 "209 类变小 → 面板/闪电异常"的推断
@@ -115,7 +121,7 @@
 
 ### 2.1 P2 复算（E2' 的实际结果，已发生）
 
-- 补丁集 `C:\mcv\client\spec-m3ext3.tsv`：`MyLib2` 5 方法（2 判定 → false、`killOtherXform`/`killOtherXformFromMainThread`/
+- 补丁集 `<client-dir>\spec-m3ext3.tsv`：`MyLib2` 5 方法（2 判定 → false、`killOtherXform`/`killOtherXformFromMainThread`/
   `killOtherXformFromMyThread` → void）+ `MyXformer2.transform([B)` → null。
 - `P2-agent.log` 时序（客户端启动为 0 点）：
   - `+3,279 ms` 有效 attach（`load OK channel=native mode=path`）；
@@ -294,7 +300,7 @@ Phase 5 M-D（第二样本触发，默认不做）
 1. `build.gradle`：`stageNative`（DLL → `src/main/resources/starsword/native/win-x64/`）+ `distJar`
    （输出 `dist/star_sword_mod-<ver>.JAR` 大写扩展名 + sha256）。当前手敲 `jar --update` 是 M-A 卡住的直接原因。
 2. 自测接线：`HybridChannelSelfTest`、`NativeLibExtractionSelfTest` 加入 `tools/agent-channel-selftest.ps1`。
-3. 客户端验收脚本入库（现全在 `C:\mcv\client\*.ps1`）：建议 `tools/mc-client-verify.ps1 -Scenario ...`，
+3. 客户端验收脚本入库（现全在 `<client-dir>\*.ps1`）：建议 `tools/mc-client-verify.ps1 -Scenario ...`，
    对齐 `mc-native-verify.ps1` 的"自动恢复现场"纪律。
 4. 基线数字/复现环境：attach 78→95；注明沙箱内 `attach`/`--wait-target` 不可用。
 5. 开关落 config（`star_sword.poc.hooks`、`star_sword.agent.channel` 等）：pig2 重启会丢 `-D`。

@@ -36,19 +36,19 @@
 
 | 项 | 结果 |
 | --- | --- |
-| 原生工具链 | 已装：CMake + Ninja + GCC（MinGW-w64），`C:\Users\luoxi\AppData\Local\native-toolchain\` |
+| 原生工具链 | 已装：CMake + Ninja + GCC（MinGW-w64），`%LOCALAPPDATA%\native-toolchain\` |
 | DLL 构建 | ✅ `build-jvmti.ps1 -Direct` 构建成功：`out\starsword_jvmti\starsword_jvmti.dll`，**151,781 字节**，SHA-256 `d4c0c34579a0c46df768c5793634c6d18091d15126ae504f18b783b2fcd8b2cb`（MinGW 链接会写入 PE 时间戳，重复链接的 SHA 会变、功能不变） |
 | 导出符号 | ✅ `Agent_OnLoad` / `Agent_OnAttach` / `JNI_OnLoad`（objdump 确认） |
 | M0 真实联调 | ✅ `selftest/run-m0-selftest.ps1` 通过（19 项检查）：纯 JDK 目标 JVM + 外部进程 attach；日志有 `agent.start`→`agent.getenv ok=1`→`caps.result`（classHook/retransform/getBytecodes 均 1）→`agent.ready`→`classes.summary`→3 条 `hook.callback`（seq/name/len/sha256） |
-| 静态自检 | ✅ `selfcheck.ps1`：**356 项检查全绿**，输出 `SS_JYMTI SELFCHECK OK`（含 dump / check / jniops / watchdog / redefine 覆盖路径静态断言） |
+| 静态自检 | ✅ `selfcheck.ps1`：**548 项检查全绿**（截至 2026-12-10），输出 `SS_JYMTI SELFCHECK OK`（含 dump / check / jniops / watchdog / redefine 覆盖路径静态断言） |
 | M2 通用端到端 | ✅ `selftest/run-m2-selftest.ps1` 通过（40 项检查）：load 期指纹命中 -> 字节替换 -> 行为翻转；retransform 路径按指纹安全拒绝；错指纹拒绝且行为不变 |
 | 运行期字节导出联调 | ✅ `selftest/run-dump-selftest.ps1` 通过（24 项检查）：`.class` + sidecar SHA（Get-FileHash 一致）+ `dump-index.tsv`（load 与 retransform 两种 mode）；输出 `SS_JYMTI DUMP SELFTEST OK` |
 | 运行期已加载类字节回读联调 | ✅ `selftest/run-check-selftest.ps1` 通过（11 项检查）：attach 后才加载的 `Sample` 被延迟 1s 的 agent 线程回读到 `check.class present=1`、`check.bytecodes method=allow len=31 sha12=<...> body=<...>`、`check.done ok=1`；输出 `SS_JYMTI CHECK SELFTEST OK` |
 | **M4 jniops 端到端** | ✅ `selftest/run-jniops-selftest.ps1` 通过（**66 项检查**）：6 类操作 + jniopswaitclass 等待/超时用例（get/set static+instance field、call static+instance）全部生效；坏类名走 `jniops.op.fail reason=classNotFound`；默认单轮恰好一条 `jniops.run index=0`；`jniopsRepeat=300/Count=3` 用例产生 3 条 `jniops.run`（index=0/1/2、`atMs` 递增）+ 3 条 `jniops.done run=0/1/2`；目标 `STATE` 由 `flag=false counter=7 ...` 变为 `flag=true counter=142 ... box=100`；输出 `SS_JYMTI JNIOPS SELFTEST OK` |
-| **M5 watchdog 端到端** | ✅ `selftest/run-watchdog-selftest.ps1` 通过（**92 项检查**，`-Injection startup`）：覆盖 **retransform 覆盖**与 **redefineClasses 覆盖**两条路径。retransform：tamper 覆盖后 `patch.reapply` 顶回、最终 `STATE GUARD` 仍为 AFTER。redefine：控制组先把未补丁类 redefine 成补丁字节（BEFORE->AFTER，证明 redefine 真的生效），再对已补丁类 redefine 回原字节——**本机 JDK17 实测 RedefineClasses 会经过 ClassFileLoadHook**，`patch.reapply` 在 redefine 调用线程内当场顶回（无 transient revert 窗口），脚本按实测分支断言（若某 VM 上 redefine 绕过 hook，脚本会自动改断言"transient revert -> watchdog 下个周期回放恢复"）。`-Injection attach`（外部 attach，原 M5 用例）保留；输出 `SS_JYMTI WATCHDOG SELFTEST OK` |
+| **M5 watchdog 端到端** | ✅ `selftest/run-watchdog-selftest.ps1` 通过（**92 项检查**，`-Injection startup`）：覆盖 **retransform 覆盖**与 **redefineClasses 覆盖**两条路径。retransform：tamper 覆盖后 `patch.reapply` 顶回、最终 `STATE GUARD` 仍为 AFTER。redefine：控制组先把未补丁类 redefine 成补丁字节（BEFORE->AFTER，证明 redefine 真的生效），再对已补丁类 redefine 回原字节——**本机 JDK17 实测 RedefineClasses 会经过 ClassFileLoadHook**，`patch.reapply` 在 redefine 调用线程内当场顶回（无 transient revert 窗口），脚本按实测分支断言（若某 VM 上 redefine 绕过 hook，脚本会自动改断言"transient revert -> watchdog 下个周期回放恢复"）。`-Injection attach`（外部 attach，原 M5 用例）保留；输出 `SS_JYMTI WATCHDOG SELFTEST OK` |
 | **E6 字段写闸门端到端** | ✅ `selftest/run-fieldwatch-selftest.ps1` 通过（**14 项检查**）：合成夹具写受保护对象的私有字段（字节码 PUT）→ native `FieldModification` 回调 + guard 线程回写 → 字段被压回 `null`；未受保护对象不被误写；`fieldreport` 回调计数；实测回写窗口 **avg≈0.2ms（偶发 15–17ms）**；输出 `SS_JYMTI FIELDWATCH SELFTEST OK`；另含 E6-A 抗篡改用例（清空 Java 侧集合 → `fieldwatch.backup` 灌回） |
 | **E6-B 冗余触发端到端** | ✅ `selftest/run-ticktrigger-selftest.ps1` 通过（**9 项检查**）：`tickmethod`/`tickthread`/`tickbridge` → 声明线程上 MethodEntry → JNI 调 Java bridge（calls≈2000）；其它线程不触发；输出 `SS_JYMTI TICKTRIGGER SELFTEST OK` |
-| attach 器崩溃回退 | ✅ `tools/jvmti-attach` 自测通过（**78 项**）：新增 `--watch`；注入后目标窗口内死亡 -> `watch.died` + exit 7，存活 -> `watch.ok` + exit 0 |
+| attach 器崩溃回退 | ✅ `tools/jvmti-attach` 自测通过（**145 项**）：新增 `--watch`；注入后目标窗口内死亡 -> `watch.died` + exit 7，存活 -> `watch.ok` + exit 0 |
 
 ## 3. 能力清单（M0）
 
@@ -110,7 +110,7 @@ native/starsword_jvmti/
 
 | 平台 | 工具链 | 命令 | 产物 |
 | --- | --- | --- | --- |
-| Windows x64（**本机已实测**） | CMake + Ninja + GCC（MinGW-w64，工具链目录见 §2） | `powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\luoxi\AppData\Local\native-toolchain\build-jvmti.ps1"` | `...\out\starsword_jvmti\starsword_jvmti.dll` |
+| Windows x64（**本机已实测**） | CMake + Ninja + GCC（MinGW-w64，工具链目录见 §2） | `powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1"` | `...\out\starsword_jvmti\starsword_jvmti.dll` |
 | Windows x64 | CMake + VS / MSVC | `cd native\starsword_jvmti; .\build-win.ps1`（或 `-UseCmake`） | `build\starsword_jvmti.dll` |
 | Linux x64 | gcc/clang | `JDK_HOME=<JDK17> ./build-linux.sh` | `build/libstarsword_jvmti.so` |
 | macOS | clang (Xcode CLT) | `JDK_HOME=<JDK17> ./build-linux.sh` | `build/libstarsword_jvmti.dylib` |
@@ -891,7 +891,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-watchdog-self
 本机实测 key 日志（中性名；`-Injection startup`，92 项检查全绿）：
 
 ```text
-event=agent.start name=starsword_jvmti version=0.3.0-me mode=onload
+event=agent.start name=starsword_jvmti version=0.4.0-e6 mode=onload
 event=watchdog.start intervalMs=1000 entries=1 mode=RunAgentThread
 event=patch.apply seq=88 mode=load name=starsword.selftest.Guard origSha12=<12hex> patchedLen=355 applyCount=1
 event=patch.reapply seq=274 mode=retransform name=starsword.selftest.Guard patchedLen=355 reapplyCount=1 refuse=0   # tamper-agent-worker 线程（redefine 同步拦截）

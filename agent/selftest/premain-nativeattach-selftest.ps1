@@ -41,7 +41,7 @@
 #   ... -NativeDll C:\path\starsword_jvmti.dll      # override the DLL
 #   ... -SkipBuild                                  # reuse the existing agent jar
 param(
-    [string]$NativeDll = 'C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll',
+    [string]$NativeDll = "$env:LOCALAPPDATA\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll",
     [switch]$SkipBuild
 )
 

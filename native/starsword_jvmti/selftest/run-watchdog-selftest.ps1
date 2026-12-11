@@ -212,7 +212,7 @@ $fixtureDir = Join-Path $repoRoot 'native\selftest'
 $fixtureBuild = Join-Path $fixtureDir 'build'
 $fixturePatchDir = Join-Path $fixtureBuild 'patchdir'
 $fixtureInputsJar = Join-Path $fixtureBuild 'inputs.jar'
-$toolchainDll = 'C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll'
+$toolchainDll = "$env:LOCALAPPDATA\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll"
 $cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'
 
 # ---------------------------------------------------------------------------

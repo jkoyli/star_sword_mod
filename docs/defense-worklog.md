@@ -1,28 +1,41 @@
-# 防御侧改动记录（star_sword_mod，2.1.0 → 2.2.20）
+# 防御侧改动记录（star_sword_mod，2.1.0 → 2.3.30（2026-12-10 止））
 
-> 本文件记录**本会话**在防御侧做的全部改动，供接手攻击侧的会话阅读。
+> 适用版本：2.3.30 · 最后核对：2026-12-11
+> 版本分段：**§1–§16 = 2.2.20 会话；§10.5 = 2.3.28；§17–§19 = 2.3.30**。
+> 本文件记录防御侧跨 3 个会话的累计改动，供接手攻击侧的会话阅读。
 > 每条都写清：**问题 → 改法 → 涉及文件 → 开关 → 验证 → 边界**。
-> 声明：**没有跑过游戏**。下文所有"验证"都是编译 + 离线断言 + 代码/字节码阅读；
-> 运行期行为仍需实机确认，未验证项集中列在 §8。
+> 声明：**§1–§16 未进游戏；native 自测也只是 `-agentpath` 直启夹具（非游戏内）**。
+> 下文所有"验证"都是编译 + 离线断言 + 代码/字节码阅读；
+> 运行期行为仍需实机确认，未验证项集中列在 §14。
 
 ---
 
 ## 0. 版本归属（先分清哪些是谁做的）
 
+### 0.1 2.1.0–2.2.20
+
 | 版本 | 内容 | 归属 |
 |---|---|---|
-| 2.1.0 | 阶段 4（注入自检 `mixinmon/`）+ 阶段 2（权威血量状态 `hijack/authority/`） | 本会话 |
-| 2.2.0 | 阶段 3（死亡语义解耦：`HealthJudgement` + agent `Position.BODY`） | 本会话 |
-| 2.2.1 ~ 2.2.14 | `ForeignChannelGuard`、`VanillaStateLock`、`AttributeGuard`、`SanitizedFloatItemProxy`、`EntityIntegrityProbe`、`RejectStats`、`MethodLayerState`、`SelfTest`、`LocalPlayerMixin`、`Rules` 等 | **其它迭代**，本会话未改动，仅在其上接线 |
-| 2.2.15 | P0-1 `defaultRequire`、P0-3 生命周期安装、P1-1 restore/forget | 本会话 |
-| 2.2.16 | P1-2 写入语义开关（`HealthWritePolicy`） | 本会话 |
-| 2.2.17 | P1.5 负血/NaN 读取回退（`HealthReadPolicy`） | 本会话 |
-| 2.2.18 | P2 逐钩子存活（`HookLiveness`） | 本会话 |
-| 2.2.19 | P3 通道趋势（`ChannelTrend`） | 本会话 |
-| 2.2.20 | P1-1 尾巴：数据项换装加原版写锁（`f_135346_`） | 本会话 |
+| 2.1.0 | 阶段 4（注入自检 `mixinmon/`）+ 阶段 2（权威血量状态 `hijack/authority/`） | 2.2.20 会话 |
+| 2.2.0 | 阶段 3（死亡语义解耦：`HealthJudgement` + agent `Position.BODY`） | 2.2.20 会话 |
+| 2.2.1 ~ 2.2.14 | `ForeignChannelGuard`、`VanillaStateLock`、`AttributeGuard`、`SanitizedFloatItemProxy`、`EntityIntegrityProbe`、`RejectStats`、`MethodLayerState`、`SelfTest`、`LocalPlayerMixin`、`Rules` 等 | **其它迭代**，2.2.20 会话未改动，仅在其上接线 |
+| 2.2.15 | P0-1 `defaultRequire`、P0-3 生命周期安装、P1-1 restore/forget | 2.2.20 会话 |
+| 2.2.16 | P1-2 写入语义开关（`HealthWritePolicy`） | 2.2.20 会话 |
+| 2.2.17 | P1.5 负血/NaN 读取回退（`HealthReadPolicy`） | 2.2.20 会话 |
+| 2.2.18 | P2 逐钩子存活（`HookLiveness`） | 2.2.20 会话 |
+| 2.2.19 | P3 通道趋势（`ChannelTrend`） | 2.2.20 会话 |
+| 2.2.20 | P1-1 尾巴：数据项换装加原版写锁（`f_135346_`） | 2.2.20 会话 |
 
-> **版本口径提醒**：`docs/client-evidence-checklist.md` 里写的是"目标版本 2.9.6"，与本文件的 2.2.x
-> **不一致**。以 `gradle.properties` 的 `mod_version` 为准（当前 2.2.20）；那份清单来自另一条线，
+### 0.2 2.3.x
+
+| 版本 | 主题 | 章节 |
+|---|---|---|
+| 2.3.21–2.3.27 | 攻击侧剑攻击对齐 rootclass / 换字段后清旧容器 / 字段级身份清扫 / "Entity is already tracked!" 修复（防御侧未改） | —（见 `attack-handover.md`） |
+| 2.3.28 | 出站 channel 层 + 重挂载看门狗 + `StaticContainerIsolator` 容器身份隔离 | §10.5 |
+| 2.3.30 | 防移除 E0–E3 + E6-A/B + E5 + L5 第 4 档 | §17 / §18 / §19 |
+
+> **版本口径提醒**：`docs/client-evidence-checklist.md` 里写的是"目标版本 2.9.6"，与本文件的版本号
+> **不一致**。以 `gradle.properties` 的 `mod_version` 为准（截至 2026-12-10 为 2.3.30）；那份清单来自另一条线，
 > 阅读时注意它提到的"2.9.6 已加载"在当前构建里不会出现。
 
 ---
@@ -375,6 +388,13 @@ accessor mixin 掉线**，连带弄坏攻击侧的 L1/L3。改为运行时按方
 | `-Dstar_sword.poc.agent`（`-PssAgent`） | `1`（发布版也开） | 自附加 agent |
 | `-Dstar_sword.defense.channelGuard` | **true** | §10.5 出站 channel 层拦截（`false` 关） |
 | `-Dstar_sword.defense.reAttach` | **true** | §10.5 容器巡检 + 重挂载看门狗（`false` 关） |
+| `-Dstar_sword.defense.existence` | **true** | §17 E0 存在性权威表 |
+| `-Dstar_sword.defense.triage` | **true** | §17 E1–E3 统一分型/恢复/验证链（`false` = 回退旧看门狗逻辑） |
+| `-Dstar_sword.defense.fieldGuard` | **true** | §18 native 字段写闸门的 Java 侧登记（`false` 关） |
+| `-Dstar_sword.defense.nativeTickTrigger` | **true** | §19 E6-B native `MethodEntry` 触发防移除巡检（`false` 关；native 侧还要配 `tickmethod=`） |
+| `-Dstar_sword.attack.playerDeepRemove` | **false** | §17 红队回归：允许对受保护玩家做深扫（默认跳过） |
+
+> native options（`fieldwatch/fieldguard/fieldreport/fieldbackup*/tickmethod*` 等）见 §18 / §19。
 
 ---
 
@@ -397,6 +417,12 @@ accessor mixin 掉线**，连带弄坏攻击侧的 L1/L3。改为运行时按方
 | 运行日志 | `ProtectedEntityWatchdog[层=移除理由巡检] … 已还原为 null` | P2：受保护玩家被判移除（服务器 tick 路径） |
 | 运行日志 | `ProtectedEntityWatchdog[层=重挂载] … 挂回=true 玩家列表已补回 区块票据已刷新` | P1/P3：实体被抹除后救回 |
 | 运行日志 | `ProtectedEntityWatchdog[层=调度恢复] … 已重新加入调度` | 路径 B：仍在查询表但被移出 tick 表 |
+| 运行日志 | `fieldwatch.restore` / `fieldwatch.backup` | §18/§19 native 字段回写成功 / native 将备份实例灌回 Java |
+| 运行日志 | `ticktrigger.watch` | §19 E6-B native `MethodEntry` 已命中服务端线程并观察 tick |
+| 运行日志 | `LocalPlayerPresence[层=客户端存在性兜底] 本地玩家实体被移除/替换，已挂回客户端世界` | §19 E5 客户端本地玩家挂回 |
+| 运行日志 | `检测到受保护玩家结构异常` | §17 看门狗分型后执行恢复动作的入口 |
+| 运行日志 | `恢复验证通过` / `恢复验证失败` | §17 E3 恢复后 2 tick 的结构 + tick 推进验证 |
+| 运行日志 | `移除判定 FAILED` | §19 L5 第 4 档延迟复扫窗口用尽仍不干净（不掩盖） |
 
 ---
 
@@ -417,7 +443,7 @@ accessor mixin 掉线**，连带弄坏攻击侧的 L1/L3。改为运行时按方
 
 ## 14. 未验证项（如实列出）
 
-1. **没有跑过游戏**：所有验证都是编译 + 离线断言 + 代码/字节码阅读。
+1. **§1–§16 与 native 自测未进游戏**：所有验证都是编译 + 离线断言 + 代码/字节码阅读（§18/§19 的 native 项是 `-agentpath` 直启夹具实测，仍非游戏内）。
 2. `agent` 的 `Position.BODY`（整段替换 `isDeadOrDying`）在真实运行期是否触发 `VerifyError` 只做了
    字节码层面的 `setBody` 验证，**没有跑过 JVM 的类校验**；失败会退回 HEAD 注入（有 fallback），但没实测。
 3. 写锁（§10）的并发收益无法离线证明。
@@ -428,25 +454,26 @@ accessor mixin 掉线**，连带弄坏攻击侧的 L1/L3。改为运行时按方
    都必须在专用服 + 对手模组下对拍；离线只证明了决策核心（`ProtectedEntityShieldTest`）与编译。
 7. 对手若在**我们安装 handler 之前**（登录前）就动手，或替换了整条 pipeline，P0 会降级为只有
    `Connection.send` 层过滤（日志 `安装失败（降级为 send 层过滤）`）。
+8. **E0–E3 红队矩阵未实机**（§17）：`ExistenceLedgerTest` / `RemovalTriageTest` 只证明了纯逻辑；
+   真机下"删掉再挂回 / 换维度 / 退服重进"这些路径仍未对拍。
+9. **E6-A/B 未实机**（§18/§19）：native 夹具 14/14 + 9/9 通过，但 fieldguard 绑定真实玩家、
+   `tickmethod` 命中真实 `ServerLevel.tick`、与 Forge tick 的同 tick 去重都只在夹具里跑过。
+10. **E5 未实机**（§19）：`E5ClientPresenceTest` 19/19 只覆盖纯逻辑；客户端 `addPlayer` 挂回后
+    画面/碰撞/输入是否真的恢复，需在对手发移除包的场景下验收。
 
 ---
 
 ## 15. 构建与验证命令
 
 ```powershell
-# 本仓库 build.ps1 在受限执行策略下会被拒（"not digitally signed"），用 gradlew 直调：
-$env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
+# 用 gradlew 直调（build.ps1 在受限执行策略下会被拒："not digitally signed"）：
+$env:JAVA_HOME = 'C:\path\to\jdk-17'
 $env:JAVA_TOOL_OPTIONS = '-Duser.language=en -Duser.country=US'   # 让 javac 报英文错误，便于读日志
-.\gradlew.bat clean build --console=plain
+.\gradlew.bat clean build --console=plain -I gradle\offline-pins.gradle
 ```
 
-或：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1 clean build
-```
-
-产物：`build\libs\star_sword_mod-<mod_version>.jar`（当前 2.2.20，约 1.14 MB）。
+产物：`build\libs\star_sword_mod-<mod_version>.jar`（2.3.30 = 2,342,563 B；这是开发包，
+发布包 `dist/*.JAR` 见 §19）。
 
 离线断言脚本（临时目录，不随仓库分发）：
 `%TEMP%\writepolicy\HealthPolicyProbe.java`（读写策略）、`%TEMP%\hooks\HookLivenessProbe.java`、
@@ -456,7 +483,9 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 clean build
 
 ---
 
-## 16. 文件清单（本会话新增 / 修改）
+## 16. 文件清单（按会话分段）
+
+### 16.1 2.2.x（§1–§16）
 
 **新增**
 - `src/main/java/.../mixinmon/MixinFailureRegistry.java`
@@ -489,6 +518,45 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 clean build
 - `build.gradle`（`star_sword.health.lockStrict` 运行期属性）
 - `README.md`（日志 / 注入自检 / 权威血量 / 死亡语义 / 架构取舍 五节）
 
+### 16.2 2.3.28（§10.5）
+
+**新增**
+- `src/main/java/.../helper/OutgoingChannelGuard.java`（出站 channel 层，Netty `ChannelOutboundHandlerAdapter`）
+- `src/main/java/.../helper/ProtectedEntityShield.java`（纯 JDK 决策核心）
+- `src/main/java/.../hijack/ProtectedEntityWatchdog.java`（容器巡检 + 重挂载，2.3.30 继续改）
+- `src/main/java/.../sever/StaticContainerIsolator.java`（静态容器身份隔离）
+- `tools/ProtectedEntityShieldTest.java`（纯 JDK 自测）
+
+**修改**
+- `src/main/java/.../event/ModForgeEvents.java`（登录安装 handler、服务端 tick 跑看门狗）
+- `src/main/java/.../helper/AgentStatus.java`（`出站channel层` / `重挂载看门狗` 状态行）
+
+### 16.3 2.3.30（§17–§19）
+
+**新增（Java）**
+- `src/main/java/.../helper/ExistenceLedger.java`（E0 存在性权威核心）
+- `src/main/java/.../helper/ExistenceAuthority.java`（E0 服务端落点）
+- `src/main/java/.../helper/RemovalTriage.java`（E1 分型 + E3 恢复验证）
+- `src/main/java/.../helper/RemovalRecheckPolicy.java`（L5 延迟复扫退避）
+- `src/main/java/.../helper/NativeFieldGuard.java`（E6 native 字段写闸门 Java 落点）
+- `src/main/java/.../helper/NativeTickBridge.java`（E6-B native 触发桥）
+- `src/main/java/.../client/RemovalPacketFilter.java`、`client/LocalPlayerPresenceLogic.java`、`client/LocalPlayerPresence.java`（E5）
+- `src/main/java/.../mixin/ClientPacketListenerMixin.java`（E5 `handleRemoveEntities` 过滤）
+
+**新增（native / 工具）**
+- `native/starsword_jvmti/src/ss_fieldwatch.c` / `.h`、`ss_ticktrigger.c` / `.h`（E6-A/B）
+- `native/starsword_jvmti/selftest/run-fieldwatch-selftest.ps1`、`run-ticktrigger-selftest.ps1`
+- `tools/ExistenceLedgerTest.java`（36 项）、`tools/RemovalTriageTest.java`（36 项）、
+  `tools/E5ClientPresenceTest.java`（19 项）、`tools/L5RemovalUpgradeTest.java`（17 项）
+
+**修改**
+- `src/main/java/.../hijack/ProtectedEntityWatchdog.java`（E0 枚举源、E1 分型、E3 验证、native arm/disarm）
+- `src/main/java/.../helper/EntityRemover.java`（L5 第 4 档：L8 / 收尾 facade / 直写 channel / 延迟复扫 / 玩家豁免）
+- `src/main/java/.../helper/EntityIntegrityProbe.java`（抽出 `Structure` + `readStructure`）
+- `src/main/java/.../event/ModForgeEvents.java`、`helper/AgentStatus.java`（生命周期接线、状态行）
+- `src/main/java/.../client/ModClientForgeEvents.java`（E5 客户端 tick / 登出 reset）
+- `native/starsword_jvmti/src/ss_agent.c`、`ss_options.c`、`ss_types.h`（fieldwatch / ticktrigger 注册）
+
 ---
 
 ## 17. 防移除链首轮落地（2026-12-10，E0–E3，纯 Java）
@@ -519,7 +587,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 clean build
 **验证（本轮）**
 - 全量 `javac`（165→168 源文件，Forge merged jar + client-extra + gradle 缓存 + local-maven 为 classpath）通过。
 - `ExistenceLedgerTest` 36/36、`RemovalTriageTest` 36/36、既有 `RemovalPolicyTest` / `ProtectedEntityShieldTest` 全绿。
-- 未跑真机（本会话沙箱内 gradle wrapper 与 attach 跨进程不可用；真机红队矩阵见设计稿 §11.4）。
+- 未跑真机（该轮沙箱内 gradle wrapper 与 attach 跨进程不可用；真机红队矩阵见设计稿 §11.4）。
 
 **下一步**：真机红队矩阵（防御必须赢）→ E5 客户端兜底（`handleRemoveEntities`/`ClientLevel`）→
 E6 native（`FieldModification` 即时字段写 + native tag 备份 + CFH 加固）。
@@ -554,7 +622,7 @@ E6 native（`FieldModification` 即时字段写 + native tag 备份 + CFH 加固
 - `src/main/java/.../event/ModForgeEvents.java`、`helper/AgentStatus.java`：退服 disarm；
   `/starsword defense status`、`/starsword agent status` 显示 `NativeFieldGuard.describe()`。
 
-**关键实测结论（影响实现）**：`FieldModification` 事件在**字节码 store 落地之前**触发
+**native 夹具实测结论（`-agentpath` 直启，非游戏内；影响实现）**：`FieldModification` 事件在**字节码 store 落地之前**触发
 （`-Xint` 与 JIT 一致）→ 回调内同步回写会被随后原始 store 覆盖。实现改为**两段式**：
 回调只置 `dirty` + `RawMonitorNotify`；guard 线程被唤醒后读值并回写；`dirty` 保留最多 3 轮
 "读到期望值"的重试覆盖窄窗口。实测回写窗口典型 **avg≈0.2ms**；偶发单次 **≈15–17ms**（事件先于 store 且写线程被抢占时需要一次等待后回写）。连跑 **20 次**自测稳定通过。
@@ -563,9 +631,8 @@ E6 native（`FieldModification` 即时字段写 + native tag 备份 + CFH 加固
 - `run-fieldwatch-selftest.ps1`：**12/12 检查通过**，连跑 4 次稳定；输出 `SS_JYMTI FIELDWATCH SELFTEST OK`。
 - `native/starsword_jvmti/selfcheck.ps1`：**548 项，0 失败**（版本断言改为动态后不回归）。
 - 全量 mod `javac`：0 错误（新增 `NativeFieldGuard` 接线）。
-- dist 产物：**已重建**（2026-12-10 00:52，`gradlew distJar -PssNativeLib=…build-e6\starsword_jvmti.dll`）：
-  `dist/star_sword_mod-2.3.30.JAR` = 2,342,563 B / sha `31d9002c…`，内嵌 DLL 213,445 B / sha
-  `f1a0d27d…`（旧 0.3.0-me DLL 已不在包内）；`dist/star_sword_mod-2.3.30.sha256` 同步更新。
+- dist 产物：**已重建**（2026-12-10 00:52，`gradlew distJar -PssNativeLib=…build-e6\starsword_jvmti.dll`），
+  详见 §19（大小 / sha / 内嵌 DLL 版本都在那里）。
 
 **部署 native options（片段）**
 
@@ -577,10 +644,10 @@ fieldreport=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:note
 fieldwatchms=1000
 ```
 
-**下一步**：真机红队矩阵（dist 产物已就绪，直接用 `dist/star_sword_mod-2.3.30.JAR`）：
+**下一步**：① 真机红队矩阵（dist 产物已就绪，直接用 `dist/star_sword_mod-2.3.30.JAR`）：
 `-Dstar_sword.attack.playerDeepRemove=true` + 对手直写 `removalReason/levelCallback` →
-期望 `fieldwatch.restore` 出现 + 看门狗 `恢复验证通过`；③ E6 其余项（CFH 加固/M5 回放已具备，
-native tag 备份未做）。
+期望 `fieldwatch.restore` 出现 + 看门狗 `恢复验证通过`；② E6 其余项（CFH 加固/M5 回放已具备；
+native tag 备份未做，**E6-A 用 native 独立 global ref 集合做等效备份**）。
 
 ---
 
@@ -634,7 +701,7 @@ tickbridge=cn.autoforged.star_sword_mod_1785589476.helper.NativeTickBridge:gameT
 - E6：`run-fieldwatch-selftest.ps1` **14/14**（连跑 8 次稳定）、`run-ticktrigger-selftest.ps1` **9/9**；
   native `selfcheck.ps1` **548 项 0 失败**；全量 mod `javac` 0 错误。
 - E5：`tools/E5ClientPresenceTest` **19/19**；全量 `javac` 含 mixin 变更 0 错误。
-- dist 产物：**已重建**（2026-12-10 00:52，见 §18）：`dist/star_sword_mod-2.3.30.JAR` 2,342,563 B / sha `31d9002c…`，内嵌新 DLL `f1a0d27d…`；E5/E6 真机验收待下一轮。
+- dist 产物：**已重建**（2026-12-10 00:52）：`dist/star_sword_mod-2.3.30.JAR` 2,342,563 B / sha `31d9002c…`，内嵌 DLL 0.4.0-e6 = 213,445 B / sha `f1a0d27d…`（旧 0.3.0-me 已不在包内）；`dist/star_sword_mod-2.3.30.sha256` 同步更新；E5/E6 真机验收待下一轮。
 
 **下一步**：① 真机红队矩阵（dist 产物已就绪；E6-A/B 日志 + E5 客户端表现）；
 ② E5 真机重点：对手发移除包/客户端本地实体被换时，`LocalPlayerPresence` 挂回 + 画面恢复。

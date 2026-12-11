@@ -1,5 +1,7 @@
 # 机制面板（Mechanic Panel）
 
+> 适用版本：2.3.30（35 项） · 最后核对：2026-12-11
+
 游戏内实时查看并切换本模组机制开关的界面。开关状态**全部持久化**：攻击侧与玩家四项写玩家 NBT
 （跟存档、跨死亡克隆、跨重启），全服两项写世界存档。
 
@@ -10,6 +12,13 @@
 > **`2.3.10` 取消启动拦截**：游戏加载完直接进主菜单，不再弹配置页。
 > **`2.3.11`**：面板改为 **6 组标签页**、25 项按**父子**层级展示（父关时子仍可单独开）、
 > **全部开关默认关闭**、`remove` 两档（普通 remove / 清列表）互斥。
+> **`2.3.13`**：当前血量 / 血量上限拆成两个独立开关 + 两个数值项；
+> **`2.3.14`**：删除防御组的「移除模式」面板项；移除语义只保留「清场移除」+「移除深度」；
+> **`2.3.17`**：新增「星辉伤害」总开关 + 伤害值；
+> **`2.3.18`**：新增「剑攻击力」（输入框，0–4096）；
+> **`2.3.25`**：移除深度由三档收敛为两档（`VANILLA(0)` / `LIST(1)`，旧 hardRemove 并入 LIST）；
+> **`2.3.30`**：面板项以 `MechanicRegistry` 为唯一来源，当前 **35 项 / 6 组**（含断根 4 项、
+> 清零模式、写血量层等）。
 
 ## 两种打开方式（按「离游戏进程多远」排）
 
@@ -20,7 +29,7 @@
 ```
 
 > **不要直接双击 `mechanic-editor\build\libs\*.jar`。**
-> 这台机器上 `.jar` 的文件关联指向 `C:\Program Files\Java\jre1.8.0_481\bin\javaw.exe`，
+> 这台机器上 `.jar` 的文件关联指向 `C:\Program Files\Java\jre1.8.0_xxx\bin\javaw.exe`，
 > 用 Java 8 去跑编译自 Java 17 的类会在进入 `main` 之前抛 `UnsupportedClassVersionError`，
 > 弹出系统通用的「A Java Exception has occurred.」——那不是编辑器坏了，是 JDK 选错了。
 >
@@ -59,9 +68,12 @@ java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --dum
 java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --uitest     # 自动截图到 build/editor-uitest.png
 ```
 
+> **以下是 2.3.4 时期的本机历史快照**，实例名/路径/已装 jar 版本仅用于对照格式，不是当前状态；
+> 当前版本以 `gradle.properties` 的 `mod_version` 为准。
+
 本机实测输出（节选）：`HMCL = ...\桌面\文件夹\游戏\HMCL-3.16.3.exe`、`默认实例 = 1.20.1-Forge`、
 `配置文件 = ...\versions\1.20.1-Forge\config\star_sword_mod_1785589476_mechanics.json`、
-`已装 mod = star_sword_mod-2.3.4.jar`。
+`已装 mod = star_sword_mod-2.3.4.jar`（历史快照）。
 
 > **界面曾经是空白的**，原因有两个，都记在这里免得再犯：
 > ① `JScrollPane` 里的内容面板用普通 `JPanel + BoxLayout` 时，BoxLayout 会按子组件的
@@ -91,7 +103,7 @@ java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --uit
 
 ```json
 {
-  "mod_version": "2.3.4",
+  "mod_version": "2.3.30",
   "loaded_at": 1700000000000,
   "heartbeat": 1700000001234,
   "in_world": true,
@@ -106,8 +118,9 @@ java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --uit
 
 编辑器据此给出 6 种状态：未启动 / 正在启动（进程活着但无心跳）/ 运行中（尚未进入世界）/
 运行中（显示玩家与维度）/ 心跳停止（>8s 无更新）/ 进程已退出。并做**预设对账**：
-把界面上的 11 项与 `values`（服务端权威值）逐项比较（开关比布尔、数值比到 1e-6），
-显示「预设已全部生效 11/11」或「未完全生效 9/11：禁止生成、范围半径 —— 写入要求手持星辉剑；全服项需要 op2」。
+把界面上的每一项与 `values`（服务端权威值）**逐项**比较（开关比布尔、数值比到 1e-6），
+数量随 `MechanicRegistry` 变化；显示「预设已全部生效」或「未完全生效：禁止生成、范围半径 ——
+写入要求手持星辉剑；全服项需要 op2」。
 
 > 这是单向的：游戏只写状态、不读编辑器；编辑器只读状态、不往游戏里塞指令。
 > 好处是不需要端口、不穿防火墙、不会因为 socket 被拦而让游戏卡住；代价是最长 2 秒延迟。
@@ -141,53 +154,70 @@ java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --uit
 > **快捷键已取消**：`Shift+Z`（防缴械）与 `Shift+C`（移除模式）两条快捷键已删除，
 > 这两个开关现在只能从面板切换；符咒右键仍然保留。
 
-## 面板里的 25 项（6 组标签页）
+## 面板里的 35 项（6 组标签页）
 
-2.3.11 起，25 项按组分成 **6 个标签页**（顶部标签切换，只显示当前组的行），
+当前 **35 项**按组分成 **6 个标签页**（顶部标签切换，只显示当前组的行）；项数以
+`MechanicRegistry` 为唯一来源，2.3.11 起就是 6 组，之后只增项不增组。
 子项按 `parent` 缩进 12px 并带一条左侧竖线标记。这样卡片高度固定，不会因为项数增长变成一长条。
 
 | 组 | 面板项 | 控件 | 作用域 | 默认 |
 |---|---|---|---|---|
 | 防御 | 防缴械 | 开关 | 按玩家 | 关 |
-| 防御 | 移除模式 | 开关 | 按玩家 | 关 |
 | 防御 | 反击之符 | 开关 | 按玩家 | 关 |
 | 防御 | 反射之符 | 开关 | 按玩家 | 关 |
 | 防御 | 禁止生成 | 开关 | 全服 op2 | 关 |
 | 防御 | 严格写入语义 | 开关 | 全服 op2 | 关 |
+| 攻击 | 剑攻击力 | 输入框 0–4096 | 按玩家 | 2048 |
+| 攻击 | 星辉伤害 **（父）** | 开关 | 按玩家 | 关 |
+| 攻击 | └ 星辉伤害值 | 输入框 0–2048 | 按玩家 | 0（满额） |
 | 攻击 | 全部伤害类型轮打 | 开关 | 按玩家 | 关 |
 | 攻击 | 死亡锁 | 开关 | 按玩家 | 关 |
 | 攻击 | 远距离拾取 | 开关 | 按玩家 | 关 |
 | 攻击 | 范围半径 | 滑杆 1–512 格 | 按玩家 | 128 |
 | 攻击 | 投射物溅射 | 滑杆 0–512 格 | 按玩家 | 6 |
-| 清场 | 清场移除 **（父）** | 开关 | 按玩家 | 关 |
+| 清场 | 清场移除 **（父 / 总闸）** | 开关 | 按玩家 | 关 |
 | 清场 | └ 清掉落物 | 开关 | 按玩家 | 关 |
 | 清场 | └ 清经验球 | 开关 | 按玩家 | 关 |
-| 清场 | └ 移除深度 | 滑杆两档 0/1 | 按玩家 | 0 普通remove（1=清列表） |
+| 清场 | └ 移除深度 | 滑杆两档 0/1 | 按玩家 | 0 VANILLA（1=LIST） |
 | 清场 | └ 移除收尾 | 开关 | 全服 op2 | 关 |
-| 血量 | 直写血量 **（父）** | 开关 | 全服 op2 | 关 |
+| 清场 | 断根 **（父）** | 开关 | 按玩家 | 关 |
+| 清场 | └ 断根模式 | 滑杆两档 0/1 | 按玩家 | 1 执行断根（0=只报告） |
+| 清场 | └ 断根后移除实体 | 开关 | 按玩家 | 开 |
+| 清场 | └ 仅存活时断根 | 开关 | 按玩家 | 开 |
+| 血量 | 直写血量 **（父）** | 开关 | 按玩家 | 关 |
+| 血量 | └ 写入血量值 | 输入框 0–2048 | 按玩家 | 0（=判死） |
+| 血量 | 血量上限 **（父）** | 开关 | 按玩家 | 关 |
+| 血量 | └ 写入上限值 | 输入框 0–2048 | 按玩家 | 0（=上限归零） |
 | 血量 | └ 字节码定位字段 | 开关 | 全服 op2 | 关 |
 | 血量 | └ 影子字段写入 | 开关 | 全服 op2 | 关 |
+| 血量 | └ 写血量层 | 滑杆三档 0/1/2 | 按玩家 | 0 自动 |
 | 血量 | 读侧劫持 | 开关 | 全服 op2 | 关 |
 | 清零 | 反射清零 **（父）** | 开关 | 全服 op2 | 关 |
 | 清零 | └ 无差别清扫 | 开关 | 全服 op2 | 关 |
+| 清零 | └ 清零模式 | 滑杆三档 0/1/2 | 按玩家 | 0 写血+清通道 |
 | 校验 | 射线距离校验 **（父）** | 开关 | 全服 op2 | 关 |
 | 校验 | └ 射线视线校验 | 开关 | 全服 op2 | 关 |
 
-### 父子集：父关，子仍可单独开
+### 父子集：只适用于能力组；清场移除是总闸
 
-父子是**集**不是**与**：
+父子是**集**不是**与**，但这条规则只适用于防御/血量这类"能力组"：
 
 * 父项 = 「这一组能力整体可用」；子项 = 「只让这一项生效」；
 * 闸门判定统一写成 `父 || 子`，所以**父项关掉时子项依然生效**，面板也不会灰掉子项：
   * `attack_blind_zeroing` 单独开 → 即使「反射清零」关着，清扫仍会执行；
   * `attack_shadow_write` 单独开 → 即使「直写血量」关着，也会为了写影子字段而写入权威血量。
-* 互斥只发生在一处：**`attack_remove_depth` 的两档**（0 普通 remove / 1 清列表）
+* **清场组不是并集**：`attack_clear_remove` 是**能力总闸**——关掉时不摘实体，且移除深度被强制按
+  `VANILLA` 走（`StarSwordAttack#area` / `EntitySearchHelper#clearMobsInRadius` 里的
+  `remove ? removeDepth : VANILLA`）。这与"父关子仍生效"是相反语义，原因与修法见
+  [`attack-switch-fixes.md` §3](attack-switch-fixes.md#3-a17-清场移除闸门是或关掉关不掉)。
+* 互斥只发生在一处：**`attack_remove_depth` 的两档**（0 VANILLA / 1 LIST）
   是同一个枚举的两个取值，任意时刻只能是其中一档——这就是"两档相斥"的实现，不需要额外规则。
 
-### 默认值：全部关闭
+### 默认值：顶层开关全部关闭
 
-2.3.11 起**所有开关默认关闭**（= 什么都不额外做，只有基础伤害管道），需要哪个手动打开。
-数值项保留可用的默认值（范围半径 128、溅射 6、移除深度 0 普通 remove）。
+2.3.11 起**顶层开关默认关闭**（= 什么都不额外做，只有基础伤害管道），需要哪个手动打开。
+断根的两个子项（移除实体 / 仅存活时断根）默认开，但父总闸关着，所以不生效。
+数值项保留可用的默认值（范围半径 128、溅射 6、移除深度 0 VANILLA、剑攻击力 2048）。
 启动参数（`-Dstar_sword.attack.*` / `-Pss*`）仍然只作为"启动默认值"参与，存档里已有该项时以存档为准。
 
 **攻击侧为什么按玩家**：这几项描述的是「我的剑怎么打」。做成全服会出现「别人关了死亡锁，
@@ -269,11 +299,12 @@ src/main/java/.../client/gui/MechanicPanelScreen.java   面板界面
 src/main/java/.../networking/packet/MechanicSnapshotPacket.java
 src/main/java/.../networking/packet/MechanicSetPacket.java
 src/main/java/.../networking/packet/MechanicSnapshotRequestPacket.java
+src/main/java/.../networking/packet/MechanicResetPacket.java
 ```
 
 改动（均为追加，无行为改写）：
 
-- `networking/ModMessages.java`：注册 3 个新包（id 10–12）+ 3 个发送方法；
+- `networking/ModMessages.java`：注册 4 个新包（id 10–13，含 `MechanicResetPacket`）+ 4 个发送方法；
 - `helper/MechanicRegistry.java`：面板写「防缴械」时补发一次 `AntiDisarm.syncToClient`。这是
   既有入口 `ToggleAntiDisarmPacket` 的副作用（写完 NBT 后同步「开关 + 备份」给客户端），
   客户端那半条防缴械（本地预判回填 / 缺剑通知）以它为总闸，漏了就变成「面板显示已开、
@@ -282,7 +313,8 @@ src/main/java/.../networking/packet/MechanicSnapshotRequestPacket.java
 - `client/ModKeybinds.java`：新增 `OPEN_MECHANIC_PANEL`（默认 `M`）；
 - `client/ModClientForgeEvents.java`：新增面板开关键处理；`forceClientScreenRecovery` 现在**只关死亡界面**
   （2026-12-06 起取消了"非白名单界面每 tick 强制关闭"，否则会把其它模组 GUI 一起关掉；机制面板无需再登记白名单）；
-- `resources/assets/.../lang/{zh_cn,en_us}.json`：各新增 19 个面板文案键（五项各 2 条 + 9 条通用）。
+- `resources/assets/.../lang/{zh_cn,en_us}.json`：各新增对应面板文案键——每个注册项一对
+  `gui.<modid>.mech.<id>` / `.desc`，另有分组名、标题、按钮等通用键；数量随 `MechanicRegistry` 变化，不写死。
 
 ## 想继续扩的话
 

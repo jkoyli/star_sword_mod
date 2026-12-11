@@ -1,7 +1,8 @@
-# 客户端对抗日志采集清单（star_sword_mod，目标版本 2.9.6）
+# 客户端对抗日志采集清单（star_sword_mod，当前 2.3.30）
 
-> 本文件是对 `client-evidence-checklist` 的修订版：原清单里有 3 处与 2.9.6 实际行为不符，
-> 按原样采集会漏证据，已在下方标注 **[修订]**。
+> 适用版本：2.3.30（2.9.6 为历史并行线） · 最后核对：2026-12-11
+
+> 2.9.6 是另一条历史/并行线的版本号，**采集方法**可复用；具体命令、日志开关与版本行以 2.3.30 为准。
 
 ## 背景
 
@@ -11,8 +12,10 @@
 
 ## 前置
 
-1. 确认版本：`latest.log` 里应有 `星辉剑 2.9.6 已加载`（`StarSwordMod.<init>:16`）。
-2. 正式环境默认不写日志，启动参数加 `-Dstar_sword.log=true`（JVM args，不是游戏参数）。
+1. **先打开日志**：正式环境（发布版 jar）**默认静默**，启动参数加 `-Dstar_sword.log=true`
+   （JVM args，不是游戏参数）；不加这一条，`logs/` 下不会出现本模组日志文件。
+2. 确认版本：`latest.log` 里应有 `星辉剑 <mod_version> 已加载`（`<mod_version>` 即当前构建版本，
+   如 2.3.30；横幅由 `ModLog` 在初始化时输出）。
 3. 对手模组要在场（`the_trial_monolith` 或 `fantasy_ending` 任一）。
 4. 需要一次“被攻击时正卡住”的现场：进游戏站定 → 触发攻击 → **卡住期间**执行下面的命令并存日志。
 
@@ -22,14 +25,21 @@
 
 ```
 /starsword agent status
+/starsword defense status
+/starsword scope
 ```
 
-该子命令在 2.9.6 存在（`ModForgeEvents` 注册 `starsword` → `agent` → `status`），输出包含：
-方法层防御状态、权威血量存储、同步键、Mixin 注入自检、注入对账、方法层心跳、实体完整性。
-命令不存在时改试 `/starsword status`。
+三条子命令都在 `ModForgeEvents` 里注册（`starsword` → `agent status` / `defense status` / `scope`）：
 
-**[修订]** 这份输出**不会**写进日志文件，只有命令回显。所以第 1 步必须人工复制，
-日志采集无法替代它。
+- `/starsword agent status`：方法层防御状态、权威血量存储、同步键、Mixin 注入自检、注入对账、
+  方法层心跳、实体完整性；
+- `/starsword defense status`：出站 channel 层、重挂载看门狗、防移除链分型、Native 字段闸门、
+  Native 冗余触发、受保护存活快照；
+- `/starsword scope`：面向玩家的生效范围报告（分组覆盖 + 对账 + 自身保护状态）。
+
+**命令回显与日志是双份**：`agent status` 逐行落到 `logs/star_sword_mod_1785589476.log`，前缀
+`agent status |`；`scope` 同样落盘（前缀 `scope |`），`defense status` 走 `defense status |`。
+所以既可以在游戏里整段复制，也可以事后 grep 日志，不再有"只存在于聊天栏"的输出。
 
 ### 2) 守方日志相关行
 
@@ -41,23 +51,24 @@
 
 ```
 getHealth BODY | clientState | 实体完整性（客户端） | 方法层心跳 | 注入对账 |
-已中和 | 通道探测 | agent remove | OutgoingFilter | 存档前修正 | 同步项清单
+已中和 | 通道探测 | EntityRemover.sweep | IdentitySweeper | OutgoingFilter |
+存档前修正 | 同步项清单
 ```
 
-**[修订]** 原清单里的 `同步键` 一行**不会**出现在日志里（只在 `/starsword agent status`
-的输出里），抓它永远 0 命中；真正能在日志里看到同步项的是 `同步项清单`
-（`HealthDataItemInstaller.dumpFloatChannels`）。
-同理 `agent remove` 在 2.9.6 也没有日志点，实体移除相关请改抓 `硬摘除|EntityRemover|removeFromStorage`。
+- `同步键` 现在会随 `agent status |` 段一起落日志（由 `/starsword agent status` 触发），
+  不再只在聊天栏；运行期真正能看同步项的是 `同步项清单`（`HealthDataItemInstaller.dumpFloatChannels`）。
+- `agent remove` 没有日志点；实体移除相关请抓 `EntityRemover.sweep`（各层清扫）与 `IdentitySweeper`
+  （字段级身份清扫执行体）。`removeFromStorage` 在代码里 0 引用，抓它永远 0 命中。
 
 PowerShell（把 `$log` 换成实际路径）：
 
 ```powershell
 $log = "$env:APPDATA\.minecraft\logs\star_sword_mod_1785589476.log"
-Select-String -Path $log -Pattern 'getHealth BODY|clientState|实体完整性（客户端）|方法层心跳|注入对账|已中和|通道探测|OutgoingFilter|存档前修正|同步项清单' |
+Select-String -Path $log -Pattern 'getHealth BODY|clientState|实体完整性（客户端）|方法层心跳|注入对账|已中和|通道探测|EntityRemover\.sweep|IdentitySweeper|OutgoingFilter|存档前修正|同步项清单|agent status \|' |
   ForEach-Object { $_.Line }
 ```
 
-**[修订]** `star_sword_mod_*.log` 是 **UTF-8**，而 `latest.log` 是**平台默认编码（中文 Windows = GBK）**。
+`star_sword_mod_*.log` 是 **UTF-8**，而 `latest.log` 是**平台默认编码（中文 Windows = GBK）**。
 用 UTF-8 去读 `latest.log` 会得到乱码并让中文关键字全部不命中，读之前先统一编码：
 
 ```powershell
@@ -68,7 +79,7 @@ $lines | Where-Object { $_ -match '星辉剑|\[ss-agent\]' }
 
 ### 3) agent 侧启动行
 
-**[修订]** `[ss-agent]` 这些行**不在 `latest.log` 里**，而是独立的 `logs/starsword-agent.log`
+`[ss-agent]` 这些行**不在 `latest.log` 里**，而是独立的 `logs/starsword-agent.log`
 （同样跨会话追加，每段以 `===== StarSword agent log session =====` 开头）。
 要抓的是：
 
@@ -99,7 +110,7 @@ Select-String -Path $agent -Pattern '\[ss-agent\]' | ForEach-Object { $_.Line }
 | `方法层心跳` 里 agent 调用计数为 0，但客户端 tick 在涨 | agent 没挂上客户端，方法层在客户端完全失效 |
 | `注入对账` 的“方法不存在”里出现 `living.getHealth` / `living.isAlive` | 该规则没注入，读侧裁决缺席 |
 
-**[修订]** 判 `getHealth BODY` 是哪一侧，看行尾 `调用层:` 里有没有
+判 `getHealth BODY` 是哪一侧，看行尾 `调用层:` 里有没有
 `ModClientForgeEvents` / `tickClient` / `ClientPacketListener`；**不要**用 `方法层心跳` 的计数判断
 ——单机整合服里两侧同 JVM、计数器是全局的，254k 次调用基本都来自服务端实体 tick。
 

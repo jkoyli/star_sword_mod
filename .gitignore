@@ -49,6 +49,10 @@ gradle/local-maven/
 bin/
 *.class
 
+# Python bytecode from tools/ref/*.py helpers (regenerated on import)
+__pycache__/
+*.pyc
+
 # Local decompiled Minecraft sources kept for reference only (Mojang code,
 # not ours to redistribute). Recreate with your own decompile step.
 /net/

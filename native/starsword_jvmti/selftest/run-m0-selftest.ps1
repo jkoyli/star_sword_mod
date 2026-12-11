@@ -22,7 +22,7 @@
 
 .PARAMETER DllPath
   starsword_jvmti.dll 路径；缺省为原生工具链产物
-  C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll。
+  %LOCALAPPDATA%\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll。
 
 .PARAMETER Build
   先用原生工具链脚本现场构建 DLL（CMake+Ninja+GCC），再跑联调。
@@ -85,7 +85,7 @@ Write-Info ("JDK17 = " + $jdk)
 # ---------------------------------------------------------------------------
 # 2) DLL（默认用已装好的原生工具链产物；-Build 现场构建）
 # ---------------------------------------------------------------------------
-$toolchain = 'C:\Users\luoxi\AppData\Local\native-toolchain'
+$toolchain = "$env:LOCALAPPDATA\native-toolchain"
 $toolchainScript = Join-Path $toolchain 'build-jvmti.ps1'
 $toolchainDll = Join-Path $toolchain 'out\starsword_jvmti\starsword_jvmti.dll'
 if (-not $DllPath) { $DllPath = $toolchainDll }

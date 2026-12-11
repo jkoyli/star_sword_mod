@@ -1,5 +1,7 @@
 # 交接文档：JVMTI + native 通道（**当前版入口**，2026-12-09 深夜整理）
 
+> 适用版本：2.3.30 · 最后核对：2026-12-11
+
 > **给下一个会话**：本文件是当前唯一入口。架构/运行手册看 [`jvmti-native.md`](jvmti-native.md)；
 > 三件套总览看 [`../native/README.md`](../native/README.md)；机器契约看
 > [`../native/starsword_jvmti/PROTOCOL.md`](../native/starsword_jvmti/PROTOCOL.md) 与
@@ -12,16 +14,16 @@
 
 ## 0. 一句话现状
 
-**机制层全部完成并实机验证**：原生 JVMTI 三件套（attach 器 / native agent / 离线 patch 工具）通用化；
+**JVMTI 机制层已实机验证；防御线（E0–E6/E5）目前仅离线 e2e，真机验收见 §9.1**：原生 JVMTI 三件套（attach 器 / native agent / 离线 patch 工具）通用化；
 **Phase 2 分发路线成立**（`JAVA_TOOL_OPTIONS` env premain → 拉起 helper → native 早附加，无外部常驻进程）；
 对目标对手（2.8.2 / 2.8.3）**补丁集收敛到 5 类/11 方法并实机关闭 mixin 剥离**（Entity 184,202/184,256）；
 **M-E 三件套完成**（M-E-a 类字节基线/检测/恢复、M-E-b 结构/事件不变量检测、M-E-c drift 自动恢复）。
-**下一轮主线：A1–A3 native 攻击面（双通道）**；**防御线（防移除 E0–E3 + E6 A/B + E5 客户端兜底）已首轮落地**，见 §0.2；**dist 产物已重建**（`dist/star_sword_mod-2.3.30.JAR` 2,342,563 B / sha `31d9002c…`，内嵌 0.4.0-e6 DLL）；其余候选见 §9。
+**下一轮主线：A1–A3 native 攻击面（双通道）**；**防御线（防移除 E0–E3 + E6 A/B + E5 客户端兜底）已首轮落地**，见 §0.1；**dist 产物已重建**（`dist/star_sword_mod-2.3.30.JAR` 2,342,563 B / sha `31d9002c…`，内嵌 0.4.0-e6 DLL）；其余候选见 §9。
 
-### 0.2 防御线（防移除）入口
+### 0.1 防御线（防移除）入口
 
 > 设计/落地文档：`_research/01-调研/05-攻击层级/防移除-玩家存在性防御设计.md`（§11 = 首轮落地）。
-> 工作日志：`docs/defense-worklog.md` §17（E0–E3）/ §18（E6）。
+> 工作日志：`docs/defense-worklog.md` §17（E0–E3）/ §18（E6 首轮）/ §19（E6 收尾 + E5）。
 
 | 落点 | 文件 | 状态 |
 | --- | --- | --- |
@@ -29,17 +31,12 @@
 | E1/E3 分型+验证 | `helper/RemovalTriage.java`、`EntityIntegrityProbe.readStructure` | ✅ 离线 e2e（36 项） |
 | E2 恢复执行 | `hijack/ProtectedEntityWatchdog.java`（枚举源=PlayerList∪权威表；全链重挂补 tick 表；恢复后显式验证） | ✅ 离线；真机红队待跑 |
 | 红队驱动 | `helper/EntityRemover.playerDeepRemove`（默认攻击侧豁免受保护玩家） | ✅ 开关就绪 |
-| E6-A 备份回灌 | `ss_fieldwatch.c`（fieldbackup）+ `NativeFieldGuard.noteNativeBackup` | ✅ 离线 e2e（清空 Java 表→native 灌回） |
-| E6-B 冗余触发 | `ss_ticktrigger.c` + `helper/NativeTickBridge.java` + 同 tick 去重 | ✅ 离线 e2e（9 项；MethodEntry→Java） |
-| E5 客户端兜底 | `client/LocalPlayerPresence*.java` + `RemovalPacketFilter` + `ClientPacketListenerMixin` | ✅ 离线 e2e（19 项）；真机待验 |
+| E6-A 备份回灌 | `native/starsword_jvmti/src/ss_fieldwatch.c`（fieldbackup）+ `src/main/java/.../helper/NativeFieldGuard.java`（`noteNativeBackup`） | ✅ 离线 e2e（清空 Java 表→native 灌回） |
+| E6-B 冗余触发 | `native/starsword_jvmti/src/ss_ticktrigger.c` + `helper/NativeTickBridge.java` + 同 tick 去重 | ✅ 离线 e2e（9 项；MethodEntry→Java） |
+| E5 客户端兜底 | `client/LocalPlayerPresence*.java` + `RemovalPacketFilter` + `ClientPacketListenerMixin`（见 defense-worklog §19） | ✅ 离线 e2e（19 项）；真机待验 |
 | native tag 备份 | — | ⏳ 未做（E6-A 已用 native 独立 global ref 集合做等效备份） |
 
-**真机验收（下一轮）**：开 `-Dstar_sword.attack.playerDeepRemove=true`，对受保护玩家跑
-`/starsword root <玩家>` 打五层清扫，期望 `检测到受保护玩家结构异常 → 已执行恢复动作 → 恢复验证通过`；
-对手直写 `removalReason/levelCallback` 时期望 native `fieldwatch.restore`（配置见 defense-worklog §18）；
-E6-A 期望 `fieldwatch.backup armed=N`；E6-B 期望 `ticktrigger.watch ok=1` + Java 侧 `NativeTickBridge` 计数增长；
-E5 期望客户端本地玩家不再"立正/透明"（`LocalPlayerPresence[层=客户端存在性兜底]` 日志）。
-### 0.1 里程碑总表
+### 0.2 里程碑总表
 
 | 里程碑 | 状态 | 一句话结果 |
 | --- | --- | --- |
@@ -72,26 +69,26 @@ E5 期望客户端本地玩家不再"立正/透明"（`LocalPlayerPresence[层=�
 | invariant（M-E-b/c） | **153** | `…\run-invariant-selftest.ps1` |
 | E6 字段写闸门 + 备份 | **14** | `…\run-fieldwatch-selftest.ps1`（`-agentpath` 直启，不依赖 attach） |
 | E6-B 冗余触发 | **9** | `…\run-ticktrigger-selftest.ps1`（同上） |
+| E0（`ExistenceLedgerTest`） | **36** | `javac -encoding UTF-8 -d build/tools-test src/main/java/.../helper/ExistenceLedger.java tools/ExistenceLedgerTest.java` → `java -cp build/tools-test ExistenceLedgerTest` |
+| E1/E3（`RemovalTriageTest`） | **36** | 同上换 `helper/RemovalTriage.java` + `tools/RemovalTriageTest.java` → `java -cp build/tools-test RemovalTriageTest` |
+| E5（`E5ClientPresenceTest`） | **19** | `javac … client/RemovalPacketFilter.java client/LocalPlayerPresenceLogic.java tools/E5ClientPresenceTest.java` → `java -cp build/tools-test E5ClientPresenceTest` |
 | agent 通道 | 24 PASS | `powershell -File tools\agent-channel-selftest.ps1` |
 | premain patch / nativeattach | 59 / 92 | `agent\selftest\premain-*-selftest.ps1` |
 
 **产物**：
 - 原生 DLL：`native/starsword_jvmti/build-e6/starsword_jvmti.dll` = **213,445 B**，sha256
-  `f1a0d27dfa30…2b04`，协议 **0.4.0-e6**（含 E6-A/B）；工具链 out 里的旧 DLL（190,911 B / `43b08c10…` / 0.3.0-me）已弃用。
+  `f1a0d27dfa30…2b04`，协议 **0.4.0-e6**（含 E6-A/B）；工具链 out 里的旧版 DLL（已被本产物取代）已弃用。
 - 分发 jar：`dist/star_sword_mod-2.3.30.JAR` = **2,342,563 B**，jar sha256
   `31d9002c2ec55a3ab6feb5e1569330f2121d0a4bbe40628e37a3abf415c313cd`，内嵌
-  `starsword/native/win-x64/star_sword_jvmti.dll`（213,445 B，sha `f1a0d27d…`）；
+  `starsword/native/win-x64/starsword_jvmti.dll`（213,445 B，sha `f1a0d27d…`）；
   `dist/star_sword_mod-2.3.30.sha256` 为准（2026-12-10 00:52:25 由
   `gradlew distJar -PssNativeLib=…build-e6\starsword_jvmti.dll` 重建，jar 与 `build/libs` reobf 包逐字节一致）。
 - agent jar：`agent/build/libs/star_sword_agent-1.0.0.jar`（**845,909 B**，含 premain patch/nativeattach），
   由 `distJar` 内嵌进 mod jar（`agent/star_sword_agent.jar`，sha `a17406a1060a0937…`）。
 
-> **E6 增量（2026-12-10）**：native 新增字段写闸门（`fieldwatch*`）+ 备份回灌（`fieldbackup*`）+ 冗余触发（`tickmethod/tickthread/tickbridge/tickms`），协议 **0.4.0-e6**，
-> 本地 DLL 在 `native/starsword_jvmti/build-e6/starsword_jvmti.dll`（213,445 B，sha `f1a0d27dfa30…`）；
-> **dist jar 已重建**（2026-12-10 00:52，`dist/star_sword_mod-2.3.30.JAR` 2,342,563 B / sha `31d9002c…`，
-> 内嵌同一新 DLL；旧 0.3.0-me DLL 已不在包内）。
+> **E6 增量（2026-12-10）**：native 新增字段写闸门（`fieldwatch*`）+ 备份回灌（`fieldbackup*`）+ 冗余触发（`tickmethod/tickthread/tickbridge/tickms`），协议 **0.4.0-e6**；产物即上方 `build-e6` DLL 与 dist jar（内嵌同一新 DLL；旧版 DLL 已不在包内）。
 > 自测：`run-fieldwatch-selftest.ps1`（14 项）/ `run-ticktrigger-selftest.ps1`（9 项），均 `-agentpath` 直启、不依赖 attach。
->> **跨进程用例（attach / `--wait-target` 类）在受限上下文（含部分子代理会话）会失败**：
+> **跨进程用例（attach / `--wait-target` 类）在受限上下文（含部分子代理会话）会失败**：
 > `VirtualMachine.attach` 被拒、`VirtualMachine.list()` 恒空 —— 环境限制，不是代码回归；换 unrestricted 终端复跑即可。
 > 每次 DLL 重链接 sha 都会变（PE 时间戳），功能看行为/自测。
 
@@ -114,8 +111,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File agent\selftest\premain-patch-selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File agent\selftest\premain-nativeattach-selftest.ps1 -SkipBuild
+# E0/E1/E3/E5 纯 JDK 离线自测（javac 到 build/tools-test 后运行；类名同文件名）
+javac -encoding UTF-8 -d build/tools-test src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ExistenceLedger.java tools/ExistenceLedgerTest.java
+java -cp build/tools-test ExistenceLedgerTest
+javac -encoding UTF-8 -d build/tools-test src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/RemovalTriage.java tools/RemovalTriageTest.java
+java -cp build/tools-test RemovalTriageTest
+javac -encoding UTF-8 -d build/tools-test src/main/java/cn/autoforged/star_sword_mod_1785589476/client/RemovalPacketFilter.java src/main/java/cn/autoforged/star_sword_mod_1785589476/client/LocalPlayerPresenceLogic.java tools/E5ClientPresenceTest.java
+java -cp build/tools-test E5ClientPresenceTest
 # 构建/分发/编译（注意显式 JDK17）：
-$env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
+$env:JAVA_HOME='C:\path\to\jdk-17'
 .\gradlew.bat compileJava :agent:compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle
 .\gradlew.bat distJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle   # → dist/<ver>.JAR + .sha256
 ```
@@ -238,7 +242,7 @@ jar 模式：orig SHA 由 jar 计算（天然版本锁）；`--classes` 模式�
 **部署形态（客户端产品路线，已实机验证）**：
 
 ```properties
-# <gameDir>/config/star_sword/agent.properties  （UTF-8；重启不丢，优先于 -D）
+# <gameDir>/config/star_sword/agent.properties  （UTF-8；重启不丢；优先级见 §3.8：`-D` > config > 默认）
 star_sword.native.options=log=<gameDir>/logs/star_sword_jvmti.log,patchdir=<patchdir 绝对路径>[,invariants=...,invariantms=2000,...]
 # native.lib 可省略：从 mods/star_sword_mod-*.JAR 内嵌提取
 ```
@@ -274,13 +278,13 @@ name<TAB>probe<TAB>matcher<TAB>expected[<TAB>flags(once)][<TAB>restore]
 
 | 项 | 值 |
 | --- | --- |
-| JDK | `C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot`（显式设 `JAVA_HOME`，本机默认可能是更高版本） |
-| 原生工具链 | `C:\Users\luoxi\AppData\Local\native-toolchain`（GCC16/Ninja/CMake 免安装）；构建 `powershell -File "C:\Users\luoxi\AppData\Local\native-toolchain\build-jvmti.ps1"`（`-Direct` 单条 gcc 更快） |
+| JDK | `C:\path\to\jdk-17`（显式设 `JAVA_HOME`，本机默认可能是更高版本） |
+| 原生工具链 | `%LOCALAPPDATA%\native-toolchain`（GCC16/Ninja/CMake 免安装）；构建 `powershell -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1"`（`-Direct` 单条 gcc 更快） |
 | mod 构建 | `$env:JAVA_HOME='…jdk-17.0.11.9-hotspot'; .\gradlew.bat distJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle` |
-| 服务端 | `C:\mcv`（Forge 47.4.29 / MC 1.20.1 专用服）；控制 `C:\mcv\scripts\mcserver.ps1 start\|stop\|status`；日志 `C:\mcv\logs\server.out.log`；mod 日志 `C:\mcv\server\logs\star_sword_mod_*.log`；native 日志 `C:\mcv\server\logs\star_sword_jvmti.log` |
-| RCON | 127.0.0.1:25575，密码 `harness`；`java -cp "C:\mcv\tmp\rcon;C:\mcv\harness-bot\out" RconSend "<cmd>"` |
-| 客户端 | HMCL 3.16.3 / 1.20.1-Forge 47.4.23 / JDK17；gameDir `C:\Users\luoxi\AppData\Roaming\.minecraft\versions\1.20.1-Forge`；launch.bat `C:\Users\luoxi\Desktop\文件夹\游戏\minecraft-exported-crash-info-2026-12-07T00-47-20\launch.bat` |
-| 客户端现场 | mods 当前：`pig2mod-1.20.1-2.8.2.jar.bak_clienttest2`（禁用）、`pig2mod-1.20.1-2.8.3.jar`（新样本，启用）、`star_sword_mod-2.3.30.JAR`；证据 `C:\mcv\client\evidence\<ts>-<scenario>\`；备份 `C:\mcv\mods-archive\mc-client-verify-<ts>\` |
+| 服务端 | `<test-env-dir>`（Forge 47.4.29 / MC 1.20.1 专用服）；控制 `<server-dir>\scripts\mcserver.ps1 start\|stop\|status`；日志 `<server-dir>\logs\server.out.log`；mod 日志 `<server-dir>\logs\star_sword_mod_*.log`；native 日志 `<server-dir>\logs\star_sword_jvmti.log` |
+| RCON | 127.0.0.1:25575，密码 `<rcon-password>`；`java -cp "<server-dir>\tmp\rcon;<test-env-dir>\harness-bot\out" RconSend "<cmd>"` |
+| 客户端 | HMCL 3.16.3 / 1.20.1-Forge 47.4.23 / JDK17；gameDir `%APPDATA%\.minecraft\versions\1.20.1-Forge`；launch.bat `<client-dir>\launch.bat` |
+| 客户端现场 | mods 当前：`pig2mod-1.20.1-2.8.2.jar.bak_clienttest2`（禁用）、`pig2mod-1.20.1-2.8.3.jar`（新样本，启用）、`star_sword_mod-2.3.30.JAR`；证据 `<client-dir>\evidence\<ts>-<scenario>\`；备份 `<client-dir>\mods-archive\mc-client-verify-<ts>\` |
 | 脚本编码 | PS 5.1：`.ps1` 必须 **ASCII-only 或 UTF-8 with BOM**；运行加 `-ExecutionPolicy Bypass`；`build.ps1` 被策略拦时用 `build.cmd` |
 | config | `<gameDir>/config/star_sword/agent.properties` 必须 **UTF-8**（用 ascii 写中文路径会变 `?`）；路径尽量 ASCII |
 
@@ -291,8 +295,8 @@ name<TAB>probe<TAB>matcher<TAB>expected[<TAB>flags(once)][<TAB>restore]
 ### 5.1 客户端：Phase 2 产品路线（env premain → native 早附加）
 
 ```powershell
-$repo='C:\Users\luoxi\Desktop\java\gongzuoqu\star_sword_mod-source'
-$gd='C:\Users\luoxi\AppData\Roaming\.minecraft\versions\1.20.1-Forge'
+$repo='<repo>'
+$gd='%APPDATA%\.minecraft\versions\1.20.1-Forge'
 # 1) 运行者数据：config（UTF-8）+ patchdir（由运行者本地 spec/PatchTool 生成）
 #    star_sword.native.options=log=<gd>/logs/star_sword_jvmti.log,patchdir=<abs patchdir>
 # 2) staging agent jar（compat 片段由运行者给）
@@ -301,7 +305,7 @@ powershell -File "$repo\tools\starsword-premain-setup.ps1" -CompatPathSegment <c
 powershell -File "$repo\tools\mc-client-verify.ps1" -Scenario adversary -AdversaryJarRegex '<对手 jar 正则>' `
   -ExtraJvmArgs "-D<对手重启抑制键>=true" -AgentMode none `
   -Env "JAVA_TOOL_OPTIONS=-javaagent:<staged>=mode=native,nativeattach=auto" -QuickPlay '<存档>' `
-  -MonitorSec 240 -PostWorldSec 40 -OutDir "C:\mcv\client\evidence\<ts>-<name>" *> "$env:TEMP\run.out.txt"
+  -MonitorSec 240 -PostWorldSec 40 -OutDir "<client-dir>\evidence\<ts>-<name>" *> "$env:TEMP\run.out.txt"
 ```
 判据：`MC CLIENT VERIFY OK`；agent 日志 `premain.native.spawned exit=0`（单 helper）+ `helperEnv … cleared`；
 native 日志 `agent.start`/`patch.manifest.done`/`patch.apply mode=load`；classDump `Entity≈184,202/184,256`（恢复级，
@@ -330,7 +334,7 @@ powershell -File tools\mc-native-verify.ps1
 # M2 流程：先纯 dump → PatchTool 生成 patchdir → attach 应用 + checkclasses 回读
 ```
 - 启动前确认 `mcserver.ps1 status`=not running；**不要在服务端运行时重建 DLL**（文件占用）。
-- 脚本自动备份/恢复 `C:\mcv\server\mods` 与 `user_jvm_args.txt`；`-KeepOpen` 不恢复，用完手工收尾。
+- 脚本自动备份/恢复 `<server-dir>\mods` 与 `user_jvm_args.txt`；`-KeepOpen` 不恢复，用完手工收尾。
 
 ---
 
@@ -350,7 +354,7 @@ powershell -File tools\mc-native-verify.ps1
 12. **dump 上限**：`maxdumpclass` 默认 2、`maxdumpfiles` 200；dumpdir 用绝对路径且不含 `,`/`;`。
 13. **checkclasses 只在 delay 后扫一次**；`present=0` 多是类还没加载 → 加大 `checkdelay`。
 14. **DLL sha 每次重链接都变**（PE 时间戳）；文档 sha 只是当次产物标识。
-15. **实现目录零对手名**（`native/`、`tools/jvmti-attach/`、`agent/`、`src/main/java` 的注释/默认值/示例）；对手名/spec/patchdir 只放 `_research/` 或 `C:\mcv`（运行者数据）。
+15. **实现目录零对手名**（`native/`、`tools/jvmti-attach/`、`agent/`、`src/main/java` 的注释/默认值/示例）；对手名/spec/patchdir 只放 `_research/` 或 `<test-env-dir>`（运行者数据）。
 16. **premain helper 子进程会继承 `JAVA_TOOL_OPTIONS`** → 递归 spawn premain、attach 到 helper 自己、孤儿进程吃内存 → 必须在 `ProcessBuilder.environment()` 清掉 `JAVA_TOOL_OPTIONS/_JAVA_OPTIONS/JDK_JAVA_OPTIONS`，helper 用小内存 + 防递归标记（已修，勿退回）。
 17. **mods 目录多版本对手并存会污染结论**：`-AdversaryJarRegex` 必须覆盖运行期**所有**可能生效的对手 jar；判据异常先 `dir mods\*.jar` 核对。
 18. **对手判脏自重启**：本环境必须显式 `-ExtraJvmArgs "-D<重启抑制键>=true"`；否则 +10–12 s 重启，且重启后对手 transformer 在 `Cipher.getInstance` 路径自旋导致卡死 → **"接受一次重启"分发路线不可行**。
@@ -393,14 +397,14 @@ powershell -File tools\mc-native-verify.ps1
 | M-E-c 自动恢复 | `2026-12-09-客户端-M-E-c-自动恢复.md` |
 
 运行者数据（spec / 不变量文件 / runbook）在 `_research/06-工具与代码/jvmti-对抗验收/`；
-客户端原始证据在 `C:\mcv\client\evidence\`。**历史全文**：[`archive/handover-jvmti-native-full-2026-12-09.md`](archive/handover-jvmti-native-full-2026-12-09.md)。
+客户端原始证据在 `<client-dir>\evidence\`。**历史全文**：[`archive/handover-jvmti-native-full-2026-12-09.md`](archive/handover-jvmti-native-full-2026-12-09.md)。
 
 ---
 
 ## 9. 下一轮路线
 
 **主线：A1–A3 native 攻击面（双通道）** —— 不重写玩法，只给被对手拦掉的通道各修一条 native 路；
-**防御线已先行**（E0–E3 + E6 字段写闸门/备份/冗余触发 + E5 客户端兜底，见 §0.2）：
+**防御线已先行**（E0–E3 + E6 字段写闸门/备份/冗余触发 + E5 客户端兜底，见 §0.1）：
 
 | 编号 | 内容 | 验收 |
 | --- | --- | --- |
@@ -414,6 +418,14 @@ powershell -File tools\mc-native-verify.ps1
 3. **M-E 条目级恢复**：集合"同对象内条目被删"用 `callinstance put/putAll` + 集合快照修复。
 4. **用户人工验收项**：对手开 + 2.3.30，进世界后星辉剑打 Flashfur 验断根；观察面板文字/闪电是否恢复。
 
+### 9.1 防御线真机验收（下一轮）
+
+开 `-Dstar_sword.attack.playerDeepRemove=true`，对受保护玩家跑
+`/starsword root <玩家>` 打五层清扫，期望 `检测到受保护玩家结构异常 → 已执行恢复动作 → 恢复验证通过`；
+对手直写 `removalReason/levelCallback` 时期望 native `fieldwatch.restore`（配置见 defense-worklog §18）；
+E6-A 期望 `fieldwatch.backup armed=N`；E6-B 期望 `ticktrigger.watch ok=1` + Java 侧 `NativeTickBridge` 计数增长；
+E5 期望客户端本地玩家不再"立正/透明"（`LocalPlayerPresence[层=客户端存在性兜底]` 日志）。
+
 ---
 
 ## 10. 纪律与并发提醒
@@ -422,7 +434,7 @@ powershell -File tools\mc-native-verify.ps1
    （含注释、默认值、示例）；对手相关值只出现在 ①`_research/` 运行者本地声明、②运行时参数
    （harness `-AdversaryJarRegex`/`-AdversaryLogTokens`、analyzer `-OpponentPluginKeys`/`-OtherMod*` 等，工具内默认空）。
 2. **不改对手 jar**、不用 `StopThread/SuspendThread`、不用 `-agentpath`/启动参数入场（会被判脏洗掉）。
-3. **工作区有另一条并发线**（受保护实体护盾 / OutgoingChannelGuard / 2.3.28 / `docs/borrowed-from-stardome-editor.md` 等）：
+3. **工作区有另一条并发线**（受保护实体护盾 / OutgoingChannelGuard / 2.3.28 / `docs/archive/borrowed-from-stardome-editor-2026-12-06.md` 等）：
    不要回滚/覆盖；提交时只挑 JVMTI 相关文件。
 4. 每个通用机制用"**新对手样本回归**"作为验收（2.8.3 已验证；后续换样本只需运行者数据）。
 5. 改动后跑 §1 回归；真机/客户端运行前后确认现场恢复（mods、config、进程、hs_err）。
@@ -433,7 +445,7 @@ powershell -File tools\mc-native-verify.ps1
 ## 11. 下一次会话的第一组命令
 
 ```powershell
-cd C:\Users\luoxi\Desktop\java\gongzuoqu\star_sword_mod-source
+cd <repo>
 git status --short
 git log --oneline -5
 # 现状核对（本机基线见 §1）
@@ -452,7 +464,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1   
 
 | 轮次 | 关键内容 | 归档位置（`archive/handover-jvmti-native-full-2026-12-09.md`） |
 | --- | --- | --- |
-| 2026-12-07 前 | 断根/清场/血量防御（另一条线） | `docs/handover-2026-12-07.md`、`docs/defense-worklog.md` |
+| 2026-12-07 前 | 断根/清场/血量防御（另一条线） | `docs/archive/handover-2026-12-07.md`、`docs/defense-worklog.md` |
 | 第一轮（12-08） | M0/M1/M2 真机 + 三件套落地 | 归档 §0–§10 |
 | 第二轮（12-08 晚） | P0 早注入、M3 服务端、M4/M5、插件/窗口评估 | 归档 §8–§12 |
 | 第三轮（12-09） | Phase 0 工程债、E0/E2''/E1/E6、ext2/ext3 最小集、M-A/C7 | 归档 §13–§14 |

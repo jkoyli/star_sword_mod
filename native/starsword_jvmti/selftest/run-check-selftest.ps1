@@ -93,7 +93,7 @@ Write-Info ("JDK17 = " + $jdk)
 # ---------------------------------------------------------------------------
 # 2) DLL（默认用已构建好的原生工具链产物；-Build 现场构建）
 # ---------------------------------------------------------------------------
-$toolchain = 'C:\Users\luoxi\AppData\Local\native-toolchain'
+$toolchain = "$env:LOCALAPPDATA\native-toolchain"
 $toolchainScript = Join-Path $toolchain 'build-jvmti.ps1'
 $toolchainDll = Join-Path $toolchain 'out\starsword_jvmti\starsword_jvmti.dll'
 if (-not $DllPath) { $DllPath = $toolchainDll }

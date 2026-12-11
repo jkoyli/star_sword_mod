@@ -1,17 +1,31 @@
-# 攻击侧交接文档（star_sword_mod，2.3.18）
+# 攻击侧交接文档（2.3.18 起，滚更至 2.3.30）
 
+> 适用版本：2.3.30 · 最后核对：2026-12-11
 > 交给下一个会话：这是**攻击侧**（主动改血量 / 读侧劫持 / 移除 / 血量发现器）的现状说明。
 > 防御侧另有 `docs/defense-worklog.md`，两边共享同一批文件，改动前请先读本文件的 §7。
-> 本文所有结论都来自读代码 + 编译验证；**没有跑过游戏**，运行期行为需实机确认。
+> 本文结论来自读代码 + 编译验证；历史实机记录见 §0.1 与 §5，2.3.25 之后的改动未实机复测。
 
 ---
 
 ## 0. 元信息
 
+### 0.1 版本演进
+
+| 版本 | 主题 | 验证状态 |
+|---|---|---|
+| 2.3.18 | 攻击侧交接基线（移除 / 断根 / 发现器） | 实机（2026-12-06 等） |
+| 2.3.21 | 剑攻击对齐 `rootclass`（补清持有类 + `autoHolderFallback` 缓存） | 实机部分验证 |
+| 2.3.23 | 换字段后清旧容器 + 断根后清理窗口（`PURGE_WINDOW_TICKS=60`） | 未实机复测 |
+| 2.3.24 / 2.3.25 | 字段级身份清扫，移除统一为 `VANILLA` / `LIST` 两档 | 2.3.25 实机（复现 already tracked）；修复未复测 |
+| 2.3.26 / 2.3.27 | 修 "Entity is already tracked!"、去硬编码（通用 tracking / 同前缀静态容器清扫） | **实机未复测**（仅编译 + 离线自测） |
+| 2.3.28 | `channelGuard` / 重挂载看门狗 / `StaticContainerIsolator`（防御侧） | 仅离线 |
+| 2.3.30 | 防移除 E0–E3 + E6-A/B + E5 + L5 第 4 档（防御侧） | 仅离线（native 为 `-agentpath` 夹具） |
+
+### 0.2 产物与构建
+
 | 项 | 值 |
 |---|---|
-| 版本 | `gradle.properties` 的 `mod_version`（交接时 2.3.27；2.3.21 起含"剑攻击对齐 rootclass"，2.3.23 起含"换字段后清旧容器 + 断根后清理窗口"，2.3.25 起移除统一为"字段级身份清扫 + 回读验证"，2.3.26/2.3.27 修 tracking/静态重生表导致的 "Entity is already tracked!" 崩溃并去掉硬编码） |
-| 产物 | `build/libs/star_sword_mod-<version>.jar` |
+| 产物 | 开发包：`build/libs/star_sword_mod-<version>.jar`；发布：`gradlew distJar` → `dist/*.JAR` + `.sha256` |
 | 构建 | 见 §8（**必须** JDK 17 + offline pins init 脚本） |
 
 ---
@@ -42,9 +56,8 @@
 
 | 文件 | 职责 |
 |---|---|
-| `helper/EntityRemover.java` | **唯一移除实现**：按"引用身份"直接清扫实体存储的底层容器（不调任何 `remove` 方法）+ 直写 `removalReason/levelCallback` + **回读验证**；对外只有 `clearFromLists`（清列表档） |
+| `helper/EntityRemover.java` | **唯一移除实现**：按"引用身份"直接清扫实体存储的底层容器（不调任何 `remove` 方法）+ 直写 `removalReason/levelCallback` + **回读验证**（L1–L8 见 §10.1；L5 第 4 档开关见 §10.2）；对外 `clearFromLists`（LIST 档）+ `tickRechecks/clearRechecks`（延迟复扫队列）；VANILLA 档由 `LootHelper.forceRemoveAndDrop` 收尾 |
 | `helper/RemoveDepth.java` | 两档：`VANILLA(0)` 原版 remove / `LIST(1)` 字段级身份清扫（2.3.25 起旧 HARD 并入 LIST；旧编码 1、2 与 `hardRemove` 字符串都映射到 LIST） |
-| `sever/IdentitySweeper.java` | 纯 JDK 的"按身份清扫容器"执行体（Map/Collection/嵌套对象递归；被保护的 `ArrayList` 退化写 `elementData/size`；带 `contains` 只读检查） |
 | `helper/LootHelper.java` | 主动掉落（`dropAllDeathLoot` 反射调用 + 单次保证） |
 
 ### 1.4 读侧 / 通道
@@ -104,7 +117,7 @@
 
 **验证状态（2026-12-04）**：
 - `.\gradlew.bat compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle` 通过；
-  `jar` 产物内含 **24** 个 `sever/` 条目（含 `SeverSinkContainers` 黑洞容器、`IdentitySweeper` 身份清扫器）；
+  `jar` 产物内含 **2.3.18 快照 24、2.3.30 实测 27** 个 `sever/` 条目（含 `SeverSinkContainers` 黑洞容器、`IdentitySweeper` 身份清扫器）；
 - 离线自测 `tools/SeverSelfTest.java` 全 PASS（受保护集合、List/Map/数组手术、大 Map 跳过、
   共享 controller 第二轮回补、无 agent 降级、开关表默认值/读写）；
 - **实机验收已做（2026-12-04 22:37–22:41，专用测试服）**：`/starsword root` 后实体真正移除，
@@ -158,7 +171,7 @@
   L7 不再点名 `Respawning`/`RESPAWNING_ENTITIES`，改为**从目标类包名前两段推导模组根前缀**，
   枚举同前缀已加载类的静态 Collection/Map 做身份清扫（agent 不可用则静默跳过）。
   全程只用 `Field.get/set` + JDK 容器操作，不调用目标模组方法；回读验证覆盖 `ChunkMap`/同前缀静态容器。
-- **2026-12-08 改动（未发版）：L7 从"就地删条目"升级为"容器身份隔离"**
+- **2026-12-08 改动（2.3.28）：L7 从"就地删条目"升级为"容器身份隔离"**
   （`sever/StaticContainerIsolator`，纯 JDK、可离线自测）。原因是"只删条目"删不掉"目标模组每 tick 登记"：
   容器对象还是那一个，模组下一 tick `add()` 加回的仍是**当前生效的同一张表**。现在按"有没有附带损失"分三档：
   ① **整表相关** → 换同类型空容器（黑洞模式下换 sink 容器，吞掉未来写入）+ **旧容器就地清空**，O(1) 不复制；
@@ -245,8 +258,8 @@ enforceLockedTarget 的"移除"步骤之前
               ├ SeverScan.scan(target, classes, limits, log)（同步，硬预算 scanBudgetMs）
               ├ mode=FIND → 只打命中日志；mode=SEVER → SeverSurgery.sever(...)
               └ removeEntity && 手术数>0 → EntityRemover.clearFromLists(target, level)
-                    = 字段级身份清扫 L1 EntityLookup + L2 EntityTickList + L3 EntitySection(all/byClass)
-                      + L4 PESM.knownUuids/loadingInbox + 直写 removalReason/levelCallback
+                    = L1–L8 见 §10.1 表；默认受保护玩家豁免（`-Dstar_sword.attack.playerDeepRemove=true` 才深扫）
+                      + L5 第 4 档开关（延迟复扫/收尾/客户端直写/SCC/经验）见 §10.2
                       + **回读验证** + 通知客户端（不依赖任何 remove 方法）
 ```
 
@@ -282,9 +295,15 @@ enforceLockedTarget 的"移除"步骤之前
 | `areaRadius` | `attack_area_radius` | 128 | 清场半径 |
 | `projectileSplash` | `attack_projectile_splash` | 6 | 投射物溅射 |
 | `clearRemove` | `attack_clear_remove` | 开 | 清场是否移除生物（**移除总闸**） |
-| `clearHardRemove` | **无面板项** | 开 | ⚠ **已废弃的死开关**：`AttackOptions` 里还留着 getter/setter，但攻击路径已无读者（旧语义并入 `removeDepth`），不要误以为它还能关掉硬摘除 |
+| `clearHardRemove` | **无面板项** | 关（代码默认 `false`） | ⚠ **已废弃的死开关**：`AttackOptions` 里还留着 getter/setter，但攻击路径已无读者（旧语义并入 `removeDepth`），**因无读者，实际不影响行为**，不要误以为它还能关掉硬摘除 |
 | `clearItems` / `clearXp` | `attack_clear_items` / `attack_clear_xp` | 开 / 关 | 清场收尾清掉落物 / 经验球 |
 | `removeDepth` | `attack_remove_depth` | `-D` 默认 VANILLA | 两档：`VANILLA` 原版 remove / `LIST` 清列表（**字段级身份清扫**：扫实体存储底层容器 + 直写 `removalReason/levelCallback` + 回读验证，不依赖 remove 方法；旧 HARD 并入 LIST） |
+| `removeRecheck` | 无面板项 | true | §10.2 延迟复扫（2/10/40 tick） |
+| `removeDeathFacade` | 无面板项 | true | §10.2 死亡收尾 facade + 死亡动画 / GameEvent |
+| `removeClientDirect` | 无面板项 | true | §10.2 直写 Netty channel 发移除包 |
+| `removeSccRemove` | 无面板项 | true | §10.2 原版 `ServerChunkCache.removeEntity` 清 tracking |
+| `removeXp` | 无面板项 | true | §10.2 经验掉落（`lastHurtByPlayerTime` + 兜底 award） |
+| `playerDeepRemove` | 无面板项 | 关 | §10.2 红队回归：受保护玩家默认豁免，`true` 才深扫 |
 | `removeFinishHooks` | `attack_remove_finish_hooks` | 开 | 清列表档补 `stopRiding`/乘客/`invalidateCaps` |
 | `getHealth` | `attack_get_health` | 关 | 读侧劫持（走 `DATA_MODIFY_HP_DAMAGE_ID` 通道） |
 | `reflectionZeroing` | `attack_reflection_zeroing` | 开 | 反射清零唯一开关（总闸） |
@@ -322,7 +341,7 @@ enforceLockedTarget 的"移除"步骤之前
 | `removeOrphanEntities` | 全局 bool | 开 | `rootclass` 清容器后，顺着元素引用 + 同包扫描把代理实体（如 `MetapotentFlashfurEntity`）也移除；关掉则只清容器、实体留着（会出现"渲染消失但碰撞箱/血条还在"） |
 | `clearHolderPersistence` | 全局 bool | 开 | `rootclass` 后调持有类自己的 `clearDirectory(MinecraftServer, String)` 清存档目录（Flashfur：`world/metapotent_flashfurs/*.omnimob`）。不清理的话"列表空跳过保存"会留旧文件、重进世界从文件重建 |
 | `autoHolderFallback` | 全局 bool | 开 | `find hits=0` 时在**目标实体同包**自动探测持有类（静态容器里装着与实体同名前缀的对象；Flashfur → `MetapotentFlashfurLevel`），唯一命中则自动 rootclass。让攻击路径也能无条件断根，不再只能手敲命令；多候选只记日志不猜 |
-| `containerMode` | 全局字符串 | `empty` | `empty` = 同类型空容器；`blackhole` = **字段声明类型是接口**（`List/Collection/Set/Map`）时换成吞掉一切写入的恒空容器，防止清理后被重新 `add` 回来（磁盘重载/重生逻辑）。具体类字段（`ArrayList`/`ProtectedArrayList`）仍回退空容器。**默认关**，只在"清空后仍被重新填回"的目标上开 |
+| `containerMode` | 全局字符串 | `empty` | `empty` = 同类型空容器；`blackhole` = **字段声明类型是接口**（`List/Collection/Set/Map`）时换成吞掉一切写入的恒空容器，防止清理后被重新 `add` 回来（磁盘重载/重生逻辑）。具体类字段（`ArrayList`/`ProtectedArrayList`）仍回退空容器。**默认 `empty`；`blackhole` 为可选激进模式，默认不启用**，只在"清空后仍被重新填回"的目标上开 |
 | `maxStaticFields` | 全局 int | 20000 | 单次扫描最多枚举的静态引用字段 |
 | `maxNodes` | 全局 int | 200000 | BFS 节点上限 |
 | `scanBudgetMs` | 全局 int | 1000 | 单次扫描时间预算（同步跑在服务端线程） |
@@ -361,7 +380,7 @@ enforceLockedTarget 的"移除"步骤之前
     L3 `EntitySection`（**allInstances + byClass 的 List，byClass 空 key 也删**）、L4 PESM
     `knownUuids/loadingInbox`，直写 `removalReason/levelCallback`，然后**回读**这些位置确认不再包含目标；
     任何"调 remove 方法后打成功日志"的写法都不合格（mixin 会静默 cancel）。`@e` 看不见 / `isRemoved()`
-    也不能当完成判据（agent 可能改它的 BODY）。
+    也不能当完成判据（agent 可能改它的 BODY）。（2.3.30 起判据扩展见 §10.1 末行；`五层` 只是历史日志词，层数已到 L8）
 13. **实体"真删除"方法要按签名解析，不能按名字/只调 remove()**：
     `Entity` 上真正执行移除链的是 `void(RemovalReason)` + **final** 的 `setRemoved`
     （1.20.1：生产 SRG `m_142467_`、开发映射 `setRemoved`；可覆写的 `remove`=`m_142687_`
@@ -399,9 +418,9 @@ enforceLockedTarget 的"移除"步骤之前
 | S3 | 断根 v1 的容器限制 | HashMap 内部 Node 链不摘（只在小 Map / 整表相关时换静态字段，`size>32` 且混合条目跳过）；fastutil 不做内部哈希手术；混合内容的自定义 Collection 只报告 |
 | S4 | 断根开关**尚未接持久化** | `SeverOptions` 目前只有运行期镜像（按玩家 `ConcurrentHashMap` + `-D` 默认值）；面板/编辑器接进来时若要"重启保留"，需要按 `AttackOptions` 那套把它接进 `MechanicPlayerState`（另一条线负责） |
 | S5 | 断根依赖 agent | 没有 `Instrumentation`（agent 未安装/未接通）时 `LoadedClassProvider.loadedClasses()` 返回空，`SeverEngine` 会限频打日志并跳过；这是降级，不是错误 |
-| S6 | **"假移除"风险（2.3.25 已重构）** | 只摘 L1 `EntityLookup`/L2 `EntityTickList` 是假移除；L3 `EntitySection` 的 `allInstances` **和 `byClass` 的 List** 都必须清。2.3.25 起 `EntityRemover` 统一走字段级身份清扫（不调任何 remove 方法）+ 回读验证；目标模组即使把 remove 家族全封（omni 的 `despawn_immunity` 九件套只对 `BossEntity` 生效），也仍能靠 `IdentitySweeper` + `removalReason/levelCallback` 直写完成并验证。外部 harness-agent sever 仍是 L1/L2（研究用），不要拿它的"@e 看不见"当已移除 |
+| S6 | **"假移除"风险（2.3.25 已重构）** | 只摘 L1 `EntityLookup`/L2 `EntityTickList` 是假移除；L3 `EntitySection` 的 `allInstances` **和 `byClass` 的 List** 都必须清。2.3.25 起 `EntityRemover` 统一走字段级身份清扫（不调任何 remove 方法）+ 回读验证；目标模组即使把 remove 家族全封（omni 的 `despawn_immunity` 九件套只对 `BossEntity` 生效），也仍能靠 `IdentitySweeper` + `removalReason/levelCallback` 直写完成并验证。外部 harness-agent sever 仍是 L1/L2（研究用），不要拿它的"@e 看不见"当已移除。**2.3.30 起 `clearFromLists` 默认跳过受保护玩家，红队才深扫（`-Dstar_sword.attack.playerDeepRemove=true`）** |
 | S8 | 断根是同步重手段 | 真实整合包一次扫描可达 ~1s（`scanBudgetMs` 限 1000ms），即使在半径 128 的清场里每 tick 只允许 1 次扫描也挡不住持续攻击 → 单机/服务端都会卡。开关默认关；**不要**在 AoE 清场里开断根做压力测试，用 `/starsword root` 单次命令 |
-| S9 | **目标 Boss "无限复制"（当前最大未解问题；源头已静态定位）** | 16:54 实测：`Metapotent Flashfur` 在 67s 内出现 **2393 个不同 UUID**（峰值 ~59/s），而断根 ~1/s；每次清完 2–5ms 内就出现新个体，且 `metapotentFlashfurList` 早已 `size=0` → 表现为"杀一个、旁边还有上千个"，用户误以为断根没生效。客户端无卡顿、服务端每次删除都成功。**2026-12-06 离线字节码定位（`omnimobs-0.3.5.jar` 全 181 类 javap，见 `_research/04-证据/logs/2026-12-06-S9-复制风暴-字节码定位.md`）**：Boss 本体没有复制路径（只在刷怪蛋/`makeNewFlashfur` 读盘时创建）；"复制"的真正来源是 **`MetapotentFlashfur.tick()` 每 tick 检查 `metapotentFlashfurProxy` 为 null 或 `!isAlive()`，条件成立就 `new MetapotentFlashfurEntity` + `EntityUtil.forceAddEntity`**——删掉一只代理，下一 tick 本体就补一只**新 UUID** 的代理，这就是"删不完"；`forceAddEntity` 走 `addNewEntityWithoutEvent`，绕过 `EntityJoinLevelEvent`。另有两个放大/混淆项：客户端渲染 `renderMetapotentFlashfurs` 每帧 per-本体 `new` 一只不入世界的克隆（UUID 全新），以及普通 Flashfur 的 `Respawning` 子系统（静态 `RESPAWNING_ENTITIES`，每 tick 发现实体不在 `EntityUtil.getAllEntities` 里就 `removalReason=null` + `forceAddEntity`）。→ **下一步不是调断根速度，而是按该文档 §6.2 打 3 个点确认本体为何仍在 tick；断根顺序应改为"先清列表停 tick → 再对代理做一次性 final `setRemoved` → 死亡锁不再每 tick 重放移除"**（注意：代理的 `discard()` 会被它覆写的空 `remove` 吞掉，不会自毁，别等它自己消失）。**另一条独立结论（同文档 §7）**：`/starsword rootclass` 与剑攻击**不是同一套入口**——命令走 `trySeverClass`（清持有类全部静态容器 + 同包孤儿实体 + 清落盘，无存活/冷却/配额门）；剑走 `trySever`，先 BFS，命中时只摘"通向本次目标的一条引用链"就早退（不清落盘、不清同包其它 boss），只有 `hits=0`/手术 `acted=0` 才回退到 `trySeverClass`，而回退依赖 `autoHolderClass`（要求静态容器当前非空或内存缓存；**手动 rootclass 不写缓存、服务端 stop 会清缓存**）→ 这就是"命令能清、剑清不掉"的直接原因。2.3.21 修复了"剑不走到 rootclass"；**2.3.23 修复了"走到了也清不掉"**（换字段后旧容器就地清空 + 断根后 60 tick 清理窗口），待实机复测 |
+| S9 | **目标 Boss "无限复制"（当前最大未解问题；源头已静态定位）** | 16:54 实测：`Metapotent Flashfur` 在 67s 内出现 **2393 个不同 UUID**（峰值 ~59/s），而断根 ~1/s；每次清完 2–5ms 内就出现新个体，且 `metapotentFlashfurList` 早已 `size=0` → 表现为"杀一个、旁边还有上千个"，用户误以为断根没生效。客户端无卡顿、服务端每次删除都成功。**2026-12-06 离线字节码定位（`omnimobs-0.3.5.jar` 全 181 类 javap，见 `_research/04-证据/logs/2026-12-06-S9-复制风暴-字节码定位.md`）**：Boss 本体没有复制路径（只在刷怪蛋/`makeNewFlashfur` 读盘时创建）；"复制"的真正来源是 **`MetapotentFlashfur.tick()` 每 tick 检查 `metapotentFlashfurProxy` 为 null 或 `!isAlive()`，条件成立就 `new MetapotentFlashfurEntity` + `EntityUtil.forceAddEntity`**——删掉一只代理，下一 tick 本体就补一只**新 UUID** 的代理，这就是"删不完"；`forceAddEntity` 走 `addNewEntityWithoutEvent`，绕过 `EntityJoinLevelEvent`。另有两个放大/混淆项：客户端渲染 `renderMetapotentFlashfurs` 每帧 per-本体 `new` 一只不入世界的克隆（UUID 全新），以及普通 Flashfur 的 `Respawning` 子系统（静态 `RESPAWNING_ENTITIES`，每 tick 发现实体不在 `EntityUtil.getAllEntities` 里就 `removalReason=null` + `forceAddEntity`）。→ **下一步不是调断根速度，而是按该文档 §6.2 打 3 个点确认本体为何仍在 tick；断根顺序应改为"先清列表停 tick → 再对代理做一次性 final `setRemoved` → 死亡锁不再每 tick 重放移除"**（注意：代理的 `discard()` 会被它覆写的空 `remove` 吞掉，不会自毁，别等它自己消失）。**另一条独立结论（同文档 §7）**：`/starsword rootclass` 与剑攻击**不是同一套入口**——命令走 `trySeverClass`（清持有类全部静态容器 + 同包孤儿实体 + 清落盘，无存活/冷却/配额门）；剑走 `trySever`，先 BFS，命中时只摘"通向本次目标的一条引用链"就早退（不清落盘、不清同包其它 boss），只有 `hits=0`/手术 `acted=0` 才回退到 `trySeverClass`，而回退依赖 `autoHolderClass`（要求静态容器当前非空或内存缓存；**手动 rootclass 不写缓存、服务端 stop 会清缓存**）→ 这就是"命令能清、剑清不掉"的直接原因。2.3.21 修复了"剑不走到 rootclass"；**2.3.23 修复了"走到了也清不掉"**（换字段后旧容器就地清空 + 断根后 60 tick 清理窗口），待实机复测。**2026-12-07 之后：2.3.25 实机复现 `already tracked` → 2.3.26/2.3.27 通用修复（仅离线）→ 2.3.28/2.3.30 见 §1.6 / §10；S9 仍未解** |
 | S7 | Flashfur：清列表成功但代理实体残留（已按逆向 + 多轮实测补齐） | 23:28 证明 agent 正常；当时失败是 `rootclass` 类名 token 歧义（已修）。23:40 实测"渲染消失但碰撞箱/血条/粒子还在、重进是静止透明实体"。**方法映射（已用 namedToIntermediate.tsrg + merged jar 核实）**：`remove(RemovalReason)`=`m_142687_`（可覆写；代理把它掏空成空方法）；`setRemoved(RemovalReason)`=`m_142467_`（**final**，真正写 removalReason + levelCallback.onRemove + section 删除链，代理未覆写）。所以"直调 final `setRemoved`（m_142467_）"才是对的；客户端日志里出现 `final=false` 是本模组 agent/coremod 变换丢 final 标记，按名字兜底仍能拿到同一方法。**已修**：① 移除路径不再用 `isRemoved()` 当闸门；② `cleanupBossEventsAround` 清 `ServerBossEvent`；③ `autoHolderFallback` 同包自动探测持有类（Flashfur → `MetapotentFlashfurLevel`），并加**探测缓存**（第二只起列表已空也能复用）；④ `acted==0` → 兜底持有类失败后**直接移除目标**；⑤ 无命中且血量 Infinity/超大 → 直接移除；⑥ 冷却跳过/总闸关闭都打日志；⑦ 可选 `containerMode=blackhole`（仅接口类型字段，默认关；Flashfur 的 `ProtectedArrayList` 是具体类，不适用）。完整链：rootclass 快照元素 → 清容器 → 元素引用/同包孤儿移除 → 直调 final `setRemoved`（best-effort，只为触发原版副作用）+ `EntityRemover` 字段级身份清扫 L1/L2/L3/L4 + 回读验证 → 清 BOSS 血条 → `clearDirectory(server,"omnimob")` 清落盘。**16:54 实测**：28/28 目标移除，69ms–1.08s（中位 113ms），无 21s 案例；剩余"体感没生效"是目标 Boss 复制风暴（见 S9） |
 
 ---
@@ -417,11 +436,13 @@ enforceLockedTarget 的"移除"步骤之前
 | 候选试写 | `setHealthDirectly[层1/字段路径] 候选字段写入无效，试下一个` |
 | 反射清零 | `ZeroingChain 反射清零 来源=… 同步数据=… 状态字段=…` |
 | 死亡锁 | `enforceLockedTarget[…按档位重放] 档位=伤害=… 反射清零=… 移除=…` |
-| 移除 | `EntityRemover 移除完成 档位=…`、`finishHooks`；2.3.25 新增：`EntityRemover.sweep[层=EntityLookup/EntitySection/EntityTickList/PESM.knownUuids/PESM.loadingInbox]`、2.3.27 新增 `EntityRemover.sweep[层=ChunkMap] tracking 身份清扫` / `[层=同mod静态容器] 身份清扫`、`EntityRemover[层=移除验证] 五层存储已确认清空`（或 `仍有残留`，括注 `ChunkMap`/`同mod静态容器`）、`EntityRemover[层=通知客户端] 已发送 ClientboundRemoveEntitiesPacket` |
+| 移除 | `EntityRemover 移除完成 档位=…`、`finishHooks`；2.3.25 新增：`EntityRemover.sweep[层=EntityLookup/EntitySection/EntityTickList/PESM.knownUuids/PESM.loadingInbox]`、2.3.27 新增 `EntityRemover.sweep[层=ChunkMap] tracking 身份清扫` / `[层=同mod静态容器] 身份清扫`、2.3.30 新增 `EntityRemover.sweep[层=navigatingMobs] 已移出导航集合`、`EntityRemover[层=移除验证] 五层存储已确认清空`（或 `仍有残留`，括注 `ChunkMap`/`同mod静态容器`/`navigatingMobs`）[^layers]、`EntityRemover[层=通知客户端] 已发送 ClientboundRemoveEntitiesPacket` / `已直写 Netty channel 发送移除包（绕过 send）`（直写 channel）、`EntityRemover[层=tracking收尾] ServerChunkCache.removeEntity`（失败可忽略）、`EntityRemover[层=死亡收尾] 已补死亡 facade（停速/清药水/死亡姿态/停AI/移出导航集合）`（死亡收尾 facade）、`EntityRemover[层=延迟复扫] 补刀成功` / `仍有残留` / `移除判定 FAILED`（延迟复扫） |
 | 读侧 | `AttackReadSide`、`ModifyHpDamageChannel 累加` |
 | 发现器 | `DiscoveryReport 结论`、`StaticRootWalker.summary`、`DiscoveryWriter 静态根扫描范围 包=[…]` |
 | agent | `logs/starsword-agent.log` 的 `runtime class enumeration bridge installed` |
 | 断根 | `RootSever 开始` / `RootSever 扫描` / `RootSever[HIT] FIND …` / `RootSever 完成`（含 `acted`、`removed`）；`自动持有类探测命中（缓存）` / `手术被跳过 … 已直接移除目标` / `未找到根但目标疑似不可杀` / `移除代理实体 … finalRemove=true` / `rootclass 完成 … 清理实体=N`；`RootSever 跳过：断根总闸关闭`（总闸没开）；`已发送 ClientboundRemoveEntitiesPacket`（客户端移除包已发）；只报告模式写 `RootSever 只报告模式`；能力缺失写 `RootSever 不可用`（限频）；2.3.21 新增：`RootSever BFS 后补清持有类`、`自动持有类探测命中（命名约定）`、`持有类探测缓存已登记`、`冷却期快速兜底完成`、`快速兜底：持有类已清`；2.3.23 新增：`severclass REPLACED … oldSizeAfter=0`（旧容器已就地清空）、`开启断根后清理窗口`、`断根后清理窗口：又清了一轮`、`断根后清理窗口结束` |
+
+[^layers]: 日志原文如此（`五层存储`），实际判据含 L5–L8，见 §10.1。
 
 ---
 
@@ -452,7 +473,7 @@ enforceLockedTarget 的"移除"步骤之前
 **直接调 gradlew**：
 
 ```powershell
-$env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
+$env:JAVA_HOME = 'C:\path\to\jdk-17'
 .\gradlew.bat build --no-daemon --console=plain -I gradle\offline-pins.gradle
 ```
 
@@ -496,13 +517,23 @@ $env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 
 ---
 
-## 9. 建议的下一步顺序
+## 9. 历史待办（截至 2.3.18，多数未动）
 
 1. **D4**（`MAX_HEALTH=0` 不可逆）——风险最实，且不需要新能力。
 2. **D2**（AoE 不排除玩家）——一行过滤条件。
 3. **D3**（无差别清零阈值）——把 `0<v<=2048` 换成"只清判定为影子/可写通道的字段"。
 4. **A35**（唯一候选豁免）——若有"无回指的控制器"用例。
 5. 若要继续做"本体不在实体上"的**移除**，走 **P4 写权威字段驱动它自己的死亡流程**（不要做 A33 的方法调用式）。
+
+### 9.1 当前下一轮：真机红队矩阵 + E5/E6 验收
+
+1. **真机红队矩阵**（2.3.30 的 dist 产物已就绪）：`-Dstar_sword.attack.playerDeepRemove=true`
+   + 对手直写 `removalReason/levelCallback` / 清 Java 侧集合 / 直写 channel，逐项对齐
+   `docs/defense-worklog.md` §14 未验证项 8–10。
+2. **E6-A/B 验收**：`fieldwatch.restore`、`fieldwatch.backup`、`ticktrigger.watch` 必须出现；
+   `tickmethod` 命中真实 `ServerLevel.tick` 且与 Forge tick 只跑一遍。
+3. **E5 验收**：对手发移除包 / 客户端本地实体被替换时，`LocalPlayerPresence` 挂回且画面/碰撞/输入恢复。
+4. 以上通过后，再回 §9 的 D2/D3/D4/A35（历史项，优先级低于红队矩阵）。
 
 ---
 
@@ -525,7 +556,7 @@ $env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 | **判据（L7）** | removalReason / lookup / section / knownUuids / loadingInbox / ticklist / chunkMap / 静态容器 | 追加：`levelCallback != EntityInLevelCallback.NULL`、`level.getEntity(id) != null`、`navigatingMobs` 残留 |
 | **本体外置/代理重建型** | 单次同步清扫 + 一轮内联重扫；失败只记"仍有残留" | 新增 `RemovalRecheckPolicy` + 延迟复扫队列：移除后按 **2/10/40 tick** 退避再扫+再验证（弱引用持有，服务端 tick 处理）；干净即停，用完仍脏显式记 **`移除判定 FAILED`**（不掩盖）。覆盖"扫完又被加回/代理重建"的窗口；**真正的本体外置型仍需断根/持续清理窗口**（文档已注明，不冒充解决） |
 
-### 10.2 开关（系统属性，缺省开）
+### 10.2 开关（系统属性，缺省开；`playerDeepRemove` 除外）
 
 | 开关 | 缺省 | 作用 |
 | --- | --- | --- |
@@ -534,6 +565,7 @@ $env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 | `star_sword.attack.removeClientDirect` | true | 直写 Netty channel 发移除包 |
 | `star_sword.attack.removeSccRemove` | true | 原版 `ServerChunkCache.removeEntity` 清 tracking |
 | `star_sword.attack.removeXp` | true | 经验掉落（lastHurtByPlayerTime + 兜底 award） |
+| `star_sword.attack.playerDeepRemove` | false | 红队回归：对受保护玩家深扫（默认跳过） |
 
 ### 10.3 约束与已知边界
 

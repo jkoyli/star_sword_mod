@@ -1,5 +1,7 @@
 # 星辉剑视觉特效（星空流转 / 界面黑洞）
 
+> 适用版本：2.3.30 · 最后核对：2026-12-11
+
 这一层**基本都是纯客户端装饰**：不改任何同步数据、不发包、不影响服务端判定。
 所有开关都是系统属性，出问题可以单项关掉。
 
@@ -35,13 +37,14 @@
 
 贴图只有 alpha 混合：压在浅灰的物品栏背景上，青色光晕只会"变淡"，不会"发亮"。
 1.20.1 里唯一真正按**加色混合**逐帧滚动的物品层就是原版 glint，
-所以 `StarSwordItem#isFoil` 默认返回 true（`-Dstar_sword.fx.glint=false` 关闭）。
-外观上会带一层和附魔物品一样的流光；不想要就关掉，贴图那三层仍然生效。
+所以 `StarSwordItem#isFoil` 是 **opt-in**：默认返回 `false`，加 `-Dstar_sword.fx.glint=true` 才开启。
+开启后外观上会带一层和附魔物品一样的流光；不想要就保持默认，贴图那三层仍然生效。
 
 ## 2. 介绍框里的黑洞（进阶档 + 实时星云）
 
-`client/render/BlackHoleCard.java` 接管 `RenderTooltipEvent.Pre`，把星辉剑的
-tooltip 换成一张卡片：左边逐字彩色文字，右边一颗实时黑洞。
+`client/render/BlackHoleCard.java` **只负责绘制**；事件入口注册在
+`ModClientForgeEvents#onRenderTooltipPre`（取消原版 tooltip 绘制后转调 `BlackHoleCard.render`），
+把星辉剑的 tooltip 换成一张卡片：左边逐字彩色文字，右边一颗实时黑洞。
 
 | 层 | 来源 | 混合 | 作用 |
 |---|---|---|---|
@@ -80,8 +83,9 @@ tooltip 换成一张卡片：左边逐字彩色文字，右边一颗实时黑洞
   再叠一个 9 / 4 像素每秒的漂移，"照片在流动"。
 
 生成分辨率只有 160×80，被拉伸到卡片大小——背景本来就是虚的，这样足够且便宜
-（每次约 1ms）。文字区仍压一条从左到右渐隐的底色（0xB4 → 0），只保证文字可读，
-不再把整张照片压黑。
+（每次约 1ms）。文字区仍压一条从左到右渐隐的底色（32 条竖带拼的横向渐变，0xB4 → 0；
+1.20.1 只有纵向 `fillGradient`），只保证文字可读，不再把整张照片压黑。
+
 ### 流动感从哪来
 
 静态贴图无论怎么旋转都只是"整块在转"。`NebulaField` 每 80ms 在 CPU 上重算一张
@@ -93,9 +97,6 @@ tooltip 换成一张卡片：左边逐字彩色文字，右边一颗实时黑洞
 
 再加一层大尺度扇区调制，星云才有明暗块而不是一圈圈均匀的弧。
 开销约 0.2ms/次，只在介绍框打开时跑；任何异常都会永久关掉这一层，不影响 tooltip 其余部分。
-
-文字区会压一条从左到右渐隐的底色（32 条竖带拼的横向渐变，1.20.1 只有纵向
-`fillGradient`），保证星云溢过来时文字对比度不被吃掉。
 
 关掉整个特效：`-Dstar_sword.fx.tooltip=false`（退回原来的纯色边框介绍框）。
 
@@ -115,14 +116,15 @@ java tools/PreviewTooltip.java
 
 ## 4. 已知取舍
 
-- 物品图标这一层仍是**多帧动画贴图 + 烘焙泛光**，不是实时 shader：
-  Forge 1.20.1 没有"给物品加一层覆盖"的钩子，实时版本必须用 `builtin/entity` +
-  `BlockEntityWithoutLevelRenderer` 接管**所有上下文**（背包 / 快捷栏 / 手持 / 掉落 / GUI）
-  的图标绘制，还要自己复刻 `item/handheld` 的 display 变换，画错就是图标变歪或变黑。
+- 物品图标这一层不靠预烘焙贴图：贴图只是 alpha 遮罩，颜色由 `cosmic.fsh` 实时生成（见第 5 节），
+  所以不存在"动画帧与着色器互相打架"的情况。
 - 黑洞没有做真正的引力透镜后处理（要读主 framebuffer + 全屏 UV 扭曲），
   现在的层次感是靠"盘的后半 / 视界 / 盘的前半"三段叠出来的。
 
-## 5. 球面星空着色器（照抄 Avaritia 的做法）
+## 5. 球面星空着色器（参考 Avaritia 思路，非逐行移植）
+
+思路可以借鉴，实现不照搬：本项目的原则是只借结构/契约，不逐行复制外部代码。下面列的是
+Avaritia 的核心做法与本模组各自的落点，不是移植清单。
 
 参考实现：`SpitefulFox/Avaritia` 的 `render/CosmicItemRenderer` + `shader/cosmic.frag`
 （已存档到 `tools/ref/avaritia/`）。核心只有三句话：
@@ -238,7 +240,7 @@ Forge 1.20.1 没有闪电渲染事件，改顶点色只能换 `EntityType.LIGHTN
 ### 离线验证（不启动游戏）
 
 ```powershell
-$jdk='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot\bin'
+$jdk='C:\path\to\jdk-17\bin'
 $h='src/main/java/cn/autoforged/star_sword_mod_1785589476/helper'
 & "$jdk\javac.exe" -encoding UTF-8 -d build/tools-test `
   "$h/LightningKind.java" "$h/LightningPalette.java" "$h/LightningTint.java" `

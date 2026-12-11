@@ -11,7 +11,7 @@
 > 进世界、0 crash；见 `_research/04-证据/logs/2026-12-09-客户端-C7-混合通道.md`）；
 > **M4（jniops，含 wait-class/repeat）与 M5（watchdog + `patch.reapply` + redefine 覆盖路径）已通过离线端到端自测**；
 > **M-E-a（类字节基线/检测/恢复）、M-E-b（结构/事件不变量检测）、M-E-c（结构 drift 自动恢复）均已通过离线端到端自测，
-> 且 M-E-b/c 已在客户端实机正/反例验证**（协议 v0.3.0-me）；
+> 且 M-E-b/c 已在客户端实机正/反例验证**（协议 v0.4.0-e6，含 E6 字段写闸门/备份回灌/冗余触发）；
 > **ext2/ext3 补丁集已实机收敛到 5 类/11 方法最小集**（mixin 剥离通道关闭，Entity 184,202 B）。
 > **下一轮路线**：分发形态（E6 env premain 工程化）→ M-E-b（结构/事件不变量）→
 > **A1–A3 native 攻击面复刻（双通道）**。详见交接文档 §13/§14。
@@ -21,7 +21,7 @@
 | 目录 | 是什么 | 本机验证 | 目标进程 |
 | --- | --- | --- | --- |
 | [`../tools/jvmti-attach/`](../tools/jvmti-attach/) | 进程外 attach 器（纯 JDK）：找 PID、可选等就绪标记、PID 跟随、`loadAgentPath`/`loadAgentLibrary`、java agent 回退、独立日志、`--watch` 崩溃回退、**`--supervise` 注入后监护换 PID 重附**、**`--marker-optional/--marker-wait` 超时仍注入**、退出码 | ✅ `ATTACH SELFTEST OK`（**145 项**，含 `--watch` died→7、`--supervise` giveup→8） | 同 |
-| [`starsword_jvmti/`](starsword_jvmti/) | 原生 JVMTI agent（C）：入口/能力位、`ClassFileLoadHook` 探针 + `patchdir` 应用 + `dumpdir` 运行期字节导出 + `checkclasses` 加载后字节回读 + **`jniops` JNI 现场读写（含 repeat）** + **`watchdog` 防覆盖/`patch.reapply`** + **`baselinedir`/`verify` 基线完整性检测 + `restore` 恢复（M-E-a）** + **`invariants`/`invariantms` 结构/事件不变量周期检测（M-E-b）+ restore 列自动恢复（M-E-c）**、`GetLoadedClasses`、retransform/GetBytecodes | ✅ DLL 已构建（**190,911 B**）；✅ 普通 JDK JVM 真实 attach + M0/M2/dump/check/jniops/watchdog/verify/invariant 联调全过；`SS_JYMTI SELFCHECK OK`（**548 项**） | ✅ **真机 Forge 服务端已验证**（M0/M1/M2），客户端 C7 完整行为验收通过（见 `docs/jvmti-native.md` §5.0） |
+| [`starsword_jvmti/`](starsword_jvmti/) | 原生 JVMTI agent（C）：入口/能力位、`ClassFileLoadHook` 探针 + `patchdir` 应用 + `dumpdir` 运行期字节导出 + `checkclasses` 加载后字节回读 + **`jniops` JNI 现场读写（含 repeat）** + **`watchdog` 防覆盖/`patch.reapply`** + **`baselinedir`/`verify` 基线完整性检测 + `restore` 恢复（M-E-a）** + **`invariants`/`invariantms` 结构/事件不变量周期检测（M-E-b）+ restore 列自动恢复（M-E-c）** + **E6 字段写闸门/备份回灌/冗余触发（`fieldwatch`/`fieldbackup`/`tick*`）**、`GetLoadedClasses`、retransform/GetBytecodes | ✅ DLL 已构建（**213,445 B / 0.4.0-e6**）；✅ 普通 JDK JVM 真实 attach + M0/M2/dump/check/jniops/watchdog/verify/invariant/fieldwatch/ticktrigger 联调全过；`SS_JYMTI SELFCHECK OK`（**548 项**） | ✅ **真机 Forge 服务端已验证**（M0/M1/M2），客户端 C7 完整行为验收通过（见 `docs/jvmti-native.md` §5.0） |
 | [`patch/`](patch/) | 指纹 + 离线补丁字节生成（纯 JDK）：jar 或**松散 class 目录**输入、类/方法 SHA-256、布尔/整型方法改常量、`void`/`null`/`identity` kind、manifest/verify、`diff` 对比两份字节 | ✅ `PATCH SELFTEST OK`（**1935 项**，纯合成类；不依赖任何第三方 jar） | 同（产出即原生 agent 的 `patchdir=` 输入） |
 | [`selftest/`](selftest/) | 通用 e2e 夹具：合成类 + spec + `make-fixture.ps1`（生成 patchdir / before / after / expected） | ✅ `FIXTURE OK` | 同 |
 
@@ -47,8 +47,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 原生库构建（本机工具链已装好，免安装）：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\luoxi\AppData\Local\native-toolchain\build-jvmti.ps1"
-# → C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll
+powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1"
+# → %LOCALAPPDATA%\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll
 # 或：native\starsword_jvmti\build-win.ps1（MSVC） / build-linux.sh（gcc/clang）
 ```
 

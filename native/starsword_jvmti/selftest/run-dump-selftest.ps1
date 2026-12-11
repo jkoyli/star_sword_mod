@@ -70,7 +70,7 @@ function Get-Sha256([string]$path) {
 
 $selftestDir = $PSScriptRoot
 $agentRoot = Split-Path -Parent $selftestDir
-$toolchain = 'C:\Users\luoxi\AppData\Local\native-toolchain'
+$toolchain = "$env:LOCALAPPDATA\native-toolchain"
 $toolchainScript = Join-Path $toolchain 'build-jvmti.ps1'
 $toolchainDll = Join-Path $toolchain 'out\starsword_jvmti\starsword_jvmti.dll'
 

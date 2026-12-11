@@ -19,7 +19,7 @@
   `native/starsword_jvmti/`（C 原生 JVMTI agent，M4 `jniops` 含 wait-class / M5 `watchdog`）、
   `native/patch/`（离线指纹/补丁字节生成，**新增 spec kind `void`**）。
 - **模组侧已接线**：`PocAgentBootstrap` 按 `-Dstar_sword.agent.channel=auto|native|java` 选通道，`AgentStatus` / `/starsword agent status` 显示 `NATIVE/NATIVE_ACTIVE`。
-- **真机（C:\mcv Forge 47.4.29 / MC 1.20.1 专用服）已验证**：M0/M1/M2 + **P0/M3**（见下）。
+- **真机（<test-env-dir> Forge 47.4.29 / MC 1.20.1 专用服）已验证**：M0/M1/M2 + **P0/M3**（见下）。
 - **2026-12-08 第三轮（P0）结果**：
   - **P0-1 ✅**：外部 attach 在 JVM 出现后 **~2.2–3.0 s** 完成（早于目标模组/本模组类加载）；专用服不自我重启。
   - **P0-2 ✅**：运行期 dump→patchdir→早注入 `patch.apply(mode=load)`→`checkclasses` 回读两目标方法
@@ -208,14 +208,14 @@ spec 行：internalName TAB kind(boolean|int) TAB value TAB methodName TAB metho
 
 | 项 | 值 |
 | --- | --- |
-| JDK | `C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot`（注意本机 `JAVA_HOME` 可能是 JDK 25，构建要显式指 17） |
-| 原生工具链 | `C:\Users\luoxi\AppData\Local\native-toolchain`（GCC16/Ninja/CMake，免安装）；构建：`powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\luoxi\AppData\Local\native-toolchain\build-jvmti.ps1"`（`-Direct` 走单条 gcc 更快） |
-| DLL 产物 | `C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll`（当前 **151,239 B, sha256 `2a4f7fec895108d8668b157f3aa5dc1312c903121871326a2ae80ac0d337da55`**；重链接只会变 PE 时间戳 → sha 变、功能不变） |
-| mod 构建 | `$env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'; .\gradlew.bat :agent:jar jar -x createMinecraftArtifacts -I gradle\offline-pins.gradle` |
+| JDK | `C:\path\to\jdk-17`（注意本机 `JAVA_HOME` 可能是 JDK 25，构建要显式指 17） |
+| 原生工具链 | `%LOCALAPPDATA%\native-toolchain`（GCC16/Ninja/CMake，免安装）；构建：`powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1"`（`-Direct` 走单条 gcc 更快） |
+| DLL 产物 | `%LOCALAPPDATA%\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll`（当前 **151,239 B, sha256 `2a4f7fec895108d8668b157f3aa5dc1312c903121871326a2ae80ac0d337da55`**；重链接只会变 PE 时间戳 → sha 变、功能不变） |
+| mod 构建 | `$env:JAVA_HOME='C:\path\to\jdk-17'; .\gradlew.bat :agent:jar jar -x createMinecraftArtifacts -I gradle\offline-pins.gradle` |
 | mod jar | `build\libs\star_sword_mod-<version>.jar`（当前工作区版本 2.3.28；`dist/` 里那份是另一条线的产物，勿混用） |
-| 测试服 | `C:\mcv`（Forge 47.4.29 / MC 1.20.1 专用服）；控制：`C:\mcv\scripts\mcserver.ps1 start\|stop\|status`；日志 `C:\mcv\logs\server.out.log` |
-| RCON | 127.0.0.1:25575，密码 `harness`；客户端 `java -cp "C:\mcv\tmp\rcon;C:\mcv\harness-bot\out" RconSend "<cmd>"` |
-| 服务端日志 | mod：`C:\mcv\server\logs\star_sword_mod_1785589476.log`；native：`C:\mcv\server\logs\star_sword_jvmti.log` |
+| 测试服 | `<test-env-dir>`（Forge 47.4.29 / MC 1.20.1 专用服）；控制：`<server-dir>\scripts\mcserver.ps1 start\|stop\|status`；日志 `<server-dir>\logs\server.out.log` |
+| RCON | 127.0.0.1:25575，密码 `harness`；客户端 `java -cp "<server-dir>\tmp\rcon;<test-env-dir>\harness-bot\out" RconSend "<cmd>"` |
+| 服务端日志 | mod：`<server-dir>\logs\star_sword_mod_1785589476.log`；native：`<server-dir>\logs\star_sword_jvmti.log` |
 | 脚本编码 | 本机 PowerShell 5.1：`.ps1` 必须 **ASCII-only** 或 **UTF-8 with BOM**；运行加 `-ExecutionPolicy Bypass`；`build.ps1` 可能被"未签名脚本"策略拦 → 用 `build.cmd` |
 
 ---
@@ -249,9 +249,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-invariant-selftest.ps1 # M-E-b/c（153 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest.ps1      # AGENT CHANNEL SELFTEST OK（含 hybrid/extraction/dist jar）
 # 构建 + 分发产物（DLL 自动内嵌，输出 dist/<ver>.JAR + .sha256）：
-$env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'; .\gradlew.bat distJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle
+$env:JAVA_HOME='C:\path\to\jdk-17'; .\gradlew.bat distJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle
 # 编译检查：
-$env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'; .\gradlew.bat compileJava :agent:compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle
+$env:JAVA_HOME='C:\path\to\jdk-17'; .\gradlew.bat compileJava :agent:compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle
 ```
 
 客户端一键（备份 mods → 部署 `.JAR` → 启动 → 日志/通道断言 → 证据 → 自动恢复）：
@@ -280,8 +280,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\mc-native-verify.ps1
 
 ### 6.1 环境/现场纪律
 - 启动前确认 `mcserver.ps1 status` = not running；**不要在服务端运行时重建 DLL**（文件占用）。
-- `mc-native-verify.ps1` 自己备份/恢复 `C:\mcv\server\mods` 的 star sword jar 与 `user_jvm_args.txt`；
-  **`-KeepOpen` 时不恢复**，用完后手工停服并恢复（备份在 `C:\mcv\mods-archive\mc-native-verify-<ts>\`，
+- `mc-native-verify.ps1` 自己备份/恢复 `<server-dir>\mods` 的 star sword jar 与 `user_jvm_args.txt`；
+  **`-KeepOpen` 时不恢复**，用完后手工停服并恢复（备份在 `<client-dir>\mods-archive\mc-native-verify-<ts>\`，
   内含原 jar 与 `user_jvm_args.txt.bak`）。
 - 当前测试服已恢复：mods 只有 `star_sword_mod-2.2.13.jar`、`user_jvm_args.txt` 410 B 无 native 行、服务端停止。
 
@@ -308,7 +308,7 @@ $opts = 'dumpdir=C:/mcv/server/logs/ssdumpN,dumpclasses=com.example.target.,maxd
 powershell -File tools\mc-native-verify.ps1 -NativeOptions $opts
 
 # 2) 用 dump 目录生成 patchdir（--classes 模式；origClassSha256 = 运行期字节 SHA）
-java -cp native\patch\build\classes starsword.patch.PatchTool patch --classes=C:\mcv\server\logs\ssdumpN <outDir> --spec=<spec.tsv>
+java -cp native\patch\build\classes starsword.patch.PatchTool patch --classes=<server-dir>\logs\ssdumpN <outDir> --spec=<spec.tsv>
 # 3) 应用 + 延迟回读（checkclasses 用来证明 JVM 里的方法体真的变了）
 $opts = 'patchdir=<outDir>,checkclasses=<目标类>,checkdelay=8,sampleprefixes=<前缀>,maxPerClass=5,maxTotal=500'
 powershell -File tools\mc-native-verify.ps1 -NativeOptions $opts
@@ -380,7 +380,7 @@ powershell -File tools\mc-native-verify.ps1 -NativeOptions $opts
    此时直接立即 attach。
 3. **PatchTool 目前只能把方法改成 boolean/int 常量返回**——所以"一击破防"的目标应选返回 boolean 的
    判定方法（`isThisNameOtherBadMOD(...)`），而不是 void 的空实现；要清 void 反制方法需扩展 spec kind（见 P1）。
-4. **真实目标就绪状态**：测试服 `C:\mcv\server\mods` 没有 pig2mod；pig2mod/kkkkkillgan 的 jar 都在
+4. **真实目标就绪状态**：测试服 `<server-dir>\mods` 没有 pig2mod；pig2mod/kkkkkillgan 的 jar 都在
    `_research/附件` 里，**先装进测试服**。
 5. **本地声明纪律**：目标名/目标 spec 这类"本地声明"放 `_research/06-工具与代码/jvmti-对抗验收/`
    （本机调研区），**不要写进 `native/`、`tools/`**（硬规则：实现里零目标名）。
@@ -450,7 +450,7 @@ powershell -File tools\mc-native-verify.ps1 -NativeOptions $opts
 
 #### P0-1 现场准备 + 早注入可行性验证（不改任何东西）
 
-- 把 `pig2mod-1.20.1-2.8.2.jar` 拷进 `C:\mcv\server\mods`（**备份现场**；**不要改 jar**：
+- 把 `pig2mod-1.20.1-2.8.2.jar` 拷进 `<server-dir>\mods`（**备份现场**；**不要改 jar**：
   MyKaizo SHA-256 不符会 `System.exit(0)`）。
 - 用**外部 attach 器**（不是 mod 自带的 auto-native），在 JVM 一出现就
   `--marker Pig2.hukkatsu=true --max-restarts 3`（无重启时去掉 marker 立即 attach）；
@@ -654,11 +654,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\mc-native-verify.ps1
 
 | 项 | 值 |
 | --- | --- |
-| 客户端 | HMCL 3.16.3 / 1.20.1-Forge 47.4.23 / JDK17，gameDir `C:\Users\luoxi\AppData\Roaming\.minecraft\versions\1.20.1-Forge` |
+| 客户端 | HMCL 3.16.3 / 1.20.1-Forge 47.4.23 / JDK17，gameDir `%APPDATA%\.minecraft\versions\1.20.1-Forge` |
 | 当前 mods | `star_sword_mod-2.3.29.JAR`（official，启用）｜`pig2mod-1.20.1-2.8.2.jar.bak_clienttest2`（**pig2 当前禁用**）｜`star_sword_mod-2.3.25.jar.bak_clienttest` |
-| 官方分发 jar（已验证） | `C:\mcv\client\dist\official\star_sword_mod-2.3.29.jar`，2,224,294 B，sha256 `E127165B…52DB8E`；mods.toml version=2.3.29、内含 DLL 资源 `starsword/native/win-x64/starsword_jvmti.dll`（DLL sha256 `2A4F7FEC…DA55` 未变） |
+| 官方分发 jar（已验证） | `<client-dir>\dist\official\star_sword_mod-2.3.29.jar`，2,224,294 B，sha256 `E127165B…52DB8E`；mods.toml version=2.3.29、内含 DLL 资源 `starsword/native/win-x64/starsword_jvmti.dll`（DLL sha256 `2A4F7FEC…DA55` 未变） |
 | 新构建（未部署） | `build\libs\star_sword_mod-2.3.30.jar`，2,164,181 B，sha256 `e5aa1365…c2c0a`；mods.toml version=2.3.30；已含 `HybridChannelPolicy`/`HybridChannelSelfTest`（混合通道已编译）；**未注入 DLL、未改名 `.JAR`、未部署、未客户端验证** |
-| 客户端实验产物 | `C:\mcv\client\{exp2\*, RUNBOOK-RESULT.md, patchdir*, dump-*, ss_jvmti_boot.dll, dist\official\...}`；`exp2` 下有 T1/T2/T3/T5/T5c/T5d/W1/W2/W2FINAL/C1..C5/P1/P2 的 md 与日志 |
+| 客户端实验产物 | `<client-dir>\{exp2\*, RUNBOOK-RESULT.md, patchdir*, dump-*, ss_jvmti_boot.dll, dist\official\...}`；`exp2` 下有 T1/T2/T3/T5/T5c/T5d/W1/W2/W2FINAL/C1..C5/P1/P2 的 md 与日志 |
 | 服务端 | 未触碰；`mcserver status = not running` |
 
 ### 11.2 本轮已达成（可复用的结论）
@@ -738,14 +738,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\mc-native-verify.ps1
 ### 11.8 恢复工作时的命令清单
 
 ```powershell
-# 0) 现场：C:\mcv\client 下脚本/证据；mods 当前 pig2=禁用、star_sword_mod-2.3.29.JAR=启用
+# 0) 现场：<client-dir> 下脚本/证据；mods 当前 pig2=禁用、star_sword_mod-2.3.29.JAR=启用
 # 1) 基线回归（patch 1866 / selfcheck 330 / attach 95 / M2 40 / jniops 45 / watchdog 32 …）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1
 cmd /c tools\jvmti-attach\build.cmd
 # 2) 2.3.30 收尾：注入 DLL 资源 + 改名大写 + 部署
 #    jar --update --file build\libs\star_sword_mod-2.3.30.jar -C <stage> starsword/native/win-x64/starsword_jvmti.dll
-#    copy 到 C:\mcv\client\dist\star_sword_mod-2.3.30.JAR
+#    copy 到 <client-dir>\dist\star_sword_mod-2.3.30.JAR
 # 3) C7 客户端验证混合通道（先 pig2 关，再 pig2 开；用星辉剑打 Flashfur 验断根）
 # 4) P3：先起 attach 等待进程（--wait-target 600 --interval 200）再启动客户端，dump 对照 Entity 大小
 # 5) 恢复现场：pig2mod-*.jar.bak_clienttest2 改回 .jar；2.3.25 改回 .jar（如需）
@@ -889,7 +889,7 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
   `ss_invoke.c/.h`（配置化 JNI 调用器/DefineClass 辅助）；相应 selftest 与 PROTOCOL/README。
 - mod 侧：`agent/HybridChannelPolicy`/`PocAgentBootstrap`/`AgentStatus`/`CoverageReport`/`MethodLayerState`、
   `agent/BootstrapBaseline`（基线捕获）、`agent/ModLauncherGuard`（结构恢复）；
-- 数据：`_research/06-工具与代码/jvmti-对抗验收/` 下规则/实验脚本；客户端产物仍放 `C:\mcv\client\`。
+- 数据：`_research/06-工具与代码/jvmti-对抗验收/` 下规则/实验脚本；客户端产物仍放 `<client-dir>\`。
 ### 12.11 另一会话评估（2026-12-09）与本节修订
 
 > 评估来源：另一会话独立评估（结论"五项方向没错，但重心/顺序要改：现在的瓶颈是验证 + 用已有机制解决第二层破坏"）。
@@ -981,7 +981,7 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
 - 因此 "Entity 恢复 181KB" 只能当"全局结构替换层是否被关掉"的机制信号，**不能**当"本模组被腐蚀"的判据；
   "面板文字/闪电"问题也不能用"我们的 mixin 被剥"解释（本模组在 Screen/GameRenderer 上没有 mixin）。
 - 证据：`_research/04-证据/logs/2026-12-09-客户端-E0-classDump对比与mixin归属.md`；
-  classDump 归档 `C:\mcv\client\evidence\classdump-archive-20261209\`。
+  classDump 归档 `<client-dir>\evidence\classdump-archive-20261209\`。
 
 ### 13.3 E2'' 工具链（已就绪）
 
@@ -1017,8 +1017,8 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
   属环境噪声；analyzer 判定语义已修正（非对手 transition 不判 FAIL）。
 - **mixin 剥离与结构替换无关**：B-v2/C-v2 都丢 25 个 A-only 标记（Entity：A=181,270 / B=156,752 / C=156,919），
   C 结构已拦住但哨兵不恢复 → 剥离走结构替换之外的通道（候选：pig2 自身 Mixin `MxEntity` / `MyXformer`（本补丁只覆盖 `MyXformer2`）/
-  `MyXformer2` 的 `(String,[B)` 重载 / `MyPlugin` AFTER 改写）。这是下一阶段主目标。
-- 证据目录：B-v2 `C:\mcv\client\evidence\20261209-e2pp-B-v2`、C-v2 `...-C-v2`；analyzer 报告
+  `MyXformer2` 的 `(String,`_research/B)` 重载 / `MyPlugin` AFTER 改写）。这是下一阶段主目标。
+- 证据目录：B-v2 `<client-dir>\evidence\20261209-e2pp-B-v2`、C-v2 `...-C-v2`；analyzer 报告
   `_research/06-工具与代码/jvmti-对抗验收/E2-{B,C}-v2-report-v3.md`（v3 噪声语义：C-v2=**PARTIAL/exit3**
   「结构已阻止但哨兵 lost 25 → 剥离走另一通道」、B-v2=**FAIL/exit1**「MyLaunchPluginHandler+MyLaunchPluginsMap+pig2xform run5–9」）。
 - 交付物现状：`dist/star_sword_mod-2.3.30.JAR` 已重建为**内嵌新 DLL**（2,230,964 B，jar sha256 `200e25fe…`，
@@ -1057,7 +1057,7 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
   `MyXformer2` 的 `(String,[B)` 重载 / `MyPlugin` AFTER 改写；扩展 patchdir 时注意 T5c 教训（不要给
   `ITransformer.transform(ClassNode)` 打 null；可考虑"返回原 ClassNode"的 spec kind 或先观测）。
 - **扩展补丁集定位（2026-12-09 19:40，C-ext）**：PatchTool 新增 `identity` kind（selftest **1935**）+ 运行期 load 字节 dump
-  （`C:\mcv\client\e2pp\dump-ext-load`，61 类，load sha 与 jar 一致）+ `patchdir-ext`（4 类 9 方法：原 m3ext3 集 +
+  （`<client-dir>\e2pp\dump-ext-load`，61 类，load sha 与 jar 一致）+ `patchdir-ext`（4 类 9 方法：原 m3ext3 集 +
   `MyXformer.transform`→identity + `MyPlugin.processClass`×2→false；PatchTool verify OK）。
   **C-ext 结果：补丁全部生效（apply 全成功、reapply refuse=0、check.bytecodes 回读符合），客户端健康、结构仍未被劫持，
   但 Entity 仍 156,919 / A-only lost 仍 25 ⇒ 剥离通道不在 MyXformer.transform / MyPlugin.processClass。**
@@ -1088,7 +1088,7 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
   **"扫描阶段收集（`MyLib2.processJarStream`/`MyPlugin.initializeLaunch`）→ Mixin 应用阶段编辑剔除（`MyMixin.onLoad/myMain/editClassNodeMethods/editMethods`）"流水线，
   断开任一端即失效**。
 - 证据：`_research/04-证据/logs/2026-12-09-客户端-E2-扩展补丁集.md` §7/§8；analyzer 报告 `E2-C-ext2{,-scan,-mixin}-report.md`；
-  会话目录 `C:\mcv\client\evidence\20261209-e2pp-C-ext2{,-scan,-mixin}`。
+  会话目录 `<client-dir>\evidence\20261209-e2pp-C-ext2{,-scan,-mixin}`。
 - 可选的下一步收敛（非必须，安全考虑）：层内再二分到 2–3 方法最小集（预测 MyMixin 的 `editClassNodeMethods`/`editMethods` 为核心）。
 
 ### 13.7 E6 env premain 工程化（2026-12-09 19:41 交付）
@@ -1105,7 +1105,7 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
 
 > **研究对手只是为了理解"新的层级"——仓库里的模组源码、native、tools 不应硬编码对手的类名/方法名/文件名/关键字。**
 > 对手相关的具体值只能出现在两类位置：
-> 1. **运行者本地声明**：`_research/06-工具与代码/jvmti-对抗验收/` 下的 spec/TSV/runbook 命令、`C:\mcv\client\` 实验数据；
+> 1. **运行者本地声明**：`_research/06-工具与代码/jvmti-对抗验收/` 下的 spec/TSV/runbook 命令、`<client-dir>\` 实验数据；
 > 2. **运行者运行时参数**：客户端 harness 的 `-AdversaryJarRegex` / `-AdversaryLogTokens`、analyzer 的
 >    `-OpponentPluginKeys` / `-OpponentServiceKeys` / `-OtherMod*` 等（工具内默认空，不内置任何对手名）。
 
@@ -1166,7 +1166,7 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
 
 | 项 | 结果 | 证据/产物 |
 | --- | --- | --- |
-| **M-A 混合通道闭环（C7）** | ✅ pig2 关/开两种会话：产品路径 `native` helper exit=0 → `NATIVE_ACTIVE` → **`方法层通道 -> NATIVE + Java 钩子（hybrid…）`**；Java agent 7 类 retransform + watchdog 启动；pig2-on **in-world +153 s / alive +194 s / overlay 逐帧 / 0 crash / 无自重启** | `_research/04-证据/logs/2026-12-09-客户端-C7-混合通道.md`；会话 `C:\mcv\client\evidence\20261209-C7-pig2off-hybrid`、`…-C7-pig2on-inworld` |
+| **M-A 混合通道闭环（C7）** | ✅ pig2 关/开两种会话：产品路径 `native` helper exit=0 → `NATIVE_ACTIVE` → **`方法层通道 -> NATIVE + Java 钩子（hybrid…）`**；Java agent 7 类 retransform + watchdog 启动；pig2-on **in-world +153 s / alive +194 s / overlay 逐帧 / 0 crash / 无自重启** | `_research/04-证据/logs/2026-12-09-客户端-C7-混合通道.md`；会话 `<client-dir>\evidence\20261209-C7-pig2off-hybrid`、`…-C7-pig2on-inworld` |
 | **ext2→ext3 最小集收敛（实机）** | ✅ **5 类 / 11 方法**（ext 核心 9 行 + `MyMixin.editClassNodeMethods/editMethods`）：`patch.load` 5 类、`patch.apply` 全成功、`patch.reapply` refuse=0、`patch.reject`=0；回读两方法 len=1 `b1`；**Entity=184,202 B**；A-only lost=8（与 ext2 三组逐条相同的 hash/序号 artifacts）；结构未被劫持 | `_research/06-工具与代码/jvmti-对抗验收/E2-patchdir-ext3-mixin-min.tsv` + `native/patch/build/e2-candidates/patchdir-ext3-mixin-min`；证据 `…-E2-扩展补丁集.md` §9 |
 | **M5 redefineClasses 覆盖路径** | ✅ WATCHDOG 自测 32→**92 项**（5 用例：retransform on/off、redefine control/on/off；`-Injection attach|startup` 两种模式均实测 92/92）。**实测修正**：JDK17 HotSpot 上 redefine **会经过 CFH**，`patch.reapply` 同步顶回 → 无 transient 窗口 | `native/starsword_jvmti/selftest/run-watchdog-selftest.ps1`、`TamperAgent.java`（v2 双入口）、`README.md` §11.7/§13.7 |
 | **attach P1** | ✅ `--supervise`（监护换 PID 重附，giveup→退出码 8）+ `--marker-optional/--marker-wait`（超时仍注入）；自测 95→**145 项**（非沙箱 Lead 实测全绿，含新跨进程用例） | `tools/jvmti-attach/`（4 文件） |
@@ -1191,7 +1191,7 @@ M-E native 周期检查与恢复（基线 + 看门狗 + 外部窗口 + 配置化
 
 ### 14.3 现场状态（本轮结束时）
 
-- 客户端未运行；mods 已由 harness 自动恢复（`C:\mcv\mods-archive\mc-client-verify-20261209-*` 为各轮备份）；
+- 客户端未运行；mods 已由 harness 自动恢复（`<client-dir>\mods-archive\mc-client-verify-20261209-*` 为各轮备份）；
   服务端未触碰（`mcserver status = not running` 未变）。
 - `dist/star_sword_mod-2.3.30.JAR` 已随 M-E-a 重建：**2,248,964 B**、jar sha256 `04752653…e9b3b5`、
   内嵌 DLL sha256 `91818167…6acd`（163,673 B，协议 0.3.0-me）；`dist/star_sword_mod-2.3.30.sha256` 同步更新。
@@ -1281,7 +1281,7 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
 - 验证判据：`premain.native.spawned exit=0`（单 helper）+ `premain.native.helperEnv ... cleared`；
   helper 日志无 `Picked up JAVA_TOOL_OPTIONS`；native 日志 `agent.start`/`patch.manifest.done`/`patch.apply mode=load`；
   classDump `Entity≈184,202 B`；进世界、0 crash、无自重启。
-- 证据：[`_research/04-证据/logs/2026-12-09-客户端-Phase2-premain早注入.md`](../_research/04-证据/logs/2026-12-09-客户端-Phase2-premain早注入.md)。
+- 证据：[`_research/04-证据/logs/2026-12-09-客户端-Phase2-premain早注入.md``。
 
 ### 15.4 两个坑（新踩，务必记住）
 
@@ -1344,7 +1344,7 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
 - 本轮 spec：`_research/06-工具与代码/jvmti-对抗验收/E2-patchdir-283.tsv`；
   patchdir：`native/patch/build/e2-candidates/patchdir-283`（gitignored，可重建）。
 - 证据：`_research/04-证据/logs/2026-12-09-客户端-2.8.3-通用性回归.md`；
-  analyzer 报告 `E2-C-283-report.md`；会话 `C:\mcv\client\evidence\20261209-generalization-283\`。
+  analyzer 报告 `E2-C-283-report.md`；会话 `<client-dir>\evidence\20261209-generalization-283\`。
 
 ### 16.3 一处旧结论的纠正
 
@@ -1391,9 +1391,9 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
 - 标定值（运行者数据）：`serviceLookup.size=4`；`EventBus.listeners.size` 启动期增长、稳态约 73–109（不适合固定 equals，
   用 `regex ^int:[1-9][0-9]+$` 断言"事件注册表仍非空/规模大"）。
 - 运行者不变量文件：`_research/06-工具与代码/jvmti-对抗验收/M-Eb-invariants-283.tsv`
-  （运行时副本 `C:\mcv\client\e2pp\data\meb-invariants.tsv`；ASCII 路径避免 config 编码坑）。
+  （运行时副本 `<client-dir>\e2pp\data\meb-invariants.tsv`；ASCII 路径避免 config 编码坑）。
 - 证据：`_research/04-证据/logs/2026-12-09-客户端-M-E-b-不变量检测.md`；
-  会话 `C:\mcv\client\evidence\20261209-meb-positive-b\`、`…-meb-negative\`、`…-meb-calib2\`。
+  会话 `<client-dir>\evidence\20261209-meb-positive-b\`、`…-meb-negative\`、`…-meb-calib2\`。
 
 ### 17.3 已知限制（README §15.28–31 / PROTOCOL §4.9）
 
@@ -1454,7 +1454,7 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
   真正稳定需"上游阻断（patchdir/早注入）"或"持续恢复策略（提高 max/缩短周期）"。
 - 证据：`_research/04-证据/logs/2026-12-09-客户端-M-E-c-自动恢复.md`；
   运行者文件 `_research/06-工具与代码/jvmti-对抗验收/M-Ec-invariants-283-restore.tsv`；
-  会话 `C:\mcv\client\evidence\20261209-mec-restore\`。
+  会话 `<client-dir>\evidence\20261209-mec-restore\`。
 
 ### 18.3 已知限制
 

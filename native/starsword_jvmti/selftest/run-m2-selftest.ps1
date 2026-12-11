@@ -91,7 +91,7 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $agentRoot)
 $fixtureDir = Join-Path $repoRoot 'native\selftest'
 $fixtureBuild = Join-Path $fixtureDir 'build'
 $fixturePatchDir = Join-Path $fixtureBuild 'patchdir'
-$toolchain = 'C:\Users\luoxi\AppData\Local\native-toolchain'
+$toolchain = "$env:LOCALAPPDATA\native-toolchain"
 $toolchainScript = Join-Path $toolchain 'build-jvmti.ps1'
 $toolchainDll = Join-Path $toolchain 'out\starsword_jvmti\starsword_jvmti.dll'
 

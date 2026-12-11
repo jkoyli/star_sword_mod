@@ -23,10 +23,9 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # 仓库里的 gradle.properties 为了本机 Windows 构建固定了
-      # org.gradle.java.home=C:/Program Files/Microsoft/jdk-17.0.11.9-hotspot
-      # —— CI（Linux）没有这个路径，Gradle 会直接无法启动（Build #32 失败原因之一）。
-      # CI 统一用 setup-java 提供的 JDK 17；同时放开 toolchain 自动下载兜底。
+      # 仓库里的 gradle.properties 默认不固定 org.gradle.java.home（保持可移植）；
+      # 若本地构建时临时加回了这一行，CI（Linux）没有该路径会无法启动，
+      # 因此这里仍然兜底删除，并放开 toolchain 自动下载。
       - name: Drop local-only Gradle JDK pin
         run: |
           sed -i '/^org\.gradle\.java\.home=/d' gradle.properties

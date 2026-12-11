@@ -7,7 +7,7 @@
 构建：
 
 ```powershell
-$env:JAVA_HOME='C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
+$env:JAVA_HOME='C:\path\to\jdk-17'
 .\gradlew.bat :agent:jar -x createMinecraftArtifacts -I gradle\offline-pins.gradle
 # 产物：agent\build\libs\star_sword_agent-<version>.jar
 ```

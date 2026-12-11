@@ -107,8 +107,8 @@ function Assert-LineFields([string[]]$lines, [string]$linePattern, [string[]]$fi
 
 $selftestDir = $PSScriptRoot
 $srcRoot = Join-Path $selftestDir 'src'
-$toolchainScript = 'C:\Users\luoxi\AppData\Local\native-toolchain\build-jvmti.ps1'
-$toolchainDll = 'C:\Users\luoxi\AppData\Local\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll'
+$toolchainScript = "$env:LOCALAPPDATA\native-toolchain\build-jvmti.ps1"
+$toolchainDll = "$env:LOCALAPPDATA\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll"
 
 # ---------------------------------------------------------------------------
 # 1) JDK17

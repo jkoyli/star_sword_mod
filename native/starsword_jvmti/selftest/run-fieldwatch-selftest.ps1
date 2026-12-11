@@ -67,7 +67,7 @@ $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot
 $jdk = Find-Jdk17 $JdkHome
 Write-Info "JDK = $jdk"
 
-$toolchainGcc = 'C:\Users\luoxi\AppData\Local\native-toolchain\msys2\mingw64\bin\gcc.exe'
+$toolchainGcc = "$env:LOCALAPPDATA\native-toolchain\msys2\mingw64\bin\gcc.exe"
 if (-not $DllPath) {
     $DllPath = Join-Path $repo 'native\starsword_jvmti\build-e6\starsword_jvmti.dll'
 }

@@ -62,7 +62,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/jvmti-attach/build.ps1
 手工编译/运行（等价，JDK 17）：
 
 ```powershell
-$jdk = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
+$jdk = 'C:\path\to\jdk-17'
 & "$jdk\bin\javac" -encoding UTF-8 -d tools/jvmti-attach/build/classes `
     tools/jvmti-attach/src/starsword/attach/*.java `
     tools/jvmti-attach/SelfTest.java tools/jvmti-attach/AttachSelfTestTarget.java
@@ -83,7 +83,7 @@ $jdk = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
 自己设置一个就绪属性 `SOME_READY_PROP=1`（**由目标环境决定，工具不内置**）：
 
 ```powershell
-$jdk = 'C:\Program Files\Microsoft\jdk-17.0.11.9-hotspot'
+$jdk = 'C:\path\to\jdk-17'
 
 # 1) 等就绪标记再注入（--marker 不传则立即注入；见下）
 & "$jdk\bin\java" -cp tools/jvmti-attach/build/classes starsword.attach.StarSwordAttach `

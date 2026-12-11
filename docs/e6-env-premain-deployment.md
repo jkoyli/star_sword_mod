@@ -1,5 +1,7 @@
 # E6 部署：`JAVA_TOOL_OPTIONS` env premain（无外部进程、早于 ModLauncher）
 
+> 适用版本：2.3.30 · 最后核对：2026-12-11
+
 > 适用：本机 `1.20.1-Forge 47.x` + HMCL/PCL 等启动器；agent 产物为
 > `agent\build\libs\star_sword_agent-*.jar`（MANIFEST 含 `Premain-Class` / `Agent-Class`）。
 > 实测依据：`_research/04-证据/logs/2026-12-09-客户端-E6-env-premain.md`（E6 首轮 + 自重启对照 run2）。
@@ -27,9 +29,9 @@ env 入口还能在**类第一次加载时**完成补丁替换（无需外部 at
 | `JAVA_TOOL_OPTIONS` 里的 `-javaagent` 在 **ModLauncher / 模组类加载之前**执行（agent 日志出现 `loaded via premain`，且 `no target class loaded yet` / `mod classes not loaded yet`） | 这是目前**最早**的入口；无外部 attach 进程 |
 | premain 在第一个目标类被定义**之前**已就位（同上日志） | 加 `patchdir=` 后可在**类第一次加载时**替换字节（`patch.apply`），不需要等 attach/事件注入 |
 | 该值是**环境变量**，不出现在进程 OS 命令行里 | 对手按命令行判脏/清洗的逻辑看不到它 |
-| 对手的启动参数清洗按**路径子串判脏**：命令行里的 `-javaagent` 会被判为脏项，但路径含运行者选定兼容片段的项命中**子串豁免**；命中豁免则不判脏、不触发重启 | agent jar 的目录名要包含运行者选定的兼容片段（脚本 `-CompatPathSegment`，**由运行者传入，工具不硬编码对手名**） |
+| 在当前对手按路径子串判脏的前提下：命令行里的 `-javaagent` 会被判为脏项，但路径含运行者选定兼容片段的项命中**子串豁免**；命中豁免则不判脏、不触发重启 | agent jar 的目录名要包含运行者选定的兼容片段（脚本 `-CompatPathSegment`，**由运行者传入，工具不硬编码对手名**） |
 | 即使仍触发对手的自重启：对手重建命令行会丢掉命令行 `-javaagent` 与所有 `-Dstar_sword.*`，但**环境变量被新 JVM 继承** | 重启前后 premain 都生效；`-D` 开关在重启后失效 |
-| 自重启后 `-Dstar_sword.*` 丢失（JVM2 实测） | 任何通道/开关必须放 `<gameDir>/config/star_sword/agent.properties`（`AgentConfig`，交接 §3.1b），不能依赖 `-D` |
+| 自重启后 `-Dstar_sword.*` 丢失（JVM2 实测） | 任何通道/开关必须放 `<gameDir>/config/star_sword/agent.properties`（`AgentConfig`，交接 §3.8），不能依赖 `-D` |
 | 首轮 E6 "无重启"是在运行者传入"抑制重启"JVM 参数（中性占位 `<runner-jvm-arg>`）的前提下观测的 | 判断"是否判脏重启"要看 game JVM pid 时间线，不能只看 classDump/`ModLauncher running` 次数 |
 
 > 结论：**env premain 是当前唯一"既无外部进程、又早于 ModLauncher、且自重启后仍生效"的入口。**
@@ -50,8 +52,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\starsword-premain-setu
 # 真正复制（默认 gameDir = %APPDATA%\.minecraft\versions\1.20.1-Forge）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\starsword-premain-setup.ps1 `
     -CompatPathSegment <compat-segment> `
-    -WriteLauncherCmd "C:\mcv\client\start-with-starsword.cmd" `
-    -ClientLaunchBat "C:\mcv\client\launch-client.bat"
+    -WriteLauncherCmd "<client-dir>\start-with-starsword.cmd" `
+    -ClientLaunchBat "<client-dir>\launch-client.bat"
 ```
 
 脚本做什么：
@@ -123,10 +125,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\starsword-premain-setu
 `mods\`）。两者互不冲突：premain 先跑，mod 的 Forge 入口稍后加载；本模组默认会自动再走 helper/native
 （如需只测 premain 入口，用 config 关掉方法层自附加，见 §5）。
 
-### 2.4 加载期补丁：`mode=patch` + `patchdir=<dir>`
+### 2.4 加载期补丁（非主线）：`mode=patch` + `patchdir=<dir>`
 
 前置：agent jar 的 premain 支持 `patchdir=`（加载期补丁变换器）。部署链与 §2.1 相同，只把 agent options
-从 `mode=probe` 换成 `mode=patch,patchdir=<dir>`。
+从 `mode=probe` 换成 `mode=patch,patchdir=<dir>`。**`mode=patch` 仅适用于非对手自有类；对手自有类走 §2.6 的 native CFH。**
 
 **patchdir 契约**（与 native 相同，见交接 §3.2）：
 
@@ -155,8 +157,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\starsword-premain-setu
 # 2) 校验通过后再暂存 jar + 生成包装 cmd（包装 cmd 的 set 行自动带完整 agent options）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\starsword-premain-setup.ps1 `
     -CompatPathSegment <compat-segment> -PatchDir "D:\patches\<patch-set-name>" `
-    -WriteLauncherCmd "C:\mcv\client\start-with-starsword.cmd" `
-    -ClientLaunchBat "C:\mcv\client\launch-client.bat"
+    -WriteLauncherCmd "<client-dir>\start-with-starsword.cmd" `
+    -ClientLaunchBat "<client-dir>\launch-client.bat"
 ```
 
 也可以用 `-AgentOptions` 直接传（脚本会额外校验其中的 `patchdir=`）：
@@ -211,12 +213,12 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
        -Scenario adversary -AdversaryJarRegex '<runner-regex>' `
        -ExtraJvmArgs " -D<adversary>.<restart-suppress-key>=true"
    ```
-   > harness 不再内置任何对手专属开关。**不传则 +10~12 s 必重启**，且本对手版本重启后已知会卡死
-   > （交接 §14.2-4）；这也是"接受一次重启"分发路线不可行的原因。
+   > harness 不再内置任何对手专属开关。**未命中 compat 豁免且未传抑制键时，+10~12 s 判脏重启**，且本对手版本重启后已知会卡死
+   > （交接 §5.1；旧 §14.2-4 见归档全文）；这也是"接受一次重启"分发路线不可行的原因。
 2. **compat 路径片段**：`-CompatPathSegment <compat-segment>` 由运行者按现场选择；agent jar 的暂存路径必须
    包含该片段（见 §5-2）。
 3. **开关一律走 config**：任何 `-Dstar_sword.*` 在自重启后都会丢，改用
-   `<gameDir>\config\star_sword\agent.properties`（交接 §3.1b）。
+   `<gameDir>\config\star_sword\agent.properties`（交接 §3.8）。
 
 ---
 
@@ -296,7 +298,7 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
 | 目标 | 操作 |
 | --- | --- |
 | 完全撤销入口 | 删除/清空 `JAVA_TOOL_OPTIONS`（`setx` 方式用 `reg delete HKCU\Environment /v JAVA_TOOL_OPTIONS /f`；包装 cmd 方式直接不用那个 cmd），并删除 `<gameDir>\config\star_sword\premain\` 下的暂存 jar；重启启动器 |
-| 保留入口、只关方法层 | 修改 `<gameDir>\config\star_sword\agent.properties`（`star_sword.agent.channel=java`、`star_sword.poc.hooks=0` 等，见交接 §3.1b）；**不要用 `-Dstar_sword.*`**，自重启会丢 |
+| 保留入口、只关方法层 | 修改 `<gameDir>\config\star_sword\agent.properties`（`star_sword.agent.channel=java`、`star_sword.poc.hooks=0` 等，见交接 §3.8）；**不要用 `-Dstar_sword.*`**，自重启会丢 |
 | 只关加载期补丁 | 把 env 值里的 `mode=patch,patchdir=<dir>` 换回 `mode=probe`（重跑脚本不带 `-PatchDir`，或改包装 cmd 的 `set` 行）；暂存 jar 无需删除 |
 | 彻底移除 patchdir | 移走/删除 `<patchdir>` 目录后重启（agent 会记 `patch.disabled`，不再打补丁）；或按上一行改回 `mode=probe` |
 | 退出后确认 | 重新启动游戏，stderr 不再出现 `Picked up JAVA_TOOL_OPTIONS`；agent 日志不再新增 `loaded via premain` 会话；patch 模式下不再出现新的 `patch.apply` |
@@ -343,7 +345,7 @@ JAVA_TOOL_OPTIONS=-javaagent:<gameDir>\config\star_sword\premain\<compat-segment
 - 开关落 config：`docs/handover-jvmti-native.md` §3.8（`AgentConfig`，优先级
   系统属性 > `<gameDir>/config/star_sword/agent.properties` > 默认值）。
 - 加载期补丁契约（patchdir 目录/匹配判据/dump 生成）：`docs/handover-jvmti-native.md` §3.2；
-  Phase 2 现状见 §14.2-4 / §14.4。
+  Phase 2 现状见交接 §5.1 / 本文 §2.6（旧 §14.2-4 / §14.4 见归档全文）。
 - 运行者本地声明（对手专属重启抑制开关、patchdir spec、实机 runbook）：`_research/06-工具与代码/jvmti-对抗验收/`
   与 `_research/04-证据/logs/` 下的对应证据/runbook（本文档与工具不复制对手名/键名）。
 - 脚本：`tools/starsword-premain-setup.ps1`（`-AgentOptions`/`-PatchDir`/`-DryRun`）；自检：

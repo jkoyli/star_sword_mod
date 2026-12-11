@@ -1,5 +1,9 @@
 # 从 `stardome_seal-source/stardome-editor` 借鉴了什么
 
+> **已归档（2026-12-11）**：这是 2026-12-06 的借鉴取舍记录，保留作决策存证。文中两处已被后续推翻：
+> ①“本项目不做 JVMTI”——2026-12-09 起主线已自研 JVMTI + native（见 [`../handover-jvmti-native.md`](../handover-jvmti-native.md)）；
+> ②“6 条 / 6 个开关”——开关已增至 **35 项**（以 `MechanicRegistry` 为准）。归档时已删去空节并就地标注。
+
 本轮重构的参照物是隔壁项目的独立 Swing 配置编辑器。原则：**只借结构与协议，不借美术，也不借
 为它自己那套 JVMTI/分发需求而生的重机制。**
 
@@ -25,11 +29,11 @@
 
 | 不借 | 原因 |
 |---|---|
-| `NativeAgentResolver` / `NativeAgentPathValidator`（1300+ 行） | 为「启动前把 native DLL 送到 `-agentpath`」而生，还把「路径含空格」变成硬失败。本项目不做 JVMTI，零收益 |
+| `NativeAgentResolver` / `NativeAgentPathValidator`（1300+ 行） | 为「启动前把 native DLL 送到 `-agentpath`」而生，还把「路径含空格」变成硬失败。**本条已被推翻**：2026-12-09 起本项目自研 JVMTI + native（[`../jvmti-native.md`](../jvmti-native.md)），同类需求由 `native/starsword_jvmti` 解决 |
 | `HmclSettings` 的「JSON 外科手术」 | 自写 JSON 解析器 + 在原文里正则替换 `jvmOptions` 单个字段，HMCL 换 schema 就炸。我们改用「`JAVA_TOOL_OPTIONS` 注入 `-D`」，不碰启动器配置 |
 | `DistributionPanel`（81KB）实例/分发子系统 | 实例扫描、装 mod、拉启动器属于「分发工具」，与开关无关；我们只保留「可执行启动命令 + 兜底 `gradlew runClient`」 |
-| `ConfigCatalog` 那 96KB 手写文案/可用性表 | 把编辑器与 mod 内部 key 硬耦合，源码一改就腐化。我们只在 `SettingsCatalog` 里写 6 条，且 id 必须与 `MechanicRegistry` 一致 |
-| `controls.json` 导出链路 | 好处是「mod 导出、编辑器照抄」防漂移；但那需要一个能在无 MC 环境下跑的导出器。本项目 6 个开关，手工同步成本更低，已在两侧注释里互指 |
+| `ConfigCatalog` 那 96KB 手写文案/可用性表 | 把编辑器与 mod 内部 key 硬耦合，源码一改就腐化。我们只在 `SettingsCatalog` 里写（当时 6 条，现已 35 项），且 id 必须与 `MechanicRegistry` 一致 |
+| `controls.json` 导出链路 | 好处是「mod 导出、编辑器照抄」防漂移；但那需要一个能在无 MC 环境下跑的导出器。当时 6 个开关，手工同步成本更低，已在两侧注释里互指（**现状**：35 项后手工同步已出现漂移，如 `attack_remove_depth` 仍写三档，应以 `MechanicRegistry` 为准） |
 | live/result 双文件 + `revision` 轮询（热改） | 那是「游戏外热改、0.5s 生效」的通道，需要 mod 侧常驻轮询线程。本项目用「启动前配置 + 进服一次性下发」已够用 |
 | 全部美术：Nimbus LAF、配色、像素常量 | 你明确说不抄美术。我们改回系统 LAF + 显式白底，像素只按内容实测调 |
 | 多层备份（`.bak-*` + 时间戳 + 清理按钮） | 过度工程；本项目只有一份 JSON，覆盖写 + `.tmp` 足够 |
@@ -40,11 +44,10 @@
    写错的一方不会崩——mod 会把未知 id 当「不存在」忽略，编辑器会把它当未知键跳过。两侧注释都已标注。
 2. **文件一致性**：编辑器写 `{"values":{...}}`，mod 用 Gson 读同一个结构；改格式必须两边同时改。
 
-## 四、仍需你决定的一件事
-
 ## 四、已定的取舍
 
 「游戏内删档」与「启动前预设」会互相覆盖（启动面板设了 `true`，进服后被删档删回默认，下次启动
 预设又推回 `true`）。**已按 A 方案实现**：删档时同步把本地预设写成默认值
 （`MechanicPanelScreen` 的删档分支调 `ClientMechanicPresets.set(id, def.defaultValue)`），
-所以删档之后不会再被旧预设推回来。启动面板也因此保留「记住上次配置」的行为。
+所以删档之后不会再被旧预设推回来。
+（注：启动面板/启动拦截已在 2.3.10 移除，上行“启动面板保留记住上次配置”的说法仅代表当时；删档写默认值的行为仍在。）
