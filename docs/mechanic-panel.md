@@ -362,9 +362,11 @@ src/main/java/.../networking/packet/MechanicResetPacket.java
 
 - `networking/ModMessages.java`：注册 4 个新包（id 10–13，含 `MechanicResetPacket`）+ 4 个发送方法；
 - `helper/MechanicRegistry.java`：面板写「防缴械」时补发一次 `AntiDisarm.syncToClient`。这是
-  既有入口 `ToggleAntiDisarmPacket` 的副作用（写完 NBT 后同步「开关 + 备份」给客户端），
+  既有入口 `ToggleAntiDisarmPacket` 的副作用（写完自有存储 `config/star_sword/antidisarm/state.tsv`
+  后同步「开关 + 备份」给客户端），
   客户端那半条防缴械（本地预判回填 / 缺剑通知）以它为总闸，漏了就变成「面板显示已开、
-  客户端逻辑仍按关闭跑」；
+  客户端逻辑仍按关闭跑」；旧玩家 NBT 的两个键只在登录时迁移并删除，见
+  [`antidisarm-store.md`](antidisarm-store.md)；
 - `event/ModForgeEvents.java`：登出时清掉面板写入限频表（`MechanicService.forget`）；
 - `client/ModKeybinds.java`：新增 `OPEN_MECHANIC_PANEL`（默认 `M`）；
 - `client/ModClientForgeEvents.java`：新增面板开关键处理；`forceClientScreenRecovery` 现在**只关死亡界面**
@@ -376,3 +378,53 @@ src/main/java/.../networking/packet/MechanicResetPacket.java
 
 加一个开关只需在 `MechanicRegistry` 里加一行 `player(...)` 或 `global(...)`，
 再补两行语言键（`gui.<modid>.mech.<id>` 与 `.desc`）——网络层与界面都不用动。
+
+
+---
+
+## 控制面（2026-12-14，D 段）
+
+机制开关有三条控制入口，**权威状态在 native**（`ss_ctrl`）：
+
+| 入口 | 路径 | 说明 |
+| --- | --- | --- |
+| 游戏内面板 | `MechanicPanelScreen` | 薄视图：读 native 快照渲染，点击只发命令 |
+| 命令文件 | `config/star_sword/nativecmd/<seq>.cmd.tsv` 的 `ctrl.set/ctrl.get/ctrl.dump` | 面板打不开时用 |
+| OS 热键 | `tools/hotkey`（`Ctrl+Alt+Shift+F9` panic / `F10` 切换 `attack_dispatch_hollow`） | 输入被吞时的最后出口 |
+
+### 状态文件
+
+```text
+config/star_sword/mechanic.state.tsv
+version 1
+pid <最后写入者 pid>
+<id>	<bool|num>	<value>	<updatedAtMs>	<by>
+```
+
+- native 启动时不存在则按 38 项默认表生成；运行期每 200ms 检查 mtime，外部修改会重读并记
+  `ctrl.reload changed=N`；坏行跳过并记 `ctrl.reload.skip id=... reason=...`。
+- **手工改**：直接编辑该文件（保存后 ≤200ms 生效）；值写 `1/0`、`true/false`、数值。
+  `pid` 行只是写入者标识，改文件不需要匹配 pid。
+- 写文件请整体替换/原子保存；运行中的 Java 面板**不会**直接写这个文件，它只发 `ctrl.set`。
+
+### 三档语义（面板顶部 `control=`）
+
+| 档 | 判定 | 行为 |
+| --- | --- | --- |
+| `native` | 500ms 内 `ctrl.dump` 成功 | 面板读 native 快照；点击发 `ctrl.set` |
+| `degraded` | 命令 500ms 无结果 | 退回 Java 实现，危险区标 `fallback`，日志 `ctrl.timeout`（限频） |
+| `java-fallback` | 无 DLL / 命令通道关闭 | 完全走现有 Java 实现，能力不减但更易被拦 |
+
+### 危险区与闸门
+
+- 危险区三条（`attack_dispatch_hollow` / `attack_dispatch_swapcontainer` /
+  `attack_remove_including_players`）在 native 模式下，除 OP/持剑外还必须 **native 闸门为开**
+  才可编辑；native 执行 `hollow/restore/swapcontainer/deepremove` 前也会再查一次状态表，
+  不满足记 `nativecmd.refuse reason=switch-off`，**不执行**。
+- 每进程每个开关最多执行 3 次（`ctrlbudget`），超限 `reason=budget`。
+- `rereg` / `panic` 是安全例外：不受开关门控（否则 panic 会被锁死），但仍受目标/预算校验。
+
+### 回滚
+
+- 状态表是**当前进程**的控制面；删除该文件并重启即回到编译期默认（不会改任何默认值）。
+- 关掉 native 控制面：`-Dstar_sword.ctrl=off`（退回 Java 实现）。

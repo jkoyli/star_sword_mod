@@ -710,3 +710,26 @@ stat	cache=<n>	hollow=<n>	budget=<n>
 | 目录 | `config/star_sword/nativecmd` | `-Dstar_sword.nativecmd.dir=<path>` |
 | 扫描周期 | 50ms | native 选项 `nativecmdms`（50..5000） |
 | 回滚 | **重启进程** | hollow 只在内存；`restore` 命令可撤销但依赖内存缓存 |
+
+---
+
+## 9. 控制面 ctrl.*（D 段，2026-12-14）
+
+复用 native 文件命令通道；状态表见 `docs/mechanic-panel.md`「控制面」。
+
+| 命令 | 参数 | 结果 |
+| --- | --- | --- |
+| `ctrl.set` | `<id>` `<value>` | `ok=1` + 一行 `ctrl` 行；未知 id ⇒ `reason=unknown-id` |
+| `ctrl.get` | `<id>` | `ok=1` + 一行 `ctrl` 行 |
+| `ctrl.dump` | 无 | `snapshot` 行 + 全部 `ctrl` 行 |
+
+`ctrl` 结果行：
+```text
+ctrl	<id>	<bool|num>	<value>	<updatedAtMs>	<by>
+snapshot	<version>	<pid>	<count>	<atMs>
+```
+
+事件：`ctrl.set id=… old=… new=… by=java`、`ctrl.reload changed=N skipped=M`、
+`ctrl.reload.skip id=… reason=…`、`ctrl.refuse reason=unknown-id|bad-value`、
+`nativecmd.refuse reason=switch-off|budget|target switch=…`。
+选项：`ctrl=<path>`（默认 `config/star_sword/mechanic.state.tsv`）、`ctrlms=200`、`ctrlbudget=3`。

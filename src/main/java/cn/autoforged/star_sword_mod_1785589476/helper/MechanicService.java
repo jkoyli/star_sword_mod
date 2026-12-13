@@ -183,6 +183,11 @@ public final class MechanicService {
             ModLog.defense("MechanicService 被拒：未手持星辉剑", player, "id=" + id);
             return null;
         }
+        // 危险项：native 模式下必须由控制面快照里的闸门明确放行；非 native 保持现状（Java 自己管）。
+        if (def.isDangerous() && CtrlPlane.isNative() && !CtrlPlane.gateAllows(def.id)) {
+            ModLog.defense("MechanicService 被拒：native 闸门关闭", player, "id=" + id);
+            return null;
+        }
         long now = System.currentTimeMillis();
         Long last = LAST_WRITE_AT.get(player.getUUID());
         if (last != null && now - last < MIN_INTERVAL_MS) {

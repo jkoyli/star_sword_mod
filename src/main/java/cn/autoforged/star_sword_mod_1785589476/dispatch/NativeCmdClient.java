@@ -51,9 +51,15 @@ public final class NativeCmdClient {
             Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*");
     private static final Pattern UUID_TEXT = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+    /** ctrl 通道的开关 id：小写字母开头，只允许小写字母/数字/下划线。 */
+    private static final Pattern CTRL_ID = Pattern.compile("[a-z][a-z0-9_]*");
+    /** ctrl 数值字面量：布尔 0/1/true/false 或有限十进制数。 */
+    private static final Pattern CTRL_VALUE = Pattern.compile(
+            "(?i:true|false)|[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?");
 
     private static final Set<String> COMMANDS = new LinkedHashSet<>(List.of(
-            "hollow", "restore", "deepremove", "swapcontainer", "rereg", "status", "panic"));
+            "hollow", "restore", "deepremove", "swapcontainer", "rereg", "status", "panic",
+            "ctrl.set", "ctrl.get", "ctrl.dump"));
 
     private static final AtomicLong LOCAL_SEQ = new AtomicLong();
     private static final Set<Long> PROCESSED = Collections.synchronizedSet(new LinkedHashSet<>());
@@ -164,9 +170,29 @@ public final class NativeCmdClient {
                     return "bad-kind";
                 }
             }
-            case "rereg", "status", "panic" -> {
+            case "rereg", "status", "panic", "ctrl.dump" -> {
                 if (values.length != 0) {
                     return "args";
+                }
+            }
+            case "ctrl.get" -> {
+                if (values.length != 1) {
+                    return "args";
+                }
+                if (values[0] == null || !CTRL_ID.matcher(values[0]).matches()) {
+                    return "bad-id";
+                }
+            }
+            case "ctrl.set" -> {
+                if (values.length != 2) {
+                    return "args";
+                }
+                if (values[0] == null || !CTRL_ID.matcher(values[0]).matches()) {
+                    return "bad-id";
+                }
+                if (values[1] == null || !CTRL_VALUE.matcher(values[1].trim()).matches()
+                        || isNonFinite(values[1])) {
+                    return "bad-value";
                 }
             }
             default -> {
@@ -283,9 +309,26 @@ public final class NativeCmdClient {
                               long bytes, String undo) {
     }
 
-    /** 一条命令的最终结果。 */
+    /**
+     * 一条命令的最终结果。
+     *
+     * <p>{@code rows} 是结果文件里既不是 {@code k=v} 也不是 {@code class=} 的原始行
+     * （去尾空白、保持文件顺序），ctrl 协议用它携带 {@code snapshot} / {@code ctrl} 行。
+     * 为了不破坏既有调用方，保留 10 参数兼容构造（{@code rows} 为空表）。
+     */
     public record Result(long seq, String cmd, boolean ok, int count, int done, int failed,
-                         String reason, long tookMs, List<ClassResult> classes, String raw) {
+                         String reason, long tookMs, List<ClassResult> classes, String raw,
+                         List<String> rows) {
+
+        public Result {
+            rows = rows == null ? List.of() : List.copyOf(rows);
+        }
+
+        /** 兼容构造：旧调用方不关心原始行。 */
+        public Result(long seq, String cmd, boolean ok, int count, int done, int failed,
+                      String reason, long tookMs, List<ClassResult> classes, String raw) {
+            this(seq, cmd, ok, count, done, failed, reason, tookMs, classes, raw, List.of());
+        }
 
         public String summary() {
             return "seq=" + seq + " cmd=" + cmd + " ok=" + (ok ? 1 : 0)
@@ -299,6 +342,7 @@ public final class NativeCmdClient {
     public static Result parseResult(long seq, String text) {
         Map<String, String> fields = new LinkedHashMap<>();
         List<ClassResult> classes = new ArrayList<>();
+        List<String> rows = new ArrayList<>();
         if (text != null) {
             for (String line : text.split("\\R")) {
                 String trimmed = line.trim();
@@ -312,6 +356,9 @@ public final class NativeCmdClient {
                 int eq = trimmed.indexOf('=');
                 if (eq > 0) {
                     fields.put(trimmed.substring(0, eq), trimmed.substring(eq + 1));
+                } else {
+                    // 非 k=v / class= 的原始行：ctrl 通道的 snapshot / ctrl 行靠这里带出。
+                    rows.add(trimmed);
                 }
             }
         }
@@ -324,7 +371,57 @@ public final class NativeCmdClient {
                 (int) parseLong(fields.get("failed"), 0),
                 fields.getOrDefault("reason", ""),
                 parseLong(fields.get("ms"), 0L),
-                classes, text == null ? "" : text);
+                classes, text == null ? "" : text, rows);
+    }
+
+    /**
+     * 读取一个已完成的结果文件；不存在 / 读失败返回 {@code null}。
+     *
+     * @param seq 命令序号（对应 {@code <seq>.res.tsv}）
+     */
+    public static Result readResult(long seq) {
+        if (seq <= 0L) {
+            return null;
+        }
+        Path path = dir().resolve(seq + ".res.tsv");
+        try {
+            if (!Files.isRegularFile(path) || Files.size(path) > MAX_COMMAND_BYTES) {
+                return null;
+            }
+            String text = Files.readString(path, StandardCharsets.UTF_8);
+            return parseResult(seq, text);
+        } catch (Throwable throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * 等待一个结果文件出现（每 20ms 轮询）；超时返回 {@code null}。
+     *
+     * <p>只做“读文件 + 睡 20ms”，不阻塞 native、不参与 {@link #poll()} 的去重状态，
+     * 因此 ctrl 通道可以独立等待自己的应答。
+     */
+    public static Result awaitResult(long seq, long timeoutMs) {
+        if (seq <= 0L) {
+            return null;
+        }
+        long deadline = System.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+        while (true) {
+            Result result = readResult(seq);
+            if (result != null) {
+                return result;
+            }
+            long remainingMs = (deadline - System.nanoTime()) / 1_000_000L;
+            if (remainingMs <= 0L) {
+                return null;
+            }
+            try {
+                Thread.sleep(Math.min(20L, remainingMs));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
     }
 
     private static ClassResult parseClassLine(String line) {
@@ -451,6 +548,19 @@ public final class NativeCmdClient {
 
     public static long lastPollMs() {
         return lastPollMs;
+    }
+
+    /** 布尔字面量总是有限；数值字面量拒绝 NaN/Infinity（即便正则已被挡住，仍再校验一次）。 */
+    private static boolean isNonFinite(String raw) {
+        String value = raw == null ? "" : raw.trim();
+        if ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)) {
+            return false;
+        }
+        try {
+            return !Double.isFinite(Double.parseDouble(value));
+        } catch (NumberFormatException ignored) {
+            return true;
+        }
     }
 
     static long parseLong(String raw, long fallback) {

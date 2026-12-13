@@ -22,6 +22,9 @@ public final class ClientMechanicState {
     /** id -> 快照项；只在客户端主线程读写。 */
     private static final Map<String, MechanicService.Entry> ENTRIES = new LinkedHashMap<>();
 
+    /** 这份快照的来源标记：{@code native} / {@code java-fallback}；由面板打开时按控制面设置。 */
+    private static String origin = "";
+
     private ClientMechanicState() {
     }
 
@@ -66,8 +69,19 @@ public final class ClientMechanicState {
         return !ENTRIES.isEmpty();
     }
 
+    /** 快照来源：{@code native} / {@code java-fallback}；空串 = 尚未标记。 */
+    public static String origin() {
+        return origin;
+    }
+
+    /** 面板打开时根据 {@code CtrlPlane} 设置来源标记。 */
+    public static void setOrigin(String value) {
+        origin = value == null ? "" : value;
+    }
+
     /** 断线时清空，避免换服/重进后显示上一局的状态。 */
     public static void clear() {
         ENTRIES.clear();
+        origin = "";
     }
 }

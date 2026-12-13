@@ -705,3 +705,39 @@ tickbridge=cn.autoforged.star_sword_mod_1785589476.helper.NativeTickBridge:gameT
 
 **下一步**：① 真机红队矩阵（dist 产物已就绪；E6-A/B 日志 + E5 客户端表现）；
 ② E5 真机重点：对手发移除包/客户端本地实体被换时，`LocalPlayerPresence` 挂回 + 画面恢复。
+
+---
+
+## 20. E 段：防缴械去 NBT + 槽 0 直写 + 取消 drop 源（2026-12-14）
+
+> 状态：离线验收通过；**未真机**。详细说明见 [`antidisarm-store.md`](antidisarm-store.md)。
+
+**问题**：旧防缴械把开关/备份写玩家 `PersistentData`，每 tick 校验会读 NBT；回填走
+`Inventory.add(...)` / 掉地再捡回，恢复路径不纯；Q 键拦截依赖 `ItemTossEvent`（物品已离包）。
+
+**改法**
+- E1：新增 `helper/AntiDisarmStore.java`，目录 `config/star_sword/antidisarm/`：
+  `state.tsv`（`version 1` + `<uuid>\t<0|1>\t<updatedAtMs>`，无 pid 行）+
+  `backup/<uuid>.bin`（`NbtIo` 的 CompoundTag）。内存缓存 + tmp/`ATOMIC_MOVE` 原子写；
+  损坏行/文件跳过并记日志；热路径只读内存。
+- E1 迁移：登录 `AntiDisarm.migrateLegacy` 读旧 `AntiDisarmEnabled`/`StarSwordBackup`，
+  写自有存储成功后才 `remove`；失败保留旧键、下次登录重试；日志
+  `antidisarm.migrate uuid=… enabled=… hasBackup=…`。退服/停机 `flush()`。
+- E2：`AntiDisarm.ensureInSlot0` 直写 `Inventory.items[0]`、`selected=0`、
+  `broadcastChanges`；恢复路径移除 `add(...)`/`addToNonZeroSlots`/`drop(...)`。
+  槽 0 占用默认覆盖，`-Dstar_sword.antidisarm.occupied=toss` 才丢旧物。
+- E3：新增 `mixin/PlayerDropMixin` 注入 `Player.drop(ItemStack, boolean)` HEAD，默认
+  `-Dstar_sword.antidisarm.cancelDrop=on` 取消并记 `antidisarm.drop.cancel uuid=…`；
+  关闭时只记录；注入失败 fail-open。
+- E4：仅留 `AntiDisarm.restoreViaNative` 占位与命令名 `antidisarm.restore <uuid>`，不改 native。
+
+**涉及文件**：`helper/AntiDisarm.java`、新增 `helper/AntiDisarmStore.java`、
+`event/ModForgeEvents.java`（登录迁移在 onLogin、退服 onLogout、Clone 不再搬旧键）、
+新增 `mixin/PlayerDropMixin.java` + `mixins.json` + `MixinProbe.EXPECTED`。
+
+**验证（离线）**：`compileJava` 成功；新增 `AntiDisarmStoreTest` **39 checks**、
+`AntiDisarmRestoreTest` **34 checks**；回归 `MixinCoverageTest` **131**、
+`DeathTrapTest` **90**、`MechanicDangerousTest` **111**、`DispatchTest` **94**，全 0 failure。
+
+**边界**：不区分主动丢弃/被缴械（1.20.1 无发起者上下文）；覆盖档会丢弃槽 0 旧普通物品；
+真机织入与客户端表现未验证。

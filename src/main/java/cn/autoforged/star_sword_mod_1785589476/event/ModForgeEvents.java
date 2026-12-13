@@ -751,16 +751,13 @@ public class ModForgeEvents {
     // [DEFENSE-MARK] 防御 / [REVIVE-MARK] 复活 / [RESPAWN-MARK] 重生：死亡克隆拷贝防御数据、回填血量与位置。
     @SubscribeEvent
     public static void onPlayerClone(PlayerEvent.Clone event) {
-        ModLog.defense("onPlayerClone 克隆玩家（拷贝防缴械开关/备份）", event.getEntity(),
+        ModLog.defense("onPlayerClone 克隆玩家（防缴械按 UUID 走自有存储）", event.getEntity(),
                 "wasDeath=" + event.isWasDeath());
         CompoundTag old = event.getOriginal().getPersistentData();
         CompoundTag now = event.getEntity().getPersistentData();
-        if (old.contains(AntiDisarm.NBT_BACKUP)) {
-            now.put(AntiDisarm.NBT_BACKUP, old.get(AntiDisarm.NBT_BACKUP));
-        }
-        if (old.contains(AntiDisarm.NBT_ENABLED)) {
-            now.putBoolean(AntiDisarm.NBT_ENABLED, old.getBoolean(AntiDisarm.NBT_ENABLED));
-        }
+        // E1：防缴械开关/备份不再在玩家 NBT 里，而是 config/star_sword/antidisarm/ 按 UUID 存；
+        // 克隆后 AntiDisarm.onClone 会重载内存缓存，因此这里不再搬运 AntiDisarm 的旧键。
+        // 若老存档尚未迁移，旧键仍会在下次登录 migrateLegacy 时处理。
         // 移除模式开关同样写 PersistentData，跨死亡克隆时手动搬运。
         if (old.contains(RemoveMode.NBT_ENABLED)) {
             now.putBoolean(RemoveMode.NBT_ENABLED, old.getBoolean(RemoveMode.NBT_ENABLED));
@@ -933,6 +930,8 @@ public class ModForgeEvents {
             ChannelTrend.resetOwner(serverPlayer.getUUID());
             // 机制面板的写入限频表同样按 UUID 维护，退服时清掉，避免表只增不减。
             MechanicService.forget(serverPlayer.getUUID());
+            // E1：防缴械自有存储退服刷盘，并释放该玩家的内存备份缓存。
+            AntiDisarm.onLogout(serverPlayer);
             // 危险区：最近命中 / 会话限频都是会话级；玩家一走，"不豁免玩家"的放宽也必须立即收回
             // （存档里的开关下次登录会由 MechanicPlayerState.syncFromNbt 重新应用）。
             java.util.UUID leftId = serverPlayer.getUUID();
@@ -977,6 +976,8 @@ public class ModForgeEvents {
         // 危险区：会话级放宽与会话限频随进程结束一并归零（重启即恢复默认，不需要额外开关）。
         RemovalPolicy.clearExemptions();
         DispatchPolicy.Danger.Budget.clearAll();
+        // E1：防缴械自有存储在停机前再刷一次（state.tsv 很小，代价可忽略）。
+        AntiDisarmStore.shared().flush();
     }
 
     /**

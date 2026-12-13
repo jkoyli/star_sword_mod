@@ -3,6 +3,7 @@ package cn.autoforged.star_sword_mod_1785589476.client.gui;
 import cn.autoforged.star_sword_mod_1785589476.client.ClientMechanicPresets;
 import cn.autoforged.star_sword_mod_1785589476.client.ClientMechanicState;
 import cn.autoforged.star_sword_mod_1785589476.client.ModKeybinds;
+import cn.autoforged.star_sword_mod_1785589476.helper.CtrlPlane;
 import cn.autoforged.star_sword_mod_1785589476.helper.MechanicRegistry;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModConstants;
 import cn.autoforged.star_sword_mod_1785589476.networking.ModMessages;
@@ -174,6 +175,9 @@ public class MechanicPanelScreen extends Screen {
 
         // 清掉上一局缓存，再从服务端拉权威值：面板不显示任何本地推断。
         ClientMechanicState.clear();
+        // 控制面：打开面板时强制异步 dump 一次（不阻塞渲染线程），并按当前模式标记快照来源。
+        CtrlPlane.refresh();
+        ClientMechanicState.setOrigin(CtrlPlane.origin());
         if (this.minecraft.getConnection() != null) {
             ModMessages.sendMechanicSnapshotRequest();
         }
@@ -226,6 +230,8 @@ public class MechanicPanelScreen extends Screen {
         }
         if (++this.refreshTicks >= 20) {
             this.refreshTicks = 0;
+            // 控制面顶部行每秒刷新一次（异步 dump；不阻塞渲染线程）。
+            CtrlPlane.refresh();
             if (this.minecraft.getConnection() != null) {
                 ModMessages.sendMechanicSnapshotRequest();
             }
@@ -456,9 +462,17 @@ public class MechanicPanelScreen extends Screen {
         return CARD_W - SLIDER_INSET * 2;
     }
 
-    /** 以服务端下发的 editable 为准（未收到快照时一律灰掉）。 */
+    /**
+     * 以服务端下发的 editable 为准（未收到快照时一律灰掉）。
+     *
+     * <p>危险区三条额外要求 {@link CtrlPlane#gateAllows(String)}：native 模式下快照闸门为 false
+     * 时面板也点不动；非 native 模式该闸门恒 true，保持原有权限判定。
+     */
     private boolean canEdit(MechanicRegistry.Def def) {
-        return ClientMechanicState.hasData() && ClientMechanicState.editable(def.id);
+        if (!ClientMechanicState.hasData() || !ClientMechanicState.editable(def.id)) {
+            return false;
+        }
+        return !def.isDangerous() || CtrlPlane.gateAllows(def.id);
     }
 
     private boolean isInCloseButton(double x, double y) {
@@ -560,6 +574,17 @@ public class MechanicPanelScreen extends Screen {
         graphics.drawString(this.font,
                 Component.translatable("gui.star_sword_mod_1785589476.mech.subtitle"),
                 this.cardX + 12, this.cardY + 17, SUBTITLE, false);
+
+        // 控制面状态行（顶部，右对齐）：control=native(pid=…, at=…)|degraded|java-fallback。
+        int controlRight = this.cardX + CARD_W - 34;
+        int controlMax = Math.max(60, controlRight
+                - (this.cardX + 12 + this.font.width(this.title) + 12));
+        String control = "control=" + CtrlPlane.describeControl();
+        if (this.font.width(control) > controlMax) {
+            control = this.font.plainSubstrByWidth(control, Math.max(20, controlMax - 4)) + "…";
+        }
+        graphics.drawString(this.font, control,
+                controlRight - this.font.width(control), this.cardY + 6, SUBTITLE, false);
 
         int closeX = this.cardX + CARD_W - 22;
         int closeY = this.cardY + 8;
@@ -714,6 +739,13 @@ public class MechanicPanelScreen extends Screen {
         graphics.drawString(this.font,
                 this.font.plainSubstrByWidth(subtitle.getString(), CARD_W - 24),
                 this.cardX + 12, y + 4 + this.font.lineHeight + 2, SUBTITLE, false);
+
+        // 危险区闸门来源：native 模式标 gate=native，其余（含 degraded）标 fallback。
+        boolean nativeGate = CtrlPlane.isNative();
+        Component gate = Component.literal(nativeGate ? "gate=native" : "fallback");
+        graphics.drawString(this.font, gate,
+                this.cardX + CARD_W - 12 - this.font.width(gate), y + 4,
+                nativeGate ? TAG : SUBTITLE, false);
     }
 
     /**

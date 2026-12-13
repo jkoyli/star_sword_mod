@@ -18,6 +18,7 @@
 | [`e6-env-premain-deployment.md`](e6-env-premain-deployment.md) | `JAVA_TOOL_OPTIONS` env premain 部署（Phase 2 分发路线） | 2.3.30 | ✅ 当前 |
 | [`sever-commands.md`](sever-commands.md) | 断根（RootSever）指令 / 开关速查 + 验收流程 | 2.3.27 起（含 2.3.30） | ✅ 当前 |
 | [`dispatch.md`](dispatch.md) | 管理员定向处置（dispatch）：点名/确认门、hollow、native CFLH、容器交换与边界 | 2.4.0（2026-12-13） | ✅ 当前 |
+| [`antidisarm-store.md`](antidisarm-store.md) | 防缴械 E 段：自有存储（去 NBT）、槽 0 直写、取消 drop 源、迁移与离线验收 | 2.4.1 之后（2026-12-14） | ✅ 当前（未真机） |
 | [`../native/README.md`](../native/README.md) | native/ 三件套总览与一键回归 | 2.3.30 | ✅ 当前 |
 
 ## 3. 主题说明

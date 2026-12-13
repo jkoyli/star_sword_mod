@@ -197,3 +197,16 @@ tools\hotkey\build\hotkey.exe --dir config\star_sword\nativecmd
 - **目录不可写**：例如 `--dir` 的某级父路径是普通文件、或 ACL 拒绝写，会打印
   `hotkey.error mkdir/create ... code=...` 并以 1 退出（自测/运行一致）。
 - **构建环境**：本机没有 PowerShell 7 时用 `powershell -File ...`；两者脚本均可。
+
+
+## 第二热键（控制面，2026-12-14）
+
+- 默认 `Ctrl+Alt+Shift+F10` → 写 `ctrl.set	attack_dispatch_hollow	1`（`\t` 为制表符），
+  用于“面板打不开时仍能开火”。
+- 可配：
+  ```text
+  hotkey.exe --combo2 ctrl+alt+shift+f10 --toggle-id attack_dispatch_hollow --toggle-value 1
+  ```
+- `--self-test` 现在会写两条命令（panic + ctrl.set）并逐字节校验，最后打印
+  `hotkey.hit combo=… cmd=ctrl.set …`。
+- 边界不变：只识别按键、只写本机命令文件；不读游戏内存、不注入。

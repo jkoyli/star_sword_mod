@@ -387,10 +387,21 @@ public final class MechanicRegistry {
 
     // ===================== 读 =====================
 
-    /** 读取开关当前值；玩家级委托既有状态，全服级读静态字段。数值项请用 {@link #getNumber}。 */
+    /**
+     * 读取开关当前值；玩家级委托既有状态，全服级读静态字段。数值项请用 {@link #getNumber}。
+     *
+     * <p>控制面为 {@link CtrlPlane.Mode#NATIVE} 且快照里有该 id 时以快照为准（native 权威）；
+     * 其余情况一律走既有 Java 逻辑，不缓存、不推断。
+     */
     public static boolean get(Player player, Def def) {
         if (def == null || def.isNumeric()) {
             return false;
+        }
+        if (CtrlPlane.isNative()) {
+            Boolean snapshotValue = CtrlPlane.snapshotBool(def.id);
+            if (snapshotValue != null) {
+                return snapshotValue;
+            }
         }
         if (!def.isPlayerScoped()) {
             return def.globalGetter != null && def.globalGetter.getAsBoolean();
@@ -401,10 +412,16 @@ public final class MechanicRegistry {
         return MechanicPlayerState.get(player, def.id);
     }
 
-    /** 读取数值项当前值；缺失/nulls 一律回落到该声明的默认值。 */
+    /** 读取数值项当前值；native 快照优先，缺失/nulls 一律回落到该声明的默认值。 */
     public static double getNumber(Player player, Def def) {
         if (def == null || !def.isNumeric()) {
             return 0.0D;
+        }
+        if (CtrlPlane.isNative()) {
+            Double snapshotValue = CtrlPlane.snapshotNumber(def.id);
+            if (snapshotValue != null) {
+                return snapshotValue;
+            }
         }
         if (player == null) {
             return def.defaultNumber;
@@ -413,18 +430,34 @@ public final class MechanicRegistry {
         return Double.isNaN(value) ? def.defaultNumber : clamp(value, def.numMin, def.numMax);
     }
 
-    /** 写入数值项（钳到该声明的合法区间）。 */
+    /**
+     * 写入数值项（钳到该声明的合法区间）。
+     *
+     * <p>native 模式下先发 {@code ctrl.set}；成功或失败都继续把同一个值落到既有 Java 状态
+     * （机制执行面仍读 Java 状态，两条路径必须同值同步）。失败时 {@link CtrlPlane} 已标 degraded。
+     */
     public static void setNumber(Player player, Def def, double value) {
         if (def == null || !def.isNumeric() || player == null) {
             return;
         }
-        MechanicPlayerState.setNumber(player, def.id, clamp(value, def.numMin, def.numMax));
+        double clamped = clamp(value, def.numMin, def.numMax);
+        if (CtrlPlane.isNative()) {
+            CtrlPlane.setNumber(def.id, clamped);
+        }
+        MechanicPlayerState.setNumber(player, def.id, clamped);
     }
 
-    /** 删除数值项的存档记录并回落到默认值，返回删除后的实际值。 */
+    /**
+     * 删除数值项的存档记录并回落到默认值，返回删除后的实际值。
+     *
+     * <p>native 模式下 reset 也要把“默认值”通过 {@code ctrl.set} 落到控制面。
+     */
     public static double resetNumber(Player player, Def def) {
         if (def == null || !def.isNumeric()) {
             return 0.0D;
+        }
+        if (CtrlPlane.isNative()) {
+            CtrlPlane.setNumber(def.id, def.defaultNumber);
         }
         if (player != null) {
             MechanicPlayerState.clearNumber(player, def.id);
@@ -451,6 +484,11 @@ public final class MechanicRegistry {
     public static void set(Player player, Def def, boolean value) {
         if (def == null || def.isNumeric()) {
             return;
+        }
+        // native 模式：先让控制面接受同一条命令；成功/失败都把同值落到 Java 状态。
+        // 面板与服务端因此都不能绕过 ctrl.set 直接改状态；失败时 CtrlPlane 已标 degraded。
+        if (CtrlPlane.isNative()) {
+            CtrlPlane.setBool(def.id, value);
         }
         if (value && def.exclusive != null) {
             for (Def other : new ArrayList<>(DEFS.values())) {
@@ -496,6 +534,10 @@ public final class MechanicRegistry {
     public static boolean reset(Player player, Def def) {
         if (def == null || def.isNumeric()) {
             return false;
+        }
+        // native 模式：reset 等价于把默认值写回控制面，再走既有删档逻辑。
+        if (CtrlPlane.isNative()) {
+            CtrlPlane.setBool(def.id, def.defaultValue);
         }
         if (def.isPlayerScoped()) {
             MechanicPlayerState.clear(player, def.id);

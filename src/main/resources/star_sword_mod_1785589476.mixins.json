@@ -12,6 +12,7 @@
         "EntityMixin",
         "EntityIsRemovedMixin",
         "PlayerMixin",
+        "PlayerDropMixin",
         "ServerPlayerMixin",
         "SynchedEntityDataMixin",
         "PersistentEntitySectionManagerAccessor"

@@ -35,6 +35,9 @@
 - **死亡语义解耦**：`HealthJudgement` 是唯一死亡裁决，不再被外部替换的 `getHealth()` 牵着走。
 - **注入自检**：Mixin 失败会进失败表并可查询，不会静默 WARN。
 - **出站与通道**：`legit-only` 移除包过滤、Netty channel 层拦截、容器巡检与重挂载看门狗。
+- **防缴械（E 段）**：开关/备份不再在玩家 NBT，改存 `config/star_sword/antidisarm/`（`state.tsv` + `backup/<uuid>.bin`）；
+  恢复只直写快捷栏槽 0 并 `selected=0`；被缴械时优先取消 `Player.drop` 源头；旧键登录时迁移并删除。
+  细节与离线验收见 [`docs/antidisarm-store.md`](docs/antidisarm-store.md)。
 - **防移除链 E0–E3 / E6 / E5**：存在性权威、恢复与验证、native 字段写闸门与备份回灌、客户端存在性兜底。
 
 ### 注入通道
@@ -529,3 +532,22 @@ l3: unavailable(reason=no-baseline)
   “拦截所有返回”类手段整段短路；这时只有 native 路径能保证关屏。
 - 两个路径共用同一判据（`DeathScreen` 父类链 + 本地权威血量 > 0），
   native 命中后 screen 已为 null，不会双关。
+
+## 2026-12-14 · 控制面（机制开关）下沉 native
+
+- **权威状态**：`config/star_sword/mechanic.state.tsv`（38 项，格式见 `docs/mechanic-panel.md`）。
+  native 运行期每 200ms 检查文件变化；**直接改这个文件即可改开关**（≤200ms 生效，不需要重启）。
+- **三条入口**：游戏内面板（薄视图）、`nativecmd` 的 `ctrl.set/get/dump`、OS 热键
+  （`Ctrl+Alt+Shift+F9` = panic，`Ctrl+Alt+Shift+F10` = 切换 `attack_dispatch_hollow`）。
+- **面板顶部**显示 `control=native(pid=…, at=…)|degraded|java-fallback`：
+  - `native`：读 native 快照，点击发 `ctrl.set`；
+  - `degraded`：命令 500ms 无结果，退回 Java 实现，危险区标 `fallback`；
+  - `java-fallback`：没有 native 控制面（或 `-Dstar_sword.ctrl=off`），完全走 Java 实现。
+- **能力不减少但更易被拦**：native 不可用时机制照常工作，只是少了“状态表 + native 闸门”这层
+  抗掏空；危险区三条此时由 Java 自己把关（对手更容易绕过）。
+- **面板打不开时**：
+  1. 命令文件：`config/star_sword/nativecmd/` 写入
+     `pid=<游戏进程pid>` + `ctrl.set<TAB><id><TAB><1|0|数值>`；
+  2. OS 热键：`Ctrl+Alt+Shift+F10`（默认写 `ctrl.set attack_dispatch_hollow 1`，可配）；
+  3. 手工改 `mechanic.state.tsv`（保存即生效）。
+- **回滚**：删除 `mechanic.state.tsv` 并重启进程即回到编译期默认；`-Dstar_sword.ctrl=off` 关闭控制面代理。

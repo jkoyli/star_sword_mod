@@ -50,8 +50,10 @@ public final class MixinProbe {
             e("net.minecraft.world.entity.LivingEntity", "starSword$setHealthReturn"),
             e("net.minecraft.world.entity.LivingEntity", "starSword$afterVanillaSave"),
             e("net.minecraft.world.entity.LivingEntity", "starSword$repairPersistedHealth"),
-            // PlayerMixin / EntityMixin / EntityIsRemovedMixin / ServerPlayerMixin
+            // PlayerMixin / PlayerDropMixin / EntityMixin / EntityIsRemovedMixin / ServerPlayerMixin
             e("net.minecraft.world.entity.player.Player", "starSword$die"),
+            // E3：取消被缴械时的 Player.drop(ItemStack, boolean) 源头（2 参重载）。
+            e("net.minecraft.world.entity.player.Player", "starSword$cancelAntiDisarmDrop"),
             e("net.minecraft.server.level.ServerPlayer", "starSword$die"),
             e("net.minecraft.world.entity.Entity", "starSword$guardRemoval"),
             e("net.minecraft.world.entity.Entity", "starSword$guardSetRemoved"),

@@ -32,6 +32,7 @@ public final class NativeCmdClientTest {
             sequence(dir);
             submitAndPid(dir);
             parseAndPoll(dir);
+            ctrlRowsAndWait();
         } finally {
             restore(NativeCmdClient.PROP_DIR, oldDir);
             restore(NativeCmdClient.PROP_ENABLED, oldEnabled);
@@ -175,6 +176,73 @@ public final class NativeCmdClientTest {
         check("重复轮询不重复计数（按序号去重）",
                 NativeCmdClient.statusLines().stream()
                         .filter(line -> line.contains("cmd=restore")).count() == 1);
+    }
+
+    // ===================== 6. ctrl 原始行 / 读取 / 等待 =====================
+
+    private static void ctrlRowsAndWait() throws Exception {
+        check("ctrl.set 参数通过校验",
+                NativeCmdClient.validate("ctrl.set", "attack_dispatch_hollow", "1").isEmpty()
+                        && NativeCmdClient.validate("ctrl.set", "attack_area_radius", "128.0").isEmpty());
+        check("ctrl.set 拒绝坏 id / 坏 value",
+                "args".equals(NativeCmdClient.validate("ctrl.set", "only-id"))
+                        && "bad-id".equals(NativeCmdClient.validate("ctrl.set", "Bad-ID", "1"))
+                        && "bad-value".equals(NativeCmdClient.validate("ctrl.set", "anti_disarm", "NaN"))
+                        && "bad-value".equals(NativeCmdClient.validate("ctrl.set", "anti_disarm", "x")));
+        check("ctrl.get / ctrl.dump 参数校验",
+                NativeCmdClient.validate("ctrl.get", "anti_disarm").isEmpty()
+                        && "args".equals(NativeCmdClient.validate("ctrl.get"))
+                        && NativeCmdClient.validate("ctrl.dump").isEmpty()
+                        && "args".equals(NativeCmdClient.validate("ctrl.dump", "x")));
+
+        Path dir = Files.createTempDirectory("ss-nativecmd-ctrl-");
+        System.setProperty(NativeCmdClient.PROP_DIR, dir.toString());
+        String text = "pid=1\nseq=50\ncmd=ctrl.dump\nok=1\ncount=1\n"
+                + "snapshot\t1\t77\t1\t1700000000000\n"
+                + "ctrl\tanti_disarm\tbool\t1\t1700000000000\tnative\n"
+                + "class=com.example.mod.A\tok=1\treason=ok\n";
+        Files.writeString(dir.resolve("50.res.tsv"), text, StandardCharsets.UTF_8);
+
+        NativeCmdClient.Result parsed = NativeCmdClient.parseResult(50L, text);
+        check("parseResult 收集非 k=v / 非 class= 的原始行",
+                parsed.rows().size() == 2
+                        && parsed.rows().get(0).startsWith("snapshot\t")
+                        && parsed.rows().get(1).startsWith("ctrl\t"));
+        check("原始行不混入 class= 行", parsed.classes().size() == 1
+                && parsed.rows().stream().noneMatch(row -> row.startsWith("class=")));
+        NativeCmdClient.Result compat = new NativeCmdClient.Result(
+                1L, "x", true, 1, 1, 0, "", 1L, List.of(), "");
+        check("旧 10 参数 Result 构造仍可用（rows 为空）", compat.rows().isEmpty());
+
+        NativeCmdClient.Result read = NativeCmdClient.readResult(50L);
+        check("readResult 读取 <seq>.res.tsv", read != null && read.rows().size() == 2);
+        check("readResult 对不存在的序号返回 null", NativeCmdClient.readResult(9999L) == null);
+        NativeCmdClient.Result awaited = NativeCmdClient.awaitResult(50L, 500L);
+        check("awaitResult 对已存在的结果立即返回", awaited != null && awaited.rows().size() == 2);
+
+        long startNs = System.nanoTime();
+        NativeCmdClient.Result missing = NativeCmdClient.awaitResult(9999L, 60L);
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        check("awaitResult 超时返回 null（约 60ms，实测 " + elapsedMs + "ms）",
+                missing == null && elapsedMs >= 30L && elapsedMs < 1000L);
+
+        Thread writer = new Thread(() -> {
+            try {
+                Thread.sleep(80L);
+                Files.writeString(dir.resolve("51.res.tsv"),
+                        "seq=51\ncmd=ctrl.get\nok=1\n"
+                                + "ctrl\tanti_disarm\tbool\t1\t1700000000000\tnative\n",
+                        StandardCharsets.UTF_8);
+            } catch (Exception ignored) {
+                // 测试线程失败会在下面的断言里暴露
+            }
+        }, "ss-test-result-writer");
+        writer.setDaemon(true);
+        writer.start();
+        NativeCmdClient.Result delayed = NativeCmdClient.awaitResult(51L, 2_000L);
+        writer.join(2_000L);
+        check("awaitResult 每 20ms 轮询到稍后出现的结果",
+                delayed != null && delayed.rows().size() == 1);
     }
 
     // ===================== harness =====================

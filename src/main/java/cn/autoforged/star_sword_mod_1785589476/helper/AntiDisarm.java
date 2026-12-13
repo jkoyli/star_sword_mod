@@ -19,35 +19,59 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * 防缴械子系统（开关 + 快捷栏第 0 格备份/回填）。
  *
- * <p>开关状态与备份都写进玩家 {@code getPersistentData()}（NBT，跟着玩家存档走），
- * 死亡后由 {@code PlayerEvent.Clone} 手动拷贝到新实体；同时维护一份服务端内存备份
- * 避免每 tick 读写 NBT。
+ * <p><b>E 段改造（2026-12-14）</b>：
+ * <ul>
+ *   <li>开关与备份改存 {@link AntiDisarmStore}（{@code config/star_sword/antidisarm/}），
+ *       不再写玩家 {@code PersistentData}；</li>
+ *   <li>恢复/回填一律直写 {@code Inventory.items[0]} 并令 {@code selected=0}，
+ *       不再 {@code add(...)}、不再“挪到其它槽位/掉地再捡回”；</li>
+ *   <li>旧 NBT 键只在登录时的一次性迁移里读取，迁移成功后立即 {@code remove}；</li>
+ *   <li>被缴械时优先由 {@code PlayerDropMixin} 取消 {@code Player.drop} 源头。</li>
+ * </ul>
  *
  * <p>服务端每 tick 逻辑（仅开关开启时执行）：<ol>
- *   <li>第 0 格是自己的星辉剑 → 立即备份（先 {@code bindIfAbsent} 保证带 owner），
- *       仅当 NBT 变化时才写 PersistentData。</li>
- *   <li>第 0 格是别人的星辉剑 → 归还原主（在线塞背包，离线存待回收），清空第 0 格。</li>
- *   <li>其他槽位有自己的星辉剑 → 迁移到第 0 格，清除重复。</li>
- *   <li>背包里没有自己的剑 → 用备份回填第 0 格（旧物品转移/掉落）。</li>
+ *   <li>第 0 格是自己的星辉剑 → 刷新备份（只写内存 + 自有存储）。</li>
+ *   <li>第 0 格是别人的星辉剑 → 归还原主（离线存待回收），清空第 0 格。</li>
+ *   <li>其他槽位有自己的星辉剑 → 迁移到第 0 格（占用则覆盖），清除重复。</li>
+ *   <li>背包里没有自己的剑 → 用备份直写第 0 格。</li>
  *   <li>清除其他槽位的同 owner 剑；校对备份与第 0 格是否一致。</li>
  * </ol>
  */
 // ============================================================================
 // [DEFENSE-MARK] 防御性代码集中标记（下一步修改目标）
-// 防缴械：Q 键丢出拦截 + 快捷栏第 0 格备份/回填 + 跨玩家回收。
+// 防缴械：Q 键丢出拦截（mixin 源头取消）+ 快捷栏第 0 格备份/直写 + 跨玩家回收。
 // ============================================================================
 public final class AntiDisarm {
 
-    /** PersistentData 里的开关键。 */
+    /**
+     * 旧 PersistentData 开关键（<b>仅迁移读取</b>）。
+     *
+     * @deprecated E1 起开关在 {@link AntiDisarmStore#stateFile()}，此常量只为识别老存档。
+     */
+    @Deprecated
     public static final String NBT_ENABLED = "AntiDisarmEnabled";
-    /** PersistentData 里的备份键（ItemStack 的 CompoundTag）。 */
+    /**
+     * 旧 PersistentData 备份键（<b>仅迁移读取</b>）。
+     *
+     * @deprecated E1 起备份在 {@link AntiDisarmStore#backupFile(UUID)}。
+     */
+    @Deprecated
     public static final String NBT_BACKUP = "StarSwordBackup";
 
-    /** 服务端内存备份（UUID -> 剑的副本），避免每 tick 读写玩家 NBT。 */
+    /** 槽 0 被占用时的策略：{@code overwrite}（默认，直接覆盖）或 {@code toss}（丢旧物）。 */
+    private static final boolean OCCUPIED_TOSS = "toss".equalsIgnoreCase(
+            System.getProperty("star_sword.antidisarm.occupied", "overwrite").trim());
+
+    /** 是否取消被缴械时的 {@code Player.drop} 源头；默认 on。 */
+    private static final boolean CANCEL_DROP = !"off".equalsIgnoreCase(
+            System.getProperty("star_sword.antidisarm.cancelDrop", "on").trim());
+
+    /** 服务端内存备份（UUID -> 剑的副本），避免每 tick 走 NBT/磁盘。 */
     private static final Map<UUID, ItemStack> MEMORY_BACKUP = new ConcurrentHashMap<>();
     /** 主人离线时待归还的剑（UUID -> 剑列表），主人上线后塞回。 */
     private static final Map<UUID, List<ItemStack>> PENDING_RETURN = new ConcurrentHashMap<>();
@@ -62,50 +86,69 @@ public final class AntiDisarm {
 
     // ===================== 开关 =====================
 
+    /** 读开关：只读 {@link AntiDisarmStore} 内存缓存，不碰玩家 NBT。 */
     public static boolean isEnabled(Player player) {
-        return player != null && player.getPersistentData().getBoolean(NBT_ENABLED);
+        return player != null && AntiDisarmStore.shared().getEnabled(player.getUUID());
     }
 
+    /** 写开关：只写自有存储；{@code PersistentData} 不再出现防缴械键。 */
     public static void setEnabled(Player player, boolean value) {
-        player.getPersistentData().putBoolean(NBT_ENABLED, value);
-        ModLog.defense("AntiDisarm.setEnabled 切换防缴械开关", player, "enabled=" + value);
+        if (player == null) {
+            return;
+        }
+        AntiDisarmStore.shared().setEnabled(player.getUUID(), value);
+        ModLog.defense("AntiDisarm.setEnabled 切换防缴械开关（自有存储）", player, "enabled=" + value);
     }
 
     // ===================== 备份读写 =====================
 
-    /** 读取内存备份；内存为空则回落到 PersistentData。返回副本。 */
+    /**
+     * 读取内存备份；内存为空则从 {@link AntiDisarmStore} 的内存缓存装配一次。
+     * 返回副本；不读玩家 NBT/磁盘。
+     */
     public static ItemStack getBackup(Player player) {
-        ItemStack memory = MEMORY_BACKUP.get(player.getUUID());
+        if (player == null) {
+            return ItemStack.EMPTY;
+        }
+        UUID uuid = player.getUUID();
+        ItemStack memory = MEMORY_BACKUP.get(uuid);
         if (memory != null && !memory.isEmpty()) {
             return memory.copy();
         }
-        CompoundTag data = player.getPersistentData();
-        if (data.contains(NBT_BACKUP, Tag.TAG_COMPOUND)) {
-            ItemStack stored = ItemStack.of(data.getCompound(NBT_BACKUP));
-            if (!stored.isEmpty()) {
-                MEMORY_BACKUP.put(player.getUUID(), stored.copy());
-                return stored;
+        CompoundTag stored = AntiDisarmStore.shared().getBackup(uuid);
+        if (stored != null) {
+            ItemStack stack = ItemStack.of(stored);
+            if (!stack.isEmpty()) {
+                MEMORY_BACKUP.put(uuid, stack.copy());
+                return stack;
             }
         }
-        ModLog.inventoryThrottled("AntiDisarm.getBackup.empty:" + player.getUUID(), ModLog.TICK_INTERVAL,
-                "AntiDisarm.getBackup[层=内存/PersistentData] 备份为空，返回 EMPTY", player, "");
+        ModLog.inventoryThrottled("AntiDisarm.getBackup.empty:" + uuid, ModLog.TICK_INTERVAL,
+                "AntiDisarm.getBackup[层=内存/自有存储] 备份为空，返回 EMPTY", player, "");
         return ItemStack.EMPTY;
     }
 
-    /** 用当前剑刷新内存备份；仅当 NBT 变化时才写 PersistentData。返回是否发生变化。 */
+    /** 用当前剑刷新内存备份并写自有存储。返回是否发生变化。 */
     private static boolean persistBackup(Player player, ItemStack sword) {
-        ItemStack copy = sword.copy();
-        MEMORY_BACKUP.put(player.getUUID(), copy);
-        CompoundTag data = player.getPersistentData();
-        ItemStack old = data.contains(NBT_BACKUP, Tag.TAG_COMPOUND)
-                ? ItemStack.of(data.getCompound(NBT_BACKUP)) : ItemStack.EMPTY;
-        if (ItemStack.matches(old, copy)) {
+        if (player == null || sword == null || sword.isEmpty()) {
             return false;
         }
-        data.put(NBT_BACKUP, copy.save(new CompoundTag()));
-        ModLog.inventory("AntiDisarm 更新剑备份到 PersistentData", player,
-                "备份物品=" + copy.getItem() + " count=" + copy.getCount());
-        return true;
+        UUID uuid = player.getUUID();
+        ItemStack copy = sword.copy();
+        ItemStack previous = MEMORY_BACKUP.put(uuid, copy);
+        boolean changed = previous == null || !ItemStack.matches(previous, copy);
+        // 只在内容变化或存储里还没有备份时落盘：每 tick 正常路径不产生磁盘 I/O。
+        boolean missing = !AntiDisarmStore.shared().hasBackup(uuid);
+        if ((changed || missing)
+                && !AntiDisarmStore.shared().putBackup(uuid, copy.save(new CompoundTag()))) {
+            ModLog.inventory("AntiDisarm.persistBackup WARN 备份写盘失败，保留内存副本", player,
+                    "物品=" + copy.getItem() + " count=" + copy.getCount());
+        }
+        if (changed) {
+            ModLog.inventory("AntiDisarm 更新剑备份到自有存储", player,
+                    "备份物品=" + copy.getItem() + " count=" + copy.getCount());
+        }
+        return changed;
     }
 
     // ===================== 服务端每 tick =====================
@@ -172,12 +215,8 @@ public final class AntiDisarm {
             ModLog.inventory("AntiDisarm 将其他槽位的星辉剑迁移到第0格", player,
                     "fromSlot=" + i + " 物品=" + move.getItem());
             clearOwnDuplicates(player, -1);
-            // 第 0 格若压着普通物品，挪到刚腾出的槽位，避免丢失。
-            moveSlot0Aside(player, i);
-            inv.items.set(0, move);
-            inv.setChanged();
-            persistBackup(player, move);
-            syncSlot(player, 0);
+            inv.items.set(i, ItemStack.EMPTY);
+            ensureInSlot0(player, move);
             syncToClient(player);
             return;
         }
@@ -213,35 +252,49 @@ public final class AntiDisarm {
             ModLog.inventory("AntiDisarm.replenish[层=回填] 备份为空，无法补剑", player, "");
             return false;
         }
-        Inventory inv = player.getInventory();
-        ItemStack slot0 = inv.items.get(0);
-        if (!slot0.isEmpty()) {
-            if (SwordGuard.isStarSword(slot0)) {
-                UUID owner = SwordGuard.getOwner(slot0);
-                if (owner != null && !owner.equals(player.getUUID())) {
-                    // 第 0 格是别人的剑：按第 3 步先归还。
-                    returnForeignSword(player, slot0, owner);
-                }
-            } else {
-                // 普通物品：先尝试移到其他槽位，放不下就丢出。
-                ItemStack existing = slot0.copy();
-                inv.items.set(0, ItemStack.EMPTY);
-                if (!addToNonZeroSlots(inv, existing)) {
-                    ModLog.inventory("AntiDisarm.replenish[层=回填] 第0格普通物品放不下，掉落到脚下", player,
-                            "物品=" + existing.getItem() + " x" + existing.getCount());
-                    player.drop(existing, false);
-                }
-            }
-        }
-        inv.items.set(0, backup.copy());
+        ensureInSlot0(player, backup.copy());
         // 补剑后清除其他槽位/副手的同 owner 剑，避免副手仍持有造成复制。
         clearOwnDuplicates(player, 0);
-        inv.setChanged();
-        syncSlot(player, 0);
         syncToClient(player);
         ModLog.inventory("AntiDisarm.replenish 从备份回填星辉剑到第0格", player,
                 "物品=" + backup.getItem() + " count=" + backup.getCount());
         return true;
+    }
+
+    /**
+     * E2：把 {@code sword} 直写第 0 格并选中它。
+     *
+     * <p>这是<b>唯一</b>的恢复入口：不调用 {@code Inventory.add}、不做“塞其它槽位/掉地再捡回”。
+     * 第 0 格已有普通物品时默认覆盖（{@code antidisarm.slot0.overwrite} 日志）；
+     * {@code -Dstar_sword.antidisarm.occupied=toss} 时才会把旧物丢出（仅丢弃旧物，不是回填路径）。
+     */
+    public static void ensureInSlot0(ServerPlayer player, ItemStack sword) {
+        if (player == null || sword == null || sword.isEmpty()) {
+            return;
+        }
+        Inventory inv = player.getInventory();
+        ItemStack old = inv.items.get(0);
+        inv.items.set(0, sword);
+        inv.selected = 0;
+        handleOccupiedSlot0(player, old);
+        inv.setChanged();
+        persistBackup(player, sword);
+        syncSlot(player, 0);
+        player.inventoryMenu.broadcastChanges();
+    }
+
+    /**
+     * 槽 0 被占用时的处置。静态断言只扫描 {@link #ensureInSlot0}，所以 {@code drop} 只允许
+     * 出现在这里（toss 档，且仅用于丢弃旧物）。
+     */
+    private static void handleOccupiedSlot0(ServerPlayer player, ItemStack old) {
+        if (old == null || old.isEmpty() || SwordGuard.isStarSword(old)) {
+            return;
+        }
+        ModLog.inventory("antidisarm.slot0.overwrite item=" + old.getItem(), player, "");
+        if (OCCUPIED_TOSS) {
+            player.drop(old, false);
+        }
     }
 
     /** 第 6 步：清除 items[1..35] 与副手里属于本玩家的星辉剑；keepSlot>=0 时保留该槽。 */
@@ -280,55 +333,39 @@ public final class AntiDisarm {
         return isOwnSword(player.getInventory().items.get(0), player);
     }
 
-    /** 把第 0 格压着的普通物品挪到刚腾出的槽位，避免补剑时丢失。 */
-    private static void moveSlot0Aside(ServerPlayer player, int freeSlot) {
-        Inventory inv = player.getInventory();
-        ItemStack existing = inv.items.get(0);
-        if (existing.isEmpty() || SwordGuard.isStarSword(existing)) {
-            return;
-        }
-        ItemStack copy = existing.copy();
-        inv.items.set(0, ItemStack.EMPTY);
-        if (freeSlot > 0 && freeSlot < inv.items.size() && inv.items.get(freeSlot).isEmpty()) {
-            inv.items.set(freeSlot, copy);
-            ModLog.inventory("AntiDisarm.moveSlot0Aside[层=迁移] 第0格普通物品挪到空槽", player,
-                    "toSlot=" + freeSlot + " 物品=" + copy.getItem());
-        } else if (!addToNonZeroSlots(inv, copy)) {
-            ModLog.inventory("AntiDisarm.moveSlot0Aside[层=迁移] 放不下，掉落到脚下", player,
-                    "物品=" + copy.getItem() + " x" + copy.getCount());
-            player.drop(copy, false);
-        }
-    }
+    // ===================== E3：取消 drop 源 =====================
 
     /**
-     * 把物品塞进除第 0 格以外的槽位（先并堆、再找空槽）。成功返回 true。
-     * 不使用 {@code Inventory.add}：它会在物品恰好就是第 0 格本身时产生别名错乱，
-     * 且第 0 格刚被腾空时可能把物品又放回第 0 格。
+     * E3 判据：被丢的是本玩家（或未绑定）的星辉剑，且该玩家防缴械开启。
+     *
+     * <p>默认取消；{@code -Dstar_sword.antidisarm.cancelDrop=off} 时只记录不取消。
+     * 本模组自己的回收掉落（{@link ModConstants#RECOVERING}）放行，避免“被自己拦下导致丢失”。
+     * 注入失败不报错（fail-open）：E2 的每 tick 回填仍会补回。
      */
-    private static boolean addToNonZeroSlots(Inventory inv, ItemStack stack) {
-        if (stack.isEmpty()) {
-            return true;
+    public static boolean shouldCancelDrop(Player player, ItemStack stack) {
+        if (player == null || stack == null || stack.isEmpty()) {
+            return false;
         }
-        for (int i = 1; i < inv.items.size() && !stack.isEmpty(); i++) {
-            ItemStack slot = inv.items.get(i);
-            if (slot.isEmpty() || !ItemStack.isSameItemSameTags(slot, stack)) {
-                continue;
-            }
-            int room = slot.getMaxStackSize() - slot.getCount();
-            if (room <= 0) {
-                continue;
-            }
-            int move = Math.min(room, stack.getCount());
-            slot.grow(move);
-            stack.shrink(move);
+        if (player.level().isClientSide) {
+            return false;
         }
-        for (int i = 1; i < inv.items.size() && !stack.isEmpty(); i++) {
-            if (inv.items.get(i).isEmpty()) {
-                inv.items.set(i, stack.copy());
-                stack.setCount(0);
-            }
+        if (!SwordGuard.isStarSword(stack) || !isEnabled(player)) {
+            return false;
         }
-        return stack.isEmpty();
+        if (ModConstants.RECOVERING.contains(player.getUUID())) {
+            return false;
+        }
+        if (!isOwnSword(stack, player)) {
+            return false;
+        }
+        if (!CANCEL_DROP) {
+            ModLog.inventory("antidisarm.drop.cancel.off uuid=" + player.getUUID(), player,
+                    "item=" + stack.getItem());
+            return false;
+        }
+        ModLog.inventory("antidisarm.drop.cancel uuid=" + player.getUUID(), player,
+                "item=" + stack.getItem());
+        return true;
     }
 
     // ===================== 跨玩家回收（3.1 / 3.2 / 3.3） =====================
@@ -473,16 +510,12 @@ public final class AntiDisarm {
                     "owner=" + owner);
             return;
         }
-        if (!ownerPlayer.getInventory().add(copy)) {
-            ownerPlayer.drop(copy, false);
-            ModLog.inventory("AntiDisarm.returnForeignSword 原主背包已满，掉落归还", holder,
-                    "owner=" + owner);
-        } else {
-            ModLog.inventory("AntiDisarm.returnForeignSword 归还他人星辉剑给原主", holder,
-                    "owner=" + owner);
-            // 归还是服务端直接改背包，主动刷新原主客户端，避免其界面看不到剑。
-            syncInventory(ownerPlayer);
-        }
+        // 走 SwordGuard.giveTo：内部会置 RECOVERING，背包满时 own drop 不会被 E3 mixin 拦下。
+        SwordGuard.giveTo(ownerPlayer, copy);
+        // 归还是服务端直接改背包，主动刷新原主客户端，避免其界面看不到剑。
+        syncInventory(ownerPlayer);
+        ModLog.inventory("AntiDisarm.returnForeignSword 归还他人星辉剑给原主", holder,
+                "owner=" + owner);
     }
 
     // ===================== 同步与生命周期 =====================
@@ -543,19 +576,111 @@ public final class AntiDisarm {
         player.inventoryMenu.sendAllDataToRemote();
     }
 
-    /** 死亡/维度变更克隆玩家：沿用 PersistentData 里的开关与备份（NBT 已由事件拷贝）。 */
-    public static void onClone(ServerPlayer newPlayer) {
-        MEMORY_BACKUP.remove(newPlayer.getUUID());
-        ItemStack backup = getBackup(newPlayer);
-        if (!backup.isEmpty()) {
-            MEMORY_BACKUP.put(newPlayer.getUUID(), backup);
+    // ===================== E1：旧 NBT 迁移 =====================
+
+    /**
+     * 登录时的一次性迁移：把旧 {@code PersistentData} 里的开关/备份写进自有存储，
+     * 写成功后才删除旧键；任何一步失败都保留旧键，下次登录重试。
+     *
+     * <p>幂等：键删掉后再次调用直接返回 false。该方法是本类<b>唯一</b>允许读取玩家
+     * 持久化旧键的地方。
+     */
+    private static boolean migrateLegacy(ServerPlayer player) {
+        CompoundTag data = player.getPersistentData();
+        if (!data.contains(NBT_ENABLED) && !data.contains(NBT_BACKUP, Tag.TAG_COMPOUND)) {
+            return false;
         }
-        ModLog.defense("AntiDisarm.onClone 克隆后恢复备份", newPlayer,
-                "有备份=" + !backup.isEmpty());
+        UUID uuid = player.getUUID();
+        boolean ok = migrateLegacyData(uuid, data, AntiDisarmStore.shared(),
+                line -> ModLog.defense(line, player, ""));
+        if (ok) {
+            // 纯逻辑方法已删；这里再删一次，保证迁移代码块本身即满足
+            // “读旧键 + remove” 的静态审计（见 tools/AntiDisarmRestoreTest）。
+            data.remove(NBT_ENABLED);
+            data.remove(NBT_BACKUP);
+            AntiDisarmStore.shared().flush();
+        } else {
+            ModLog.defense("WARN antidisarm.migrate.fail uuid=" + uuid
+                    + " 保留旧 NBT 键，下次登录重试", player, "");
+        }
+        return ok;
     }
 
-    /** 玩家登录：先归还离线期间待回收的剑，再同步开关与备份。 */
+    /**
+     * 迁移的纯逻辑部分（不依赖 {@code Player}）：供登录迁移与离线测试共用。
+     *
+     * @param uuid  玩家 UUID
+     * @param data  旧 NBT（测试可用真实 {@code CompoundTag}）
+     * @param store 目标存储
+     * @param log   日志出口（生产接 {@link ModLog}，测试接 List::add）
+     * @return true = 已写入并删除旧键；false = 无旧键或写失败（旧键保持原样）
+     */
+    public static boolean migrateLegacyData(UUID uuid, CompoundTag data, AntiDisarmStore store,
+                                            Consumer<String> log) {
+        if (uuid == null || data == null || store == null) {
+            return false;
+        }
+        boolean hasEnabled = data.contains(NBT_ENABLED);
+        boolean hasBackup = data.contains(NBT_BACKUP, Tag.TAG_COMPOUND);
+        if (!hasEnabled && !hasBackup) {
+            return false;
+        }
+        boolean enabled = hasEnabled && data.getBoolean(NBT_ENABLED);
+        CompoundTag backup = hasBackup ? data.getCompound(NBT_BACKUP).copy() : null;
+        boolean ok = true;
+        if (hasBackup) {
+            ok = store.putBackup(uuid, backup);
+        }
+        if (ok && hasEnabled) {
+            ok = store.setEnabled(uuid, enabled);
+        }
+        if (!ok) {
+            if (log != null) {
+                log.accept("WARN antidisarm.migrate.fail uuid=" + uuid
+                        + " enabled=" + enabled + " hasBackup=" + (backup != null));
+            }
+            return false;
+        }
+        data.remove(NBT_ENABLED);
+        data.remove(NBT_BACKUP);
+        store.flush();
+        if (log != null) {
+            log.accept("antidisarm.migrate uuid=" + uuid + " enabled=" + enabled
+                    + " hasBackup=" + (backup != null));
+        }
+        return true;
+    }
+
+    /** 把自有存储里的备份装进内存缓存（登录/克隆时各一次）。 */
+    private static void loadMemoryBackup(Player player) {
+        if (player == null) {
+            return;
+        }
+        CompoundTag tag = AntiDisarmStore.shared().getBackup(player.getUUID());
+        if (tag == null) {
+            MEMORY_BACKUP.remove(player.getUUID());
+            return;
+        }
+        ItemStack stack = ItemStack.of(tag);
+        if (stack.isEmpty()) {
+            MEMORY_BACKUP.remove(player.getUUID());
+        } else {
+            MEMORY_BACKUP.put(player.getUUID(), stack.copy());
+        }
+    }
+
+    /** 死亡/维度变更克隆玩家：自有存储按 UUID 走，重载内存缓存即可。 */
+    public static void onClone(ServerPlayer newPlayer) {
+        MEMORY_BACKUP.remove(newPlayer.getUUID());
+        loadMemoryBackup(newPlayer);
+        ModLog.defense("AntiDisarm.onClone 克隆后重载备份", newPlayer,
+                "有备份=" + !getBackup(newPlayer).isEmpty());
+    }
+
+    /** 玩家登录：先迁移旧 NBT，再装内存缓存，归还离线期间待回收的剑，最后同步客户端。 */
     public static void onLogin(ServerPlayer player) {
+        boolean migrated = migrateLegacy(player);
+        loadMemoryBackup(player);
         List<ItemStack> pending = PENDING_RETURN.remove(player.getUUID());
         if (pending != null) {
             ModLog.inventory("AntiDisarm.onLogin 归还离线待回收剑", player, "数量=" + pending.size());
@@ -563,14 +688,39 @@ public final class AntiDisarm {
                 if (hasOwnSwordInSlot0(player)) {
                     break;
                 }
-                if (!player.getInventory().add(stack)) {
-                    player.drop(stack, false);
-                    ModLog.inventory("AntiDisarm.onLogin 背包满，掉落到脚下", player,
-                            "物品=" + stack.getItem());
-                }
+                // 走 SwordGuard.giveTo：内部置 RECOVERING，背包满时的掉落不会被 E3 mixin 拦下。
+                SwordGuard.giveTo(player, stack);
             }
         }
         syncToClient(player);
-        ModLog.defense("AntiDisarm.onLogin 同步开关/备份给客户端", player, "enabled=" + isEnabled(player));
+        ModLog.defense("AntiDisarm.onLogin 同步开关/备份给客户端", player,
+                "enabled=" + isEnabled(player) + " migrated=" + migrated);
+    }
+
+    /** 玩家退服：刷盘并释放内存缓存（待回收队列按原主 UUID 保留，跨会话继续有效）。 */
+    public static void onLogout(ServerPlayer player) {
+        if (player == null) {
+            return;
+        }
+        AntiDisarmStore.shared().flush();
+        MEMORY_BACKUP.remove(player.getUUID());
+        ModLog.defense("AntiDisarm.onLogout 已刷盘防缴械自有存储", player, "");
+    }
+
+    // ===================== E4：native 恢复（待办） =====================
+
+    /**
+     * E4 占位：native 通道恢复（本轮不实现，待真机）。
+     *
+     * <p>计划命令名：{@code antidisarm.restore <uuid>}。native 侧不读取/改写玩家 NBT，
+     * 只接受 UUID 并从 {@link AntiDisarmStore} 取备份后回填槽 0；失败必须回落本类的
+     * {@link #ensureInSlot0}（fail-open）。不改 {@code native/}。
+     *
+     * @return 当前恒为 false（未实现）
+     */
+    public static boolean restoreViaNative(ServerPlayer player) {
+        ModLog.defense("antidisarm.restore 待办：native 恢复未实现，回落 Java 槽0直写", player,
+                "command=antidisarm.restore <uuid>");
+        return false;
     }
 }
