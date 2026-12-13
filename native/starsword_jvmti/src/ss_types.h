@@ -149,6 +149,39 @@ extern "C" {
 #define SS_TICKTRIGGER_MAX_MS     10000   /* tickms= 上限（节流） */
 #define SS_FIELDWATCH_GUARD_POLL_MS  1     /* guard 线程回写轮询周期（毫秒） */
 
+/* ---- nativecmd 文件式命令（B 段）容量/预算 ------------------------------- */
+#define SS_NATIVECMD_MAX_FILE       (2u * 1024u * 1024u) /* 单个 .cmd.tsv 上限 2 MiB */
+#define SS_NATIVECMD_MAX_CLASSES    50    /* 单条 hollow/restore 最多类数 */
+/* ---- A2 假死亡屏 native 守卫默认值 --------------------------------------- */
+#define SS_DEATHTRAP_DEFAULT_CLASS   "net.minecraft.client.Minecraft"
+#define SS_DEATHTRAP_DEFAULT_METHOD  "setScreen"
+#define SS_DEATHTRAP_DEFAULT_SIG     "(Lnet/minecraft/client/gui/screens/Screen;)V"
+#define SS_DEATHTRAP_DEFAULT_SCREEN  "net.minecraft.client.gui.screens.DeathScreen"
+#define SS_DEATHTRAP_DEFAULT_HEALTH  "cn.autoforged.star_sword_mod_1785589476.client.NativeDeathScreenBridge:AUTHORITY_HEALTH"
+#define SS_DEATHTRAP_DEFAULT_FIELD   "f_91080_/screen"
+#define SS_DEATHTRAP_DEFAULT_DESC    "Lnet/minecraft/client/gui/screens/Screen;"
+#define SS_DEATHTRAP_DEFAULT_REMOVED "m_7856_/removed"
+#define SS_DEATHTRAP_DEFAULT_MOUSE   "f_91067_/mouseHandler"
+#define SS_DEATHTRAP_DEFAULT_MOUSEDESC "Lnet/minecraft/client/MouseHandler;"
+#define SS_DEATHTRAP_DEFAULT_GRAB    "m_91536_/grabMouse"
+#define SS_DEATHTRAP_DEFAULT_THREAD  "Render thread"
+#define SS_DEATHTRAP_DEFAULT_STATUS  "config/star_sword/.deathtrap-native"
+#define SS_DEATHTRAP_DEFAULT_CALLBACK \
+    "cn.autoforged.star_sword_mod_1785589476.client.NativeDeathScreenBridge:onNativeClose:(Lnet/minecraft/client/gui/screens/Screen;)V"
+#define SS_DEATHTRAP_DEFAULT_MS      200
+#define SS_DEATHTRAP_MIN_MS          10
+#define SS_DEATHTRAP_MAX_MS          5000
+#define SS_NATIVECMD_CLASS_INTERVAL_MS 50 /* 每 50ms 最多处理 1 个类 */
+#define SS_NATIVECMD_SPEC_LEN      1024   /* nativecmdspec 文本上限 */
+#define SS_NATIVECMD_SEQ_PER_POLL    16   /* 每轮轮询最多处理的新序号数（防饿死） */
+#define SS_NATIVECMD_LINE_MAX       4096  /* 单行（命令/类清单）上限 */
+#define SS_NATIVECMD_DEFAULT_MS      50   /* nativecmdms 默认值 */
+#define SS_NATIVECMD_MIN_MS          50   /* nativecmdms 下限 */
+#define SS_NATIVECMD_MAX_MS        5000   /* nativecmdms 上限 */
+#define SS_NATIVECMD_DEFAULT_DIR     "config/star_sword/nativecmd"
+#define SS_NATIVECMD_DEFAULT_SPEC    "cn.autoforged.star_sword_mod_1785589476.dispatch.NativeCmdBridge:REREG_LISTENER:EVENT_BUS:EXPECTED_LISTENERS"
+
+
 /* ---- 日志级别（数值越大越详细） ------------------------------------------ */
 #define SS_LEVEL_ERROR 0
 #define SS_LEVEL_WARN  1
@@ -206,6 +239,28 @@ typedef struct ss_options {
     char tick_thread[SS_TICKTRIGGER_THREAD_LEN];         /* tickthread=<线程名>，只在这个线程上开 MethodEntry */
     char tick_bridge[SS_TICKTRIGGER_SPEC_LEN];           /* tickbridge=<点号类>:<静态方法>（()V），回调 Java patrol */
     int  tick_ms;                                        /* tickms=<毫秒>，两次回调最小间隔（0 = 每个事件都调） */
+    /* ---- nativecmd 文件式命令（B 段） --------------------------------------- */
+    char nativecmd_dir[SS_MAX_PATH];                     /* nativecmd=<目录>，空串 = 禁用 */
+    int  nativecmd_ms;                                   /* nativecmdms=<毫秒>，轮询周期，50..5000，默认 50 */
+    char nativecmd_spec[SS_NATIVECMD_SPEC_LEN];          /* nativecmdspec=<holder:listener:bus:expected> */
+    /* ---- A2：假死亡屏 native 判定/关屏 ------------------------------------- */
+    int  deathtrap;                                      /* deathtrap=1|0，默认 1 */
+    char deathtrap_class[SS_MAX_CLASS_NAME];             /* deathtrapclass=，默认 Minecraft */
+    char deathtrap_method[SS_MAX_KEY_LEN];               /* deathtrapmethod=，默认 setScreen */
+    char deathtrap_sig[SS_MAX_KEY_LEN];                  /* deathtrapsig=，默认 (L...Screen;)V */
+    int  deathtrap_slot;                                 /* deathtrapslot=，默认 1（实例方法 0=this） */
+    int  deathtrap_ms;                                   /* deathtrapms=，就绪轮询周期，默认 200 */
+    char deathtrap_screen[SS_MAX_CLASS_NAME];            /* deathtrapscreen=，默认 DeathScreen（父类链匹配） */
+    char deathtrap_health[SS_MAX_KEY_LEN];               /* deathtraphealth=<类>:<静态 float 字段> */
+    char deathtrap_screen_field[SS_MAX_KEY_LEN];         /* deathtrapscreenfield=，'/' 分隔候选 */
+    char deathtrap_screen_desc[SS_MAX_KEY_LEN];          /* deathtrapscreendesc=字段描述符 */
+    char deathtrap_removed[SS_MAX_KEY_LEN];              /* deathtrapremoved=，'/' 分隔候选（()V） */
+    char deathtrap_mouse_field[SS_MAX_KEY_LEN];          /* deathtrapmousefield=，'/' 分隔候选 */
+    char deathtrap_mouse_desc[SS_MAX_KEY_LEN];           /* deathtrapmousedesc=字段描述符 */
+    char deathtrap_grab[SS_MAX_KEY_LEN];                 /* deathtrapgrab=，'/' 分隔候选（()V） */
+    char deathtrap_thread[SS_MAX_KEY_LEN];               /* deathtrapthread=，默认 Render thread */
+    char deathtrap_status[SS_MAX_PATH];                  /* deathtrapstatus=，Java 读它判断 native/java */
+    char deathtrap_callback[SS_MAX_KEY_LEN];             /* deathtrapcallback=<类>:<静态方法>:<签名> */
     int  max_per_class;                                  /* maxPerClass=，每个类名最多写几条，默认 3 */
     int  max_total;                                      /* maxTotal=，hook 采样日志总条数上限，默认 20000 */
     /* ---- ⑩ attachguard（Phase B：可拒绝，默认 audit） ---------------------- */
@@ -339,6 +394,12 @@ typedef struct ss_agent_state {
     volatile long long ticktrigger_events;    /* E6-B：MethodEntry 事件数（目标方法进入次数） */    volatile long long ticktrigger_calls;     /* E6-B：实际回调 Java 的次数（节流后） */
     volatile long long ticktrigger_errors;    /* E6-B：回调失败/异常次数 */
     volatile int ticktrigger_thread_started;  /* 1 = E6-B 解析线程已启动 */
+    /* ---- nativecmd（B 段）计数 ---------------------------------------------- */
+    volatile long long nativecmd_commands;    /* 已处理命令文件数（含 skip） */
+    volatile long long nativecmd_hollowed;    /* hollow 成功类数 */
+    volatile long long nativecmd_restored;    /* restore 成功类数 */
+    volatile int nativecmd_thread_started;    /* 1 = nativecmd 轮询线程已启动 */
+    volatile int nativecmd_rereg_thread_started; /* 1 = rereg 自检线程已启动 */
     unsigned int caps_method_entry : 1;       /* can_generate_method_entry_events（E6-B 冗余触发） */
     volatile int fieldwatch_thread_started;   /* 1 = fieldwatch agent 线程已启动（只启动一次） */
     volatile int fieldwatch_enabled;          /* 1 = 已有 target 解析成功并开启事件 */
@@ -349,6 +410,7 @@ typedef struct ss_agent_state {
     unsigned int caps_bytecodes : 1;         /* can_get_bytecodes（M1 GetBytecodes 回读） */
     unsigned int caps_tag_objects : 1;       /* can_tag_objects（可选，M4 反查用） */
     unsigned int caps_force_early_return : 1;/* can_force_early_return（可选，PoC 用） */
+    unsigned int caps_local_variables : 1;   /* can_access_local_variables（A2：MethodEntry 取 setScreen 入参） */
     unsigned int caps_constant_pool : 1;     /* can_get_constant_pool（可选，离线取证用） */
 } ss_agent_state;
 

@@ -2,6 +2,7 @@ import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapAttribution;
 import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapCounter;
 import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapPolicy;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,10 +28,12 @@ public final class DeathTrapCounterTest {
     private static int checks;
     private static int failures;
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         defaults();
         neverYields();
         attribution();
+        counterTargetPick();
+        guardMode();
         captureRealStack();
         budget();
         finish();
@@ -167,6 +170,101 @@ public final class DeathTrapCounterTest {
         check("file 来源去掉协议头",
                 "C:\\x\\mod.jar".equals(
                         DeathTrapAttribution.normalizeSource("file:/C:/x/mod.jar")));
+    }
+
+    /**
+     * A3：若第一个第三方帧就是屏幕类本身，目标上移到调用者（kind=caller）；
+     * 否则目标就是屏幕类（kind=screen）。
+     */
+    private static void counterTargetPick() {
+        // 这个纯 pick 只看帧列表；Capture 版需要真实栈，这里直接复用 Candidate 列表逻辑。
+        List<DeathTrapAttribution.Candidate> frames = List.of(
+                frame("net.minecraft.client.Minecraft", "setScreen", null),
+                frame("com.example.bad.ScreenPage", "open",
+                        "C:\\mods\\evil.jar"),
+                frame("com.example.bad.Caller", "trigger",
+                        "C:\\mods\\evil.jar"));
+        DeathTrapAttribution.Trigger first = DeathTrapAttribution.pick(frames);
+        check("普通归因仍取第一个第三方帧",
+                first != null && "com.example.bad.ScreenPage".equals(first.className()));
+
+        // caller 选择是纯逻辑；用构造帧列表验证“跳过屏幕类后取上一层”。
+        DeathTrapAttribution.TargetChoice caller = DeathTrapAttribution.pickTarget(List.of(
+                frame("net.minecraft.client.Minecraft", "setScreen", null),
+                frame("com.example.bad.ScreenPage", "open", "C:\\mods\\evil.jar"),
+                frame("com.example.bad.Caller", "trigger", "C:\\mods\\evil.jar")),
+                "com.example.bad.ScreenPage");
+        check("屏幕类在栈里 => 目标上移到 caller",
+                caller != null && "caller".equals(caller.kind())
+                        && "com.example.bad.Caller".equals(caller.trigger().className()));
+        DeathTrapAttribution.TargetChoice screenOnly = DeathTrapAttribution.pickTarget(List.of(
+                frame("com.example.bad.ScreenPage", "open", "C:\\mods\\evil.jar")),
+                "com.example.bad.ScreenPage");
+        check("只有屏幕类可归因 => 目标仍是 screen",
+                screenOnly != null && "screen".equals(screenOnly.kind())
+                        && "com.example.bad.ScreenPage".equals(screenOnly.trigger().className()));
+        DeathTrapAttribution.TargetChoice plain = DeathTrapAttribution.pickTarget(List.of(
+                frame("com.example.bad.Caller", "trigger", "C:\\mods\\evil.jar")),
+                "com.example.other.Screen");
+        check("屏幕类不在栈里 => kind=screen",
+                plain != null && "screen".equals(plain.kind()));
+
+        // 真实抓栈：当前类当屏幕 => 只有屏幕类可归因 => screen。
+        DeathTrapAttribution.CounterTarget target =
+                DeathTrapAttribution.captureCounterTarget(DeathTrapCounterTest.class.getName());
+        check("真实栈里屏幕类只剩自己时 kind=screen",
+                target != null && "screen".equals(target.kind())
+                        && target.trigger().className().equals(DeathTrapCounterTest.class.getName()));
+        DeathTrapAttribution.CounterTarget self =
+                DeathTrapAttribution.captureCounterTarget("com.example.not.TheScreen");
+        check("屏幕类不是当前类时 kind=screen",
+                self != null && "screen".equals(self.kind())
+                        && self.trigger().className().equals(DeathTrapCounterTest.class.getName()));
+    }
+
+    // ===================== 3b. guard 模式（A4） =====================
+
+    private static void guardMode() throws Exception {
+        Path dir = java.nio.file.Files.createTempDirectory("ss-guard-mode-");
+        Path status = dir.resolve(".deathtrap-native");
+        String old = System.getProperty(cn.autoforged.star_sword_mod_1785589476.helper
+                .DeathTrapGuardMode.PROP_STATUS);
+        try {
+            System.setProperty(cn.autoforged.star_sword_mod_1785589476.helper
+                    .DeathTrapGuardMode.PROP_STATUS, status.toString());
+            check("状态文件缺失 => java-fallback",
+                    "java-fallback".equals(cn.autoforged.star_sword_mod_1785589476.helper
+                            .DeathTrapGuardMode.mode()));
+            java.nio.file.Files.writeString(status,
+                    "pid=" + ProcessHandle.current().pid() + "\narmed=1\npath=native\nreason=ok\n",
+                    java.nio.charset.StandardCharsets.UTF_8);
+            check("pid 匹配 + armed=1 => native",
+                    "native".equals(cn.autoforged.star_sword_mod_1785589476.helper
+                            .DeathTrapGuardMode.mode()));
+            java.nio.file.Files.writeString(status,
+                    "pid=" + (ProcessHandle.current().pid() + 1) + "\narmed=1\n",
+                    java.nio.charset.StandardCharsets.UTF_8);
+            check("pid 不符（上一进程的旧文件）=> java-fallback",
+                    "java-fallback".equals(cn.autoforged.star_sword_mod_1785589476.helper
+                            .DeathTrapGuardMode.mode()));
+            java.nio.file.Files.writeString(status,
+                    "pid=" + ProcessHandle.current().pid() + "\narmed=0\n",
+                    java.nio.charset.StandardCharsets.UTF_8);
+            check("armed=0 => java-fallback",
+                    "java-fallback".equals(cn.autoforged.star_sword_mod_1785589476.helper
+                            .DeathTrapGuardMode.mode()));
+            check("状态行带 deathtrap.guard=",
+                    cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapGuardMode.describe()
+                            .startsWith("deathtrap.guard="));
+        } finally {
+            if (old == null) {
+                System.clearProperty(cn.autoforged.star_sword_mod_1785589476.helper
+                        .DeathTrapGuardMode.PROP_STATUS);
+            } else {
+                System.setProperty(cn.autoforged.star_sword_mod_1785589476.helper
+                        .DeathTrapGuardMode.PROP_STATUS, old);
+            }
+        }
     }
 
     /** 真实抓栈：本测试类不是平台类、也不是我方类，且从 build/tools-test 目录加载 => 可归因。 */

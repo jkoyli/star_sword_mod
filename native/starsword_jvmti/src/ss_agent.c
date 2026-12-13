@@ -16,6 +16,7 @@
 #include "ss_types.h"
 #include "ss_baseline.h"
 #include "ss_check.h"
+#include "ss_deathtrap.h"
 #include "ss_dump.h"
 #include "ss_hook.h"
 #include "ss_hollow.h"
@@ -24,6 +25,7 @@
 #include "ss_jniops.h"
 #include "ss_jvmti.h"
 #include "ss_log.h"
+#include "ss_nativecmd.h"
 #include "ss_options.h"
 #include "ss_patch.h"
 #include "ss_sha256.h"
@@ -166,6 +168,8 @@ static void ss_install_capabilities(void)
     SS_TRY_CAPABILITY(can_generate_field_modification_events, caps_field_modification);
     SS_TRY_CAPABILITY(can_generate_method_entry_events, caps_method_entry);
     SS_TRY_CAPABILITY(can_force_early_return, caps_force_early_return);
+    /* A2：在 MethodEntry 回调里读 setScreen 的 Screen 入参，需要访问局部变量。 */
+    SS_TRY_CAPABILITY(can_access_local_variables, caps_local_variables);
     SS_TRY_CAPABILITY(can_get_constant_pool, caps_constant_pool);
 
     if (!g_ss.caps_class_hook) {
@@ -219,6 +223,8 @@ static int ss_install_events(void)
     ss_fieldwatch_install_callback(&callbacks);
     /* E6-B：冗余触发（MethodEntry 回调；事件在 ss_ticktrigger_start 里按需、按线程开启） */
     ss_ticktrigger_install_callback(&callbacks);
+    /* A2：假死亡屏 native 守卫（MethodEntry 回调；事件在 ss_deathtrap_start 里按线程开启） */
+    ss_deathtrap_install_callback(&callbacks);
 
     err = ss_jv_set_event_callbacks(g_ss.jvmti, &callbacks, (jint)sizeof(callbacks));
     if (err != JVMTI_ERROR_NONE) {
@@ -557,6 +563,10 @@ static void ss_run_post_init(void)
     (void)ss_fieldwatch_start(g_ss.jvmti);
     /* E6-B：冗余触发（tickmethod= 非空才开 MethodEntry / 起解析线程）；默认关闭 */
     (void)ss_ticktrigger_start(g_ss.jvmti);
+    /* A2：假死亡屏 native 守卫（默认开；目标类/线程未就绪时后台等待） */
+    (void)ss_deathtrap_start(g_ss.jvmti);
+    /* B 段：nativecmd 文件式命令（目录存在才起轮询/自检线程）；默认启用 */
+    (void)ss_nativecmd_start(g_ss.jvmti);
     ss_log(SS_LEVEL_INFO, "agent.post-init.done",
            "hookCallbacks=%lld retransformCallbacks=%lld patched=%lld rejects=%lld logDropped=%lld "
            "dumpFiles=%lld dumpSkipped=%lld dumpFailures=%lld attachguardArmed=%d "
@@ -596,6 +606,8 @@ static void JNICALL ss_cb_vm_death(jvmtiEnv *jvmti_env, JNIEnv *env)
      * 这里顺便唤醒它；shutting_down 置位后不再做 JNI 全局引用释放）。 */
     ss_fieldwatch_done();
     ss_ticktrigger_done();
+    ss_deathtrap_done();
+    ss_nativecmd_done();
     ss_log_close();
 }
 
@@ -882,6 +894,8 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
     ss_invariant_free();
     ss_fieldwatch_done();
     ss_ticktrigger_done();
+    ss_deathtrap_done();
+    ss_nativecmd_done();
     ss_patch_free(g_ss_patches, g_ss_patch_count);
     g_ss_patch_count = 0;
     ss_baseline_free();

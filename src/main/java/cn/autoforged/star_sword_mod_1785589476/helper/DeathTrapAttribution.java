@@ -2,6 +2,7 @@ package cn.autoforged.star_sword_mod_1785589476.helper;
 
 import java.security.CodeSource;
 import java.security.ProtectionDomain;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -52,6 +53,14 @@ public final class DeathTrapAttribution {
 
     /** 归因结果 + 运行期 {@link Class}（反击入口用它做 CodeSource/modifiable 复核）。 */
     public record Captured(Trigger trigger, Class<?> type) {
+    }
+
+    /**
+     * 反击目标：{@code kind=screen} 表示第一个第三方帧就是屏幕类本身；
+     * {@code kind=caller} 表示屏幕类是模组类但不该被打（不含发包/握手逻辑），
+     * 目标上移到“调用它的那一帧”。
+     */
+    public record CounterTarget(Trigger trigger, Class<?> type, String kind) {
     }
 
     private DeathTrapAttribution() {
@@ -157,6 +166,85 @@ public final class DeathTrapAttribution {
     }
 
     private record CapturedFrame(Candidate candidate, Class<?> type) {
+    }
+
+    /**
+     * 归因 <b>反击目标</b>：若栈里第一个第三方帧正好是屏幕类本身，则跳过该类的全部帧、
+     * 取上一层调用者（{@code kind=caller}）；否则目标就是屏幕类本身（{@code kind=screen}）。
+     *
+     * <p>为什么要区分：屏幕类常常只是一个“画页面”的壳，真正决定何时弹页/发握手包的是
+     * 调用它的类；打空壳类往往无效。
+     */
+    public static CounterTarget captureCounterTarget(String screenClassName) {
+        try {
+            List<CapturedFrame> frames = StackWalker
+                    .getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
+                    .walk(stream -> stream
+                            .limit(MAX_FRAMES)
+                            .map(frame -> new CapturedFrame(toCandidate(frame), safeType(frame)))
+                            .toList());
+            List<Candidate> candidates = new ArrayList<>();
+            for (CapturedFrame frame : frames) {
+                candidates.add(frame.candidate());
+            }
+            TargetChoice choice = pickTarget(candidates, screenClassName);
+            if (choice == null) {
+                return null;
+            }
+            Class<?> type = null;
+            for (CapturedFrame frame : frames) {
+                if (frame.candidate() != null
+                        && choice.trigger().className().equals(frame.candidate().className())) {
+                    type = frame.type();
+                    break;
+                }
+            }
+            return new CounterTarget(choice.trigger(), type, choice.kind());
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 反击目标选择结果（纯逻辑，可离线构造帧列表验证）。 */
+    public record TargetChoice(Trigger trigger, String kind) {
+    }
+
+    /**
+     * 纯函数：从候选帧里选反击目标。
+     *
+     * <p>规则：屏幕类的所有帧先跳过；取第一个第三方帧 = caller。若整条栈只有屏幕类
+     * （没有更外层第三方帧），退回屏幕类本身 = screen。
+     */
+    public static TargetChoice pickTarget(List<Candidate> frames, String screenClassName) {
+        if (frames == null) {
+            return null;
+        }
+        boolean skippedScreen = false;
+        Trigger screenSelf = null;
+        for (Candidate frame : frames) {
+            if (frame == null) {
+                continue;
+            }
+            boolean isScreenClass = screenClassName != null
+                    && screenClassName.equals(frame.className());
+            Trigger trigger = qualify(frame);
+            if (trigger == null) {
+                continue;
+            }
+            if (isScreenClass) {
+                skippedScreen = true;
+                if (screenSelf == null) {
+                    screenSelf = trigger;
+                }
+                continue;
+            }
+            return new TargetChoice(trigger, skippedScreen ? "caller" : "screen");
+        }
+        if (screenSelf != null) {
+            // 只有屏幕类本身可归因：目标仍是它，标 screen（不要凭空指向 unknown）。
+            return new TargetChoice(screenSelf, "screen");
+        }
+        return null;
     }
 
     private static Class<?> safeType(StackWalker.StackFrame frame) {

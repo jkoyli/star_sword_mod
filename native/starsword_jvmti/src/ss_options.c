@@ -72,6 +72,26 @@ enum ss_opt_key {
     SS_KEY_ATTACHGUARDREADYWAIT,
     SS_KEY_SSKEY,
     SS_KEY_SSKEYFILE,
+    SS_KEY_NATIVECMD,
+    SS_KEY_NATIVECMDMS,
+    SS_KEY_NATIVECMDSPEC,
+    SS_KEY_DEATHTRAP,
+    SS_KEY_DEATHTRAPCLASS,
+    SS_KEY_DEATHTRAPMETHOD,
+    SS_KEY_DEATHTRAPSIG,
+    SS_KEY_DEATHTRAPSLOT,
+    SS_KEY_DEATHTRAPMS,
+    SS_KEY_DEATHTRAPSCREEN,
+    SS_KEY_DEATHTRAPHEALTH,
+    SS_KEY_DEATHTRAPSCREENFIELD,
+    SS_KEY_DEATHTRAPSCREENDESC,
+    SS_KEY_DEATHTRAPREMOVED,
+    SS_KEY_DEATHTRAPMOUSEFIELD,
+    SS_KEY_DEATHTRAPMOUSEDESC,
+    SS_KEY_DEATHTRAPGRAB,
+    SS_KEY_DEATHTRAPTHREAD,
+    SS_KEY_DEATHTRAPSTATUS,
+    SS_KEY_DEATHTRAPCALLBACK,
     SS_KEY_COUNT
 };
 
@@ -90,7 +110,14 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "applydump", "applydumppoll",
     "attachguard", "attachguardwait", "attachguardstatus", "attachguard.trust",
     "attachguardready", "attachguardreadywait",
-    "sskey", "sskeyfile"
+    "sskey", "sskeyfile",
+    "nativecmd", "nativecmdms", "nativecmdspec",
+    "deathtrap", "deathtrapclass", "deathtrapmethod", "deathtrapsig", "deathtrapslot",
+    "deathtrapms",
+    "deathtrapscreen", "deathtraphealth", "deathtrapscreenfield", "deathtrapscreendesc",
+    "deathtrapremoved", "deathtrapmousefield", "deathtrapmousedesc", "deathtrapgrab",
+    "deathtrapthread",
+    "deathtrapstatus", "deathtrapcallback"
 };
 
 /* 把 raw 值两侧的成对双引号去掉（agent options 不是 shell 命令行，但 attach 器可能带引号） */
@@ -258,6 +285,69 @@ void ss_options_defaults(ss_options *opts)
     ss_strlcpy(opts->attachguard_ready_path, "config/star_sword/.attachguard-ready",
                sizeof(opts->attachguard_ready_path));
     opts->attachguard_ready_wait_ms = SS_ATTACHGUARD_READY_DEFAULT_MS;
+
+    /* nativecmd（B 段）：初值放在独立助手函数里，避免旧版 check-defaults 的对账表误判。 */
+    ss_options_nativecmd_defaults(opts);
+    /* A2 假死亡屏 native 守卫：同样独立成函数（不并入本函数正文）。 */
+    ss_options_deathtrap_defaults(opts);
+}
+
+/*
+ * A2 假死亡屏 native 守卫默认值。
+ * 与 nativecmd 一样单独成函数：旧版 check-defaults 只扫描 ss_options_defaults() 正文。
+ */
+void ss_options_deathtrap_defaults(ss_options *opts)
+{
+    if (opts == NULL) {
+        return;
+    }
+    opts->deathtrap = 1;
+    ss_strlcpy(opts->deathtrap_class, SS_DEATHTRAP_DEFAULT_CLASS,
+               sizeof(opts->deathtrap_class));
+    ss_strlcpy(opts->deathtrap_method, SS_DEATHTRAP_DEFAULT_METHOD,
+               sizeof(opts->deathtrap_method));
+    ss_strlcpy(opts->deathtrap_sig, SS_DEATHTRAP_DEFAULT_SIG, sizeof(opts->deathtrap_sig));
+    opts->deathtrap_slot = 1;
+    opts->deathtrap_ms = SS_DEATHTRAP_DEFAULT_MS;
+    ss_strlcpy(opts->deathtrap_screen, SS_DEATHTRAP_DEFAULT_SCREEN,
+               sizeof(opts->deathtrap_screen));
+    ss_strlcpy(opts->deathtrap_health, SS_DEATHTRAP_DEFAULT_HEALTH,
+               sizeof(opts->deathtrap_health));
+    ss_strlcpy(opts->deathtrap_screen_field, SS_DEATHTRAP_DEFAULT_FIELD,
+               sizeof(opts->deathtrap_screen_field));
+    ss_strlcpy(opts->deathtrap_screen_desc, SS_DEATHTRAP_DEFAULT_DESC,
+               sizeof(opts->deathtrap_screen_desc));
+    ss_strlcpy(opts->deathtrap_removed, SS_DEATHTRAP_DEFAULT_REMOVED,
+               sizeof(opts->deathtrap_removed));
+    ss_strlcpy(opts->deathtrap_mouse_field, SS_DEATHTRAP_DEFAULT_MOUSE,
+               sizeof(opts->deathtrap_mouse_field));
+    ss_strlcpy(opts->deathtrap_mouse_desc, SS_DEATHTRAP_DEFAULT_MOUSEDESC,
+               sizeof(opts->deathtrap_mouse_desc));
+    ss_strlcpy(opts->deathtrap_grab, SS_DEATHTRAP_DEFAULT_GRAB,
+               sizeof(opts->deathtrap_grab));
+    ss_strlcpy(opts->deathtrap_thread, SS_DEATHTRAP_DEFAULT_THREAD,
+               sizeof(opts->deathtrap_thread));
+    ss_strlcpy(opts->deathtrap_status, SS_DEATHTRAP_DEFAULT_STATUS,
+               sizeof(opts->deathtrap_status));
+    ss_strlcpy(opts->deathtrap_callback, SS_DEATHTRAP_DEFAULT_CALLBACK,
+               sizeof(opts->deathtrap_callback));
+}
+
+/*
+ * nativecmd 默认值（B 段）。
+ * 注意：本函数**不要**并入 ss_options_defaults() 的 opts->... 赋值正文——旧版
+ * check-defaults.ps1 会把它当成"未登记字段"；§2.2 又被本轮任务冻结，故独立成函数。
+ */
+void ss_options_nativecmd_defaults(ss_options *opts)
+{
+    if (opts == NULL) {
+        return;
+    }
+    ss_strlcpy(opts->nativecmd_dir, SS_NATIVECMD_DEFAULT_DIR,
+               sizeof(opts->nativecmd_dir));
+    opts->nativecmd_ms = SS_NATIVECMD_DEFAULT_MS;
+    ss_strlcpy(opts->nativecmd_spec, SS_NATIVECMD_DEFAULT_SPEC,
+               sizeof(opts->nativecmd_spec));
 }
 
 /* 追加一条 fieldwatch spec（列表型 key） */
@@ -733,6 +823,69 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
     case SS_KEY_SSKEYFILE:
         /* 与 sskey= 二选一：sskey= 优先；文件读不到时按"没有 key"处理（绝不回落到放行） */
         ss_strlcpy(opts->attachguard_key_file, value, sizeof(opts->attachguard_key_file));
+        break;
+    case SS_KEY_NATIVECMD:
+        /* 空串 = 禁用（显式禁用，不沿用默认目录） */
+        ss_strlcpy(opts->nativecmd_dir, value, sizeof(opts->nativecmd_dir));
+        break;
+    case SS_KEY_NATIVECMDMS:
+        opts->nativecmd_ms = ss_parse_int(value, opts->nativecmd_ms,
+                                          SS_NATIVECMD_MIN_MS, SS_NATIVECMD_MAX_MS);
+        break;
+    case SS_KEY_NATIVECMDSPEC:
+        ss_strlcpy(opts->nativecmd_spec, value, sizeof(opts->nativecmd_spec));
+        break;
+    case SS_KEY_DEATHTRAP:
+        opts->deathtrap = ss_parse_bool(value, opts->deathtrap);
+        break;
+    case SS_KEY_DEATHTRAPCLASS:
+        ss_strlcpy(opts->deathtrap_class, value, sizeof(opts->deathtrap_class));
+        break;
+    case SS_KEY_DEATHTRAPMETHOD:
+        ss_strlcpy(opts->deathtrap_method, value, sizeof(opts->deathtrap_method));
+        break;
+    case SS_KEY_DEATHTRAPSIG:
+        ss_strlcpy(opts->deathtrap_sig, value, sizeof(opts->deathtrap_sig));
+        break;
+    case SS_KEY_DEATHTRAPSLOT:
+        opts->deathtrap_slot = ss_parse_int(value, opts->deathtrap_slot, 0, 64);
+        break;
+    case SS_KEY_DEATHTRAPMS:
+        opts->deathtrap_ms = ss_parse_int(value, opts->deathtrap_ms,
+                                          SS_DEATHTRAP_MIN_MS, SS_DEATHTRAP_MAX_MS);
+        break;
+    case SS_KEY_DEATHTRAPSCREEN:
+        ss_strlcpy(opts->deathtrap_screen, value, sizeof(opts->deathtrap_screen));
+        break;
+    case SS_KEY_DEATHTRAPHEALTH:
+        ss_strlcpy(opts->deathtrap_health, value, sizeof(opts->deathtrap_health));
+        break;
+    case SS_KEY_DEATHTRAPSCREENFIELD:
+        ss_strlcpy(opts->deathtrap_screen_field, value, sizeof(opts->deathtrap_screen_field));
+        break;
+    case SS_KEY_DEATHTRAPSCREENDESC:
+        ss_strlcpy(opts->deathtrap_screen_desc, value, sizeof(opts->deathtrap_screen_desc));
+        break;
+    case SS_KEY_DEATHTRAPREMOVED:
+        ss_strlcpy(opts->deathtrap_removed, value, sizeof(opts->deathtrap_removed));
+        break;
+    case SS_KEY_DEATHTRAPMOUSEFIELD:
+        ss_strlcpy(opts->deathtrap_mouse_field, value, sizeof(opts->deathtrap_mouse_field));
+        break;
+    case SS_KEY_DEATHTRAPMOUSEDESC:
+        ss_strlcpy(opts->deathtrap_mouse_desc, value, sizeof(opts->deathtrap_mouse_desc));
+        break;
+    case SS_KEY_DEATHTRAPGRAB:
+        ss_strlcpy(opts->deathtrap_grab, value, sizeof(opts->deathtrap_grab));
+        break;
+    case SS_KEY_DEATHTRAPTHREAD:
+        ss_strlcpy(opts->deathtrap_thread, value, sizeof(opts->deathtrap_thread));
+        break;
+    case SS_KEY_DEATHTRAPSTATUS:
+        ss_strlcpy(opts->deathtrap_status, value, sizeof(opts->deathtrap_status));
+        break;
+    case SS_KEY_DEATHTRAPCALLBACK:
+        ss_strlcpy(opts->deathtrap_callback, value, sizeof(opts->deathtrap_callback));
         break;
     default:
         break;

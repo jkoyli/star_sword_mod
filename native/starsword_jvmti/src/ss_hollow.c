@@ -13,6 +13,7 @@
 #include "ss_hollow.h"
 #include "ss_hollowgen.h"
 #include "ss_log.h"
+#include "ss_restore.h"
 #include "ss_sha256.h"
 #include "ss_util.h"
 
@@ -1098,6 +1099,15 @@ int ss_hollow_lookup(jvmtiEnv *jvmti_env, JNIEnv *jni_env, jobject protection_do
     if (jvmti_env == NULL || slash_name == NULL) {
         return 0;
     }
+
+    /*
+     * B 段 nativecmd 的原字节抓取点：
+     * 本函数在 ClassFileLoadHook 里对**所有**非空名的类回调（replaced/name_null 除外），
+     * 且带着 jvmti_env/jni_env/原始 class_data。把抓取挂在这里，可以避免改动
+     * ss_hook.c（该文件由另一条流单独维护）。未 pending 时只是一次原子读，零开销。
+     */
+    ss_restore_capture_hook(jvmti_env, jni_env, NULL, slash_name,
+                            class_data, class_data_len);
 
     if (!s_inited) {
         return 0;

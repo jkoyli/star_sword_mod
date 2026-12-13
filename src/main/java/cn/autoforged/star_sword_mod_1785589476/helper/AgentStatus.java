@@ -689,7 +689,7 @@ public final class AgentStatus {
                 + (channelDetail.isEmpty() ? "" : "（" + channelDetail + "）"));
         EntryMode entry = reportedEntryMode == null ? EntryMode.UNKNOWN : reportedEntryMode;
         lines.add("进场方式: " + entry + (entryModeDetail.isEmpty() ? "" : "（" + entryModeDetail + "）"));
-        lines.add("deathtrap: " + DeathTrapStats.describe()
+        lines.add("deathtrap: " + DeathTrapStats.describe() + " " + DeathTrapGuardMode.describe()
                 + " accel=" + deathTrapAccelState());
         // 直接读 volatile 字段，不调用 failureReason()：后者会摸 AgentHooks / ContractProbe，
         // 那些桥在"一侧永不返回"的场景里正是可能阻塞的来源。最小快照只做无阻塞读取。
@@ -729,7 +729,7 @@ public final class AgentStatus {
                 + (entryModeDetail.isEmpty() ? "" : "（" + entryModeDetail + "）")
                 + (entryModeAt > 0 ? " @ " + format(entryModeAt) : ""));
         // 放在最前面：RCON 状态输出可能被单包截断，这一行必须稳定可见。
-        lines.add("deathtrap: " + DeathTrapStats.describe()
+        lines.add("deathtrap: " + DeathTrapStats.describe() + " " + DeathTrapGuardMode.describe()
                 + " accel=" + deathTrapAccelState());
         if (entry == EntryMode.RUNTIME_ATTACH) {
             // ⑩（attach 守卫）只会拦运行期 Agent_OnAttach；启动期走 Agent_OnLoad，守卫还不存在。

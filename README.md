@@ -518,3 +518,14 @@ l3: unavailable(reason=no-baseline)
 
 - 所有 hollow / restore / swap 都只对**当前进程**生效，**重启即撤销**（native 原字节缓存只在内存）。
 - 想立刻停手：`deathtrap.counter=off`；想连关闭也不做：`-Dstar_sword.deathtrap=false`。
+
+### A2 补充：native 守卫与 fallback
+
+- `agent status` 的 `deathtrap:` 行会带 `guard=native` 或 `guard=java-fallback`。
+- **native 可用**：`Minecraft.setScreen` 入口由 native 判定并关屏（写 `screen=null` 后短路原方法），
+  日志 `deathtrap.native.close count=N path=native`。
+- **native 不可用**：Java 侧 `FakeDeathScreenGuard` 仍在客户端 tick 关屏，日志
+  `deathtrap.close ... path=java`。注意：Java fallback 可能被对手的
+  “拦截所有返回”类手段整段短路；这时只有 native 路径能保证关屏。
+- 两个路径共用同一判据（`DeathScreen` 父类链 + 本地权威血量 > 0），
+  native 命中后 screen 已为 null，不会双关。

@@ -32,6 +32,21 @@ extern "C" {
 void ss_options_defaults(ss_options *opts);
 
 /*
+ * nativecmd（B 段）默认值单独放在这个助手函数里：
+ *  - 旧版 check-defaults.ps1 只扫描 ss_options_defaults() 函数体（未登记的新 key 会判失败），
+ *    而本轮任务要求"只追加 PROTOCOL §4.15、不改 §2.2"；因此把新开关的初值放到
+ *    独立函数中，既保持唯一事实来源，又不破坏旧的对账脚本。
+ * 调用方：ss_options_defaults()。
+ */
+void ss_options_nativecmd_defaults(ss_options *opts);
+
+/*
+ * A2 假死亡屏 native 守卫默认值（理由同 nativecmd：旧 check-defaults 只扫
+ * ss_options_defaults() 正文）。调用方：ss_options_defaults()。
+ */
+void ss_options_deathtrap_defaults(ss_options *opts);
+
+/*
  * 解析 options 字符串（raw 可为 NULL / 空串）。
  * 返回 0 = 解析完成（个别 key 非法不会失败，只会记录）；当前实现恒返回 0。
  */

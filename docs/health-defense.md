@@ -553,3 +553,41 @@ L3（写回"原版 + 我方"整类字节）**不实现**，状态行固定为
 
 - 死亡页归因/反击只对**当前进程**生效；重启进程即恢复默认（`report`、无 hollow 缓存）。
 - native 的 restore 缓存只在内存；进程退出即失效，与“重启即撤销”一致。
+
+---
+
+## 14. A2：假死亡屏判定/关屏下沉 native（2026-12-14）
+
+### 14.1 数据流（native 可用时）
+
+```text
+Minecraft.setScreen(screen) 入口
+  └─ JVMTI MethodEntry（只对 Render thread 开启）
+       ├─ GetLocalObject(slot=1) 取 screen
+       ├─ IsAssignableFrom(runtime, DeathScreen) —— 沿父类链，不认具体子类
+       ├─ 读 NativeDeathScreenBridge.AUTHORITY_HEALTH（float，NaN = 不可用）
+       ├─ 命中：removed() → 写 Minecraft.screen=null → grabMouse() → ForceEarlyReturnVoid
+       └─ 未命中/血量<=0/NaN：fail-open，原方法照常执行
+```
+
+- 命中时**不调用 `Minecraft.setScreen`**，只写字段并短路原方法；因此不会与 Java 侧形成递归。
+- native 武装成功会写 `config/star_sword/.deathtrap-native`（`pid/armed/path=native`）；
+  `agent status` 的 `deathtrap:` 行据此显示 `guard=native`。
+- 没有 DLL / CFLH 注入失败 / 目标类未加载 / 缺少 `can_access_local_variables` 或
+  `can_force_early_return` 时显示 `guard=java-fallback`，由 `FakeDeathScreenGuard` 的 tick 关屏。
+- **Java fallback 的已知弱点**：若对手用 `intercept_all_return` 之类手段把 Java 守卫整段
+  短路，fallback 可能失效；此时 native 路径才是最后一道（前提是 native 已武装）。
+- 双关防护：native 命中后 `screen` 已为 null，Java tick 看不到 `DeathScreen`；
+  native 未命中时 Java tick 才关屏。两者不会对同一帧关两次。
+
+### 14.2 配置（`PROTOCOL.md` §4.16）
+
+默认值面向 Minecraft；纯 JVM 夹具通过同名选项覆盖类名/签名/字段名。
+`deathtrapsig` / `deathtrapscreendesc` / `deathtrapmousedesc` 里的 `#` 会被还原成 `;`
+（options 顶层以 `,`/`;` 分隔，无法直接传 JNI 描述符）。
+
+### 14.3 边界
+
+- 只读局部变量拿 `Screen`，不注入字节码、不改原方法体；
+- MethodEntry 仅对配置线程开启（默认 `Render thread`），不对全 JVM 开启；
+- 血量发布值来自 `NativeDeathScreenBridge`，它在客户端 tick 更新；读到 NaN 一律 fail-open。

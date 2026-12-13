@@ -55,6 +55,8 @@ public final class FakeDeathScreenGuard {
         if (player == null) {
             return;
         }
+        // A2：把本地权威血量发布给 native（NaN = 不可用 = native fail-open）。
+        NativeDeathScreenBridge.update(mc);
         boolean deathScreen = mc.screen instanceof DeathScreen;
         float authority = authorityHealth(player);
         if (!DeathTrapPolicy.isFakeDeathScreen(deathScreen, authority)) {
@@ -67,7 +69,7 @@ public final class FakeDeathScreenGuard {
         switch (action) {
             case CLOSE -> {
                 ClientScreenBypass.hardClose(mc, true);
-                ModLog.defense("deathtrap.close count=" + GATE.closes() + " reason=normal"
+                ModLog.defense("deathtrap.close count=" + GATE.closes() + " reason=normal path=java"
                         + " class=" + runtimeClass + " hp=" + authority
                         + " detected=" + GATE.detected(), null, "");
                 if (DeathTrapPolicy.yieldEnabled()
@@ -90,7 +92,7 @@ public final class FakeDeathScreenGuard {
                 if (now - lastRateLimitedLogMs >= DeathTrapPolicy.closeIntervalMs()) {
                     lastRateLimitedLogMs = now;
                     ModLog.defense("deathtrap.close count=" + GATE.closes()
-                            + " reason=rate-limited class=" + runtimeClass
+                            + " reason=rate-limited path=java class=" + runtimeClass
                             + " hp=" + authority + " detected=" + GATE.detected(), null, "");
                 }
                 report(mc, false);
@@ -116,28 +118,51 @@ public final class FakeDeathScreenGuard {
         if (!DeathTrapPolicy.isFakeDeathScreen(true, authority)) {
             return;
         }
-        DeathTrapAttribution.Captured captured = DeathTrapAttribution.captureTrigger();
-        if (captured == null) {
-            ModLog.defense("deathtrap.trigger unknown screen=" + screen.getClass().getName()
-                    + " hp=" + authority, null, "");
+        attributeAndCounter(screen, authority, "java");
+    }
+
+    /**
+     * native 命中并关屏后的回调（A3 衔接）：不再关屏，只做归因/反击。
+     *
+     * <p>native 在 MethodEntry 短路原方法后，Java 的 Mixin HEAD 不会执行；但调用栈仍在
+     * {@code setScreen} 及其调用者上，所以这里归因与 Java 路径等价。
+     */
+    public static void onNativeClose(Screen screen) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || screen == null) {
             return;
         }
-        DeathTrapAttribution.Trigger trigger = captured.trigger();
+        LocalPlayer player = mc.player;
+        float authority = authorityHealth(player);
+        attributeAndCounter(screen, authority, "native");
+    }
+
+    private static void attributeAndCounter(Screen screen, float authority, String path) {
+        DeathTrapAttribution.CounterTarget target =
+                DeathTrapAttribution.captureCounterTarget(screen.getClass().getName());
+        if (target == null) {
+            ModLog.defense("deathtrap.trigger unknown screen=" + screen.getClass().getName()
+                    + " hp=" + authority + " path=" + path, null, "");
+            return;
+        }
+        DeathTrapAttribution.Trigger trigger = target.trigger();
         ModLog.defense("deathtrap.trigger " + DeathTrapAttribution.describe(trigger)
-                + " screen=" + screen.getClass().getName() + " hp=" + authority, null, "");
+                + " screen=" + screen.getClass().getName()
+                + " counter.target=" + target.kind()
+                + " hp=" + authority + " path=" + path, null, "");
 
         DeathTrapCounter.Mode mode = DeathTrapPolicy.counterMode();
         if (mode == DeathTrapCounter.Mode.OFF || mode == DeathTrapCounter.Mode.REPORT) {
             return; // 默认 report：先把归因收集齐，不写任何字节
         }
-        applyCounter(captured, trigger, authority);
+        applyCounter(target, trigger, authority);
     }
 
-    /** {@code counter=hollow}：只打空 A2 归因到的那个类。 */
-    private static void applyCounter(DeathTrapAttribution.Captured captured,
+    /** {@code counter=hollow}：只打空 A2 归因到的那个类（screen 本身或它的调用者）。 */
+    private static void applyCounter(DeathTrapAttribution.CounterTarget target,
                                      DeathTrapAttribution.Trigger trigger,
                                      float authority) {
-        Class<?> type = captured.type();
+        Class<?> type = target.type();
         String className = trigger.className();
         if (type == null || !type.getName().equals(className)) {
             ModLog.defense("deathtrap.counter.refuse class=" + className
@@ -180,6 +205,7 @@ public final class FakeDeathScreenGuard {
         }
         ModLog.defense("deathtrap.counter class=" + className
                 + " source=" + actualSource
+                + " counter.target=" + target.kind()
                 + " ok=" + (job > 0 ? 1 : 0)
                 + " job=" + job
                 + " hp=" + authority

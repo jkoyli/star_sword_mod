@@ -1265,3 +1265,38 @@ Java 侧 `/starsword dispatch status` 读它显示 `持久化: classes=... jars=
 - dump 导出产物（§4.3）是**只增不改**的离线输入：`dump-index.tsv` 只追加，`.class`/sidecar
   允许被同类的后续 retransform 导出覆盖（索引保留全部历史，最后一次覆盖为最新字节）；
 - 该协议面向本仓库内部工具，不承诺跨项目兼容。
+
+
+## 4.16 A2 假死亡屏 native 守卫（2026-12-14）
+
+> 本节是新增 options 的契约；§2.2 的历史表未改动（`check-defaults.ps1` 的核对表因此不把这些
+> key 计入，默认值同源由 `ss_options_deathtrap_defaults()` 与本节保证）。
+
+| key（小写） | 默认 | 说明 |
+| --- | --- | --- |
+| `deathtrap` | `1` | 总开关；0 = 不做 native 判定（Java fallback） |
+| `deathtrapclass` | `net.minecraft.client.Minecraft` | 目标类（点号） |
+| `deathtrapmethod` | `setScreen` | 目标方法名 |
+| `deathtrapsig` | `(Lnet/minecraft/client/gui/screens/Screen;)V` | 方法签名；可含 `#` = `;` |
+| `deathtrapslot` | `1` | `screen` 参数的局部变量槽（实例方法 0=this） |
+| `deathtrapscreen` | `net.minecraft.client.gui.screens.DeathScreen` | 判定基类；用父类链匹配，不认子类 |
+| `deathtraphealth` | `cn...client.NativeDeathScreenBridge:AUTHORITY_HEALTH` | `<点号类>:<静态 float 字段>`；NaN = fail-open |
+| `deathtrapscreenfield` | `f_91080_/screen` | `Minecraft.screen` 字段候选（`/` 分隔） |
+| `deathtrapscreendesc` | `Lnet/minecraft/client/gui/screens/Screen;` | 该字段的 JNI 描述符（`#` = `;`） |
+| `deathtrapremoved` | `m_7856_/removed` | 旧屏 `removed()` 候选 |
+| `deathtrapmousefield` | `f_91067_/mouseHandler` | `mouseHandler` 字段候选 |
+| `deathtrapmousedesc` | `Lnet/minecraft/client/MouseHandler;` | 该字段的 JNI 描述符（`#` = `;`） |
+| `deathtrapgrab` | `m_91536_/grabMouse` | `grabMouse()` 候选 |
+| `deathtrapthread` | `Render thread` | 只在这个线程开启 METHOD_ENTRY |
+| `deathtrapms` | `200` | 等待目标类/线程的就绪轮询周期（`10..5000`） |
+| `deathtrapstatus` | `config/star_sword/.deathtrap-native` | 状态文件（Java 读它显示 `guard=native`） |
+
+事件（日志）：
+- `deathtrap.native.start` / `deathtrap.native.armed`：初始化与武装结果；
+- `deathtrap.native.close count=N hp=.. path=native removed=0/1 early=0/1 err=N`：命中并关屏；
+- `deathtrap.native.failopen reason=local-unavailable|health-dead-or-unavailable|no-instance-or-field action=allow`：fail-open（限频）；
+- `deathtrap.native.done armed=.. seen=.. closes=.. failopen=..`：VMDeath 汇总；
+- 状态文件：`pid=<pid>\narmed=<0|1>\npath=native\nreason=<..>\ncloses=<n>\n`（原子性不保证，读者按行解析）。
+
+离线验证：`native/starsword_jvmti/selftest/deathtrap/run-deathtrap-selftest.ps1`（纯 JVM 夹具，
+覆盖命中/真死放行/血量不可读 fail-open）。
