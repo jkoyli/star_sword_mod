@@ -1,6 +1,6 @@
 # 文档索引
 
-> 更新：2026-12-11 · 当前版本：**2.3.30**（`gradle.properties` 的 `mod_version`）
+> 更新：2026-12-13 · 当前版本：**2.4.0**（`gradle.properties` 的 `mod_version`）
 > 约定：**新会话先读「入口」**；`archive/` 只读；文档里写死的数字（版本/大小/项数）以代码与 `gradle.properties` 为准。
 
 ## 1. 入口（先读）
@@ -17,6 +17,7 @@
 | [`jvmti-native.md`](jvmti-native.md) | JVMTI + native 三件套的架构、契约、自测与真机验收 | 2.3.30 | ✅ 当前（2026-12-11 同步） |
 | [`e6-env-premain-deployment.md`](e6-env-premain-deployment.md) | `JAVA_TOOL_OPTIONS` env premain 部署（Phase 2 分发路线） | 2.3.30 | ✅ 当前 |
 | [`sever-commands.md`](sever-commands.md) | 断根（RootSever）指令 / 开关速查 + 验收流程 | 2.3.27 起（含 2.3.30） | ✅ 当前 |
+| [`dispatch.md`](dispatch.md) | 管理员定向处置（dispatch）：点名/确认门、hollow、native CFLH、容器交换与边界 | 2.4.0（2026-12-13） | ✅ 当前 |
 | [`../native/README.md`](../native/README.md) | native/ 三件套总览与一键回归 | 2.3.30 | ✅ 当前 |
 
 ## 3. 主题说明
@@ -24,6 +25,8 @@
 | 文档 | 用途 | 适用版本 | 状态 |
 | --- | --- | --- | --- |
 | [`health-defense.md`](health-defense.md) | 血量接管 + 死亡语义解耦的分层实现（读/写/发包/存档） | 2.3.30 | ✅ 当前（含 native 通道入口） |
+| [`exitblock-takeover.md`](exitblock-takeover.md) | `exitblock=block` 的关停接管 vs 放行语义、窗口关闭路径的期望行为、fail-open | 2.3.30（2026-12-13） | ✅ 当前 |
+| [`l3-decision.md`](l3-decision.md) | **L3 不实现（C）**：原版字节不可得的实验证据、真实 redefine 试写、替代组合（L2 + S3′ + attachguard） | 2.3.30（2026-12-13） | ✅ 当前 |
 | [`attack-handover.md`](attack-handover.md) | 攻击侧交接：代码地图、调用链、开关总表、硬契约、已知缺陷 | 2.3.18 起滚更至 2.3.30 | ✅ 当前 |
 | [`defense-worklog.md`](defense-worklog.md) | 防御侧改动台账（注入自检→权威血量→死亡语义→防移除 E0–E6） | 2.1.0 → 2.3.30 | ✅ 当前 |
 | [`attack-switch-fixes.md`](attack-switch-fixes.md) | 攻击开关「组合互相打架」的逐条修法 | 2.3.12 → 2.3.18（含 2.3.25 修订） | ✅ 参考 |

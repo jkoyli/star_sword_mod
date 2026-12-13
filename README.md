@@ -9,8 +9,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 当前版本 | **2.3.30**（`gradle.properties` 的 `mod_version`） |
-| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.3.30.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.3.30.JAR)（内嵌 native DLL 0.4.0-e6） |
+| 当前版本 | **2.4.0**（`gradle.properties` 的 `mod_version`） |
+| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.4.0.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.0.JAR)（内嵌 native DLL，含 native CFLH） |
 | 运行环境 | Minecraft 1.20.1 · Forge 47.x · JDK 17 |
 | 构建 | Gradle 8.14.x（wrapper 已带）+ JDK 17 |
 | 许可 | All Rights Reserved（见 [许可与声明](#许可与声明)） |
@@ -43,7 +43,29 @@
 | --- | --- | --- |
 | Mixin | 默认 | 编译期织入，失败可见 |
 | Java agent | 默认开（`bridge`） | 从独立进程 attach，方法层注入；可 `-PssAgent=0` 关闭 |
-| JVMTI + native | 可选分发 | 0.4.0-e6，内嵌于 2.3.30 的 dist 包；三件套见 [`native/README.md`](native/README.md) |
+| JVMTI + native | 可选分发 | 内嵌于 2.4.0 的 dist 包（含 native CFLH）；三件套见 [`native/README.md`](native/README.md) |
+
+#### 让启动期生效（推荐）
+
+运行期 attach 只能当兜底：一旦上了 attach 守卫（⑩），**启动期是唯一可靠入口**。三步：
+
+```powershell
+# 1) 生成启动参数（只打印，不写文件；路径按实际安装位置计算并校验存在）
+powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge-client
+powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge-server -GameDir C:\mcv\server
+
+# 2) 把输出的两行粘进启动参数：
+#    服务端 -> <gameDir>/user_jvm_args.txt（一行一个参数）
+#    客户端 -> 启动器的 JVM 参数框（HMCL/PCL 可用 -GameDir 指定游戏目录）
+
+# 3) 重启后 /starsword agent status 应显示 进场方式: STARTUP_AGENTPATH / STARTUP_JAVAAGENT
+```
+
+参数串由 Java 侧单点生成（`NativeChannel`），脚本不另写一套格式；档 5（进程内自附加）才需要
+`-Djdk.attach.allowAttachSelf=true`（`-IncludeSelfAttach` 才输出，默认注释）。
+启动期 `-javaagent` 默认 `watchdog=0`：premain 的修复线程会在 mod 加载期 retransform，
+实测会打挂 Forge EventBus（详见 docs §5.10 的说明）。细节与 EntryMode 全表见
+[`docs/jvmti-native.md`](docs/jvmti-native.md) §5.10。
 
 ### 视觉与交互
 
@@ -53,7 +75,7 @@
 ## 安装
 
 1. Minecraft **1.20.1** + **Forge 47.x**，装 **JDK 17**；
-2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.3.30.JAR`，放进 `mods/`；
+2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.4.0.JAR`，放进 `mods/`；
 3. 客户端与服务端都要装（单人游戏只需客户端）；
 4. 断根相关命令与开关见 [`docs/sever-commands.md`](docs/sever-commands.md)。
 
@@ -64,6 +86,11 @@
 直接调用 `gradlew` 时请先设置 `JAVA_HOME`，或在 `gradle.properties` 里取消注释 `org.gradle.java.home`。
 
 ```powershell
+# 标准离线构建入口（已验证；-x createMinecraftArtifacts 表示复用已就绪的 MC 工件）
+.\gradlew.bat compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+.\gradlew.bat jar reobfJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+# 产物：build/libs/star_sword_mod-<ver>.jar（reobf，生产命名空间）
+
 # 开发包：build/libs/star_sword_mod-<ver>.jar
 .\build.ps1 clean build
 
@@ -73,6 +100,10 @@
 # 发布包：dist/star_sword_mod-<ver>.JAR + .sha256（自动注入 native DLL）
 .\gradlew.bat distJar -PssNativeLib=native\starsword_jvmti\build-e6\starsword_jvmti.dll
 ```
+
+> **构建入口以这两条为准**：`compileJava` 只验编译；`jar reobfJar` 才出可安装产物。
+> 不要再用 `javac` + 手工 `jar` 拼接来"绕环境"；若标准命令失败，按真实报错记录为环境缺口。
+> （`gradle/local-maven` 只放 `offline-pins.gradle` 自动补的公开 artifact，不手工塞来路不明的包。）
 
 > `maven.neoforged.net` 不通的网络下，`gradle/offline-pins.gradle` 会自动生效：它固定依赖版本并
 > 从 `gradle/local-maven/` 补少量缺失 artifact；能正常联网时行为不变。
@@ -110,14 +141,34 @@
 | --- | --- | --- |
 | attach 器 | 145 | `cmd /c tools\jvmti-attach\build.cmd` |
 | PatchTool | 1935 | `powershell -ExecutionPolicy Bypass -File native\patch\selftest.ps1` |
-| native selfcheck | 548 | `powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1` |
+| native selfcheck | 591 | `powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1` |
 | M0/M2/dump/check/jniops | 19/40/24/11/66 | `native\starsword_jvmti\selftest\run-*-selftest.ps1` |
 | watchdog / verify / invariant | 92 / 77 / 153 | 同名 `run-*-selftest.ps1` |
 | E6 字段写闸门 / 冗余触发 | 14 / 9 | `run-fieldwatch-selftest.ps1`、`run-ticktrigger-selftest.ps1` |
 | E0 存在性 / E1 分型 / E5 客户端 | 36 / 36 / 19 | `javac` + `java` 直接跑 `tools/*Test.java` |
+| exitblock（JVM 退出调用） | 62 | `javac ... tools/ExitBlockTest.java` → `java -cp build/tools-test ExitBlockTest` |
+| attachguard（附加守卫判据） | 138 | `javac ... tools/AttachGuardSimTest.java` → `java -cp build/tools-test AttachGuardSimTest` |
+| attachguard 联调（真 JVM attach + 就绪文件） | 99 | `native\starsword_jvmti\selftest\run-attachguard-selftest.ps1` |
+| 信任锚点（⓪） | 26 | `java -cp "build\tools-test;agent\build\classes\java\main" TrustAnchorTest` |
+| 启动完整性（⓪） | 40 | `java -cp "build\tools-test;agent\build\classes\java\main" StartupIntegrityTest` |
+| S3′ 候选集/归属 | 43 | `java -cp build\tools-test-s3 TransformerInventoryTest` |
+| S3′ 可逆隔离规则/补丁 | 92 | `java -cp build\tools-test-s3 S3QuarantineTest` |
+| S3′ 任务 0 fixture（B 可行性） | — | `powershell -ExecutionPolicy Bypass -File tools\s3-fixture\run-task0.ps1` |
+| L3 关闭路径（状态 + 不执行） | 27（带 MC classpath 28） | `javac -encoding UTF-8 -d build\tools-l3 -cp "build\classes\java\main;agent\build\classes\java\main" tools\L3GateTest.java` → `java -cp "build\tools-l3;build\classes\java\main;agent\build\classes\java\main" L3GateTest` |
+| L3 基线结构证据（为何不可行） | 11 | 同上编译 `tools\L3BaselineTest.java` → `java ... L3BaselineTest` |
+| Mixin 覆盖自检（登记缺口） | 109 | `javac -encoding UTF-8 -d build\tools-test tools\MixinCoverageTest.java` → `java -cp build\tools-test MixinCoverageTest`（任何 `tools\mc-client-verify.ps1` 启动前也会先跑它） |
 
 完整清单与真机验收项见 [`docs/handover-jvmti-native.md`](docs/handover-jvmti-native.md) §1 与
 [`native/README.md`](native/README.md)。
+
+真机 watchdog 验收（默认**逐场景串行 + 每场景重启服务端**，单场景失败不中止其余场景）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\mc-watchdog-verify.ps1 -Scenario all `
+  -NativeLib native\starsword_jvmti\build-snap\starsword_jvmti.dll
+# s8（S3′ 可逆隔离）需要含 applydump 的 DLL；dryrun 用 -S3Mode dryrun
+# 旧的同进程批量模式只用于冒烟（小内存机器可能 OOM）：加 -Fast
+```
 
 ## 已知限制（明确取舍）
 
@@ -127,6 +178,270 @@
 3. **强制复活不补偿已发生的副作用**（聊天消息、统计、任务状态等）。
 4. **2.3.25–2.3.27 的移除修复只有编译 + 离线自测**，尚未实机复测；2.3.30 的 E5/E6 同样是离线验证。
 5. **S9「目标 Boss 无限复制」仍未解**：源头已定位，停 tick 顺序待真机验证。
+
+## 关于 JVM 退出调用（exitblock）
+
+**默认档是 `scan`：只读。** 类加载时把"含 `exit`/`halt` 调用点"的类名与位置记进日志
+（`exitblock.scan class=…`），**一个字节都不改写**，状态行显示
+`scan（只读：命中 N 类/M 个调用点，改写 0 类）`。
+
+三档的区别（默认 `scan`）：
+
+| 档位 | 写字节？ | 行为 |
+| --- | --- | --- |
+| `scan`（默认） | **否** | 只记录"谁含退出调用点、在哪个方法/偏移" |
+| `log` | 是 | 改写调用点到我方桥接；桥接记录后**照常执行**原退出（行为不变，但字节变了） |
+| `block` | 是 | 改写调用点；关窗/退出路径**接管关停**（保存世界→停服务器→正常退出），其它路径记录 WARN 后**不执行**原退出 |
+| `off` | 否 | panic：不注册变换器 |
+
+只有显式设置 `exitblock=log` / `block` 时才改字节；MC/Forge/JDK 自己的退出路径一个字节都不改。
+被处理的是**启动 classpath 之外**的模组类；我方包与 `exitblock.allow=` 显式列出的测试夹具豁免。
+
+发现误伤怎么办（三步）：
+
+1. 先看现场：`grep exitblock logs/starsword-agent.log`（或服务器日志里的
+   `[ss-agent] exitblock.*`）与 `/starsword agent status` 的 `exitblock:` 行，
+   确认是哪个类/方法触发的。
+2. 把档位改回 `scan`（只读、零改写）或 `off`（完全不动）：
+   `-javaagent:<agent.jar>=...,exitblock=scan`，或 panic 一行
+   `-Dstar_sword.exitblock=off`；已改写的类会在下一次命中时立即放行，不需要重启也可以恢复行为。
+3. 记录模组名 + 日志行反馈；需要长期豁免时把它的包前缀加进 `exitblock.allow=`。
+
+### `exitblock=block` 时关窗会发生什么
+
+**会先保存世界、再正常退出，不是硬杀。** 当被中和的 `Runtime.halt` 来自关窗/退出路径
+（渲染线程 + 原版 `Minecraft.close`/`destroy` 阶段）时，本模组会**接管关停**：
+
+1. 调用原版 `IntegratedServer.halt(true)`：服务器线程把玩家/区块落盘并结束；
+2. 记 `exitblock.takeover shutdown=clean ok=1 tookMs=…`；
+3. 由我方类 `System.exit(0)` 正常退出（退出码 0），不再出现
+   "GLFW 已销毁、Server thread 仍在 tick" 的竞态。
+
+若接管异常或超过 30s，记 `exitblock.takeover shutdown=failed` 并**放行原始 halt**
+（fail-open，不会停在半关闭）。业务代码里（非关窗路径）的 halt 仍然是"中和 + 日志"，
+行为不变。反向验证：`-Dstar_sword.exitblock.takeoverFail=true` 强制失败。
+详见 [`docs/exitblock-takeover.md`](docs/exitblock-takeover.md)。
+
+> 关服安全是硬前提：`block` 发布前必须验证"正常 stop 服务器"仍然成功。
+
+## 关于运行期附加守卫（attachguard）
+
+**默认档是 `audit`：只审计，不拒绝。** native 只在一处 inline hook
+（`instrument.dll!Agent_OnAttach`）上工作；`block` 必须显式开启，绝不能默认拒绝。
+
+状态行（`/starsword agent status`）原样输出：
+
+```text
+attachguard: block armed (native mode=block target=Agent_OnAttach); covers=java-agent only; native loadAgentPath/-agentpath NOT covered
+```
+
+请求 block 但就绪文件没到/超时（详情见下面"启动期 `-agentpath` + block"）：
+
+```text
+attachguard: block requested -> audit degraded(ready-timeout); covers=java-agent only; ...
+```
+
+四档：
+
+| 档位 | 行为 |
+| --- | --- |
+| `audit`（默认） | 装 hook、记录每次 attach，**永远放行** |
+| `log` | 识别并记录，未豁免的也放行（`attachguard.pass reason=untrusted(dryrun)`） |
+| `block` | 未豁免（`sskey` 与 trust 路径都未命中）→ 返回非 0，attach 侧看到真实失败；`attachguard.blocked` |
+| `off` | panic：不装 hook（`-Dstar_sword.attachguard=off` 一行生效） |
+
+**怎么关**：把 `attachguard=off` 写进 `config/star_sword/agent.properties` 的 native
+options，或加 `-Dstar_sword.attachguard=off`（重启生效；命令行 `-D` 命中时 native 也会
+强制 off，不拦截）。也可以只降到 `audit`/`log`。
+
+**豁免（`block` 下谁能过）**：`sskey` 命中 **或** 路径在
+`config/star_sword/trust.jsonl` 里。Java 启动时把 trust 归一化成
+`config/star_sword/.trust-cache.tsv`（`<sha256>\t<规范化绝对路径>`），native 只按**路径**
+匹配、不算 SHA；SHA 不一致由 Java 侧异步记 `attachguard.trust.changed`，**只告警、不回滚**。
+所以 native 的路径匹配是**防误伤，不是防伪造**（复制一个同名 jar 到同一路径即可命中）。
+TSV 缺失/为空/读失败 ⇒ trust 不可用，只剩 `sskey`；**绝不因此默认拒绝**。
+
+**武装前自检**：native 会先用同一套判据跑我方 helper / trust 路径的模拟调用；任一
+"应当豁免却没豁免" ⇒ **不武装**，日志 `attachguard.selfcheck.fail`、状态
+`armed=0 reason=selfcheck-fail:…`。block 档在**启动期**如果还没有 key/trust/就绪文件，
+不会直接"不武装"，而是先按 `audit` 装 hook 等 Java 写就绪文件（见下一节）；超时保持 audit
+并记 `attachguard.degraded reason=ready-timeout`——**不拒绝（fail-open）**。
+
+### 被 `block` 拦了怎么办（三步，约 5 秒）
+
+`block` 不放宽、不设"转正门"；误伤的唯一处置是**把那个 jar 的精确路径加进 trust**。
+每次拒绝都会自动产出一行可直接粘贴的候选：
+
+1. **看候选**：`logs/attach-rejected.jsonl`（每行一个扁平 JSON，字段与 `trust.jsonl` 同名）。
+   native 的拒绝日志也带 `candidate=logs/attach-rejected.jsonl`。
+   ```json
+   {"ts":"2026-12-12T13:20:00Z","path":"c:/.../x.jar","sha256":"<64 hex>","note":"rejected by attachguard","addedBy":"attachguard"}
+   ```
+   也可以主动列出所有可能是 Java agent 的 jar（`Agent-Class`/`Premain-Class` 清单键 +
+   启动参数里的 `-javaagent`），含 SHA / 是否在 trust / 是否出现过 attach 事件：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\trust-report.ps1 -Root C:\mcv\server -Agents
+   ```
+2. **粘贴**：把候选行原样追加到 `config/star_sword/trust.jsonl`（人工复核；工具**不自动信任**）。
+3. **重启**：trust TSV 在武装时读一次。
+
+> 我们不会因为误伤而放宽默认：默认仍是 `audit`；要严格就显式开 `block`，代价就是上面三步。
+> **不引入 `attachguard.blockack`**（已否决）：不做"先拒绝、再二次确认转正"的门；`block`
+> 就是拒绝，豁免只有 `sskey` 与 `trust.jsonl` 两个来源。
+
+### 启动期 `-agentpath` + `block`（就绪文件 + 延迟武装）
+
+`-agentpath` 的 native 比 Java premain 更早武装，旧行为会因 trust/sskey 还没写而"不武装"。
+现在：
+
+1. Java 在 **TSV 写好 + sskey 生成 + 自检通过**后原子写
+   `config/star_sword/.attachguard-ready`（`ts=<ms>` / `key=<sskey>` / `mode=<block|audit>`）；
+2. native 先按 `audit` 装 hook，每 200ms 轮询就绪文件（默认上限 10s）；
+3. 读到 `mode=block` 且 ts 不早于本进程启动、自检通过 ⇒ **提升为 block**（同一个 hook，
+   不重装），日志 `attachguard.promoted mode=block source=ready-file`；
+4. 缺失 / skew / 超时 / `mode=audit` ⇒ **保持 audit**，日志 `attachguard.degraded`，
+   不拒绝、不崩。panic 仍有效（`-Dstar_sword.attachguard=off` 不装 hook）。
+
+验证是否真的提升：状态行出现 `block armed (native mode=block ...)`，日志出现
+`attachguard.promoted mode=block source=ready-file`，且外来 attach 得到非 0 失败 + `attachguard.blocked`。
+注意：生产组合建议 `-agentpath` 与 `-javaagent` 一起用（就绪文件由 premain 尽早写出）；
+只有 `-agentpath` 时，Java agent 要等模组加载后才运行期附加，可能超过 10s 就绪窗口。
+
+**它能挡什么 / 挡不了什么（明确写清）**：
+
+- **覆盖范围 = 仅 Java agent 入口**：`covers=java-agent only;
+  native loadAgentPath/-agentpath NOT covered`（状态行原样显示）。不要把它当成"防 native 注入"。
+- 能做的：按豁免判据**拒绝**通过 `instrument.dll!Agent_OnAttach` 进来的运行期
+  **Java agent jar**（`loadAgent` / 运行期 `-javaagent`）。
+- **挡不了进程注入**：`WriteProcessMemory` + `CreateRemoteThread` / APC / 映射注入
+  完全不经过这个入口；本模组没有、也不会做注入 API 守卫（见设计文档 §6.4）。
+- **挡不了运行期 native 库附加**：`loadAgentPath` / `loadAgentLibrary` 由 AttachListener
+  直接对**目标 DLL** 调 `Agent_OnAttach`，不经过 `instrument.dll`；`tools/jvmti-attach --lib`
+  在 block 档下仍会成功，这是**已知未覆盖**。
+- **`sskey` 不是安全边界**：凭据写在"仅本用户可读"的临时文件里，同一个 OS 用户能读就能伪造。
+  它只用来**防止我方自己的 helper / reclaim 被自己的守卫误伤**，不防人类 attacker。
+- **block 的兼容性代价**：其它模组如果在运行期 `loadAgent` 自己的 agent jar，会被 block
+  拒绝（实测 third-party `fe_agent*.jar` 被拒会导致该模组 compat 初始化失败）。开 block
+  前必须把这些 jar 的路径加入 `trust.jsonl`，或保持 `audit`/`log`。
+
+发现误伤（比如某模组自己的 attach 被拒/被记）：先看 `attachguard.audit` 行的
+`options=`、`trust=` 与 `attachguard.blocked`；把 `attachguard=off` 写进配置或加
+`-Dstar_sword.attachguard=off` 即可关掉（重启生效），不需要卸载模组。
+
+### 启动完整性 / 信任锚点（⓪，只读 + 判定）
+
+跑一次 `/starsword agent status`，看这三行：
+
+```text
+启动完整性: 洁净（unknownAtSnapshot=0, manifest=done jars=13）
+s3: mode=dryrun dryrun windows=0 max=2/h window=60s（默认 dryrun：只记录"将会隔离谁"，零补丁；enforce 需显式开启）
+闭环指标: s3.isolation=0 s3.readd=0 s3.restore=0 s3.flapping=0 s3.effective=0 l2.rollback=0 l2.effective=0 reclaim.call=0
+```
+
+- **`trust.jsonl` 是唯一 allowlist**：`config/star_sword/trust.jsonl`，每行路径 + SHA-256。
+  空模板 = 没有可信条目（不是"全信任"）；**不自动信任首次见到的 jar**。
+  路径命中但哈希变了 = 不信任；文件缺失/坏行 = 整份 `UNKNOWN`，绝不部分信任。
+- **不洁净启动**只表示"快照时已有未知来源 transformer"，因此 S3′ 不可用；
+  **L0/L1/L2 照常工作**。默认 `observe`，`refuse` 必须显式 opt-in（且只在启动期、清单完成后）。
+- 运维报告：`powershell -ExecutionPolicy Bypass -File tools\trust-report.ps1`（三张表 +
+  候选行，只打印、不写文件）。完整说明见 [`agent/README.md`](agent/README.md) §⓪。
+
+### S3′ 可逆隔离（默认 dryrun，用户可见）
+
+S3′ 是 L2/reclaim 的**减压器**，不是惩罚手段：当 L0 报"语义被替换"或 watchdog 报 tamper，
+且攻击来源是 `UNKNOWN` 的 transformer 类时，它会**临时**把该 transformer 的
+`transform(...)` 方法体改成 `return null`，窗口到期或攻击停止后**自动还原**。
+
+| 档位 | 行为 |
+| --- | --- |
+| `dryrun`（**默认**） | 只枚举候选、只写 `s3.inventory`/`s3.candidate` 与"将会隔离谁"，**零补丁** |
+| `audit` | 允许隔离/还原，但不执行任何升级动作 |
+| `enforce` | 隔离/还原 + 按 `s3.escalate` 升级（默认 `off`） |
+| `off` | panic：立即停止并还原窗口内所有补丁 |
+
+开启方式（写进 `config/star_sword/agent.properties`，或加 `-D`，重启生效）：
+
+```properties
+s3=enforce
+s3.window=60           # 隔离窗口秒数（默认 60）
+s3.maxperhour=2        # 同一来源每小时最多隔离次数（默认 2）
+s3.escalate=off        # off|alert|command（command 只运行运行者显式声明的外部命令）
+```
+
+**被误隔离了怎么办？** 把该来源（jar 路径 + SHA-256）加进 `config/star_sword/trust.jsonl`；
+命中 trust 的来源**永不隔离**（与 ⓪ / attachguard 共用同一份 allowlist）。也可以先
+`s3=dryrun` 或 `-Dstar_sword.s3=off` 止血，再补 trust。
+
+**怎么关**：`-Dstar_sword.s3=off` 一行生效（panic，立即还原窗口内补丁）；或把
+`s3=off` 写进配置。**默认不会改任何人的字节码**——不显式开 `enforce` 就只是观察。
+
+边界（必须知道）：
+- 只处理 `UNKNOWN` 来源；平台（Forge/ModLauncher/Mixin/JDK）/我方/trust 一律不碰。
+- 只改 `transform` 方法体，必须过 `ClassStructure`；**没有基线（applydump 校验 + 可读整类字节）
+  就不执行**（`s3.patch.noBaseline`），绝不"先改再说"。
+- 不删除/替换别人的 transformer 实例、不碰全局 JVMTI 表、不碰对方字段/服务表/线程。
+- 对手若对自己的 transformer 类做完整性自校验，本机制可能失效（补丁后覆盖不解除 →
+  `s3.effective` 不出现，窗口到期仍会还原），这属于已知边界，不在本版处理。
+
+### L3：不实现（C，2026-12-13）
+
+L3（写回"原版 + 我方"整类字节）**不实现**，也没有操作入口。`/starsword agent status`
+固定显示：
+
+```text
+l3: unavailable(reason=no-baseline)
+```
+
+原因：构建期能从 SRG 产物生成"原版 + 我方注入"整类基线，但真实运行期类经过 Mixin 后会多出
+`handler$…` 方法；JVMTI `RedefineClasses` 禁止删除方法，真实试写报
+`attempted to delete a method`。能用的只有"当前运行期 applied 字节"（L2），不是"原版字节"（L3）。
+**不要**通过配置/命令尝试开启 L3，也不存在这样的开关。
+
+替代组合：**L2 回滚（运行期 applied 字节）+ S3′ 可逆隔离 + attachguard**。
+门一 `ReclaimUnlock` 仍保留（已有回归），但**不接任何执行动作**；L2 的开关是 `contractl2`。
+证据见 [`docs/l3-decision.md`](docs/l3-decision.md)，实现边界见
+[`docs/health-defense.md` §10.4](docs/health-defense.md)。
+
+## 遇到“死亡页锁住”怎么办（用户可见）
+
+> 适用：受保护玩家（背包里有星辉剑）**实际没死**，但客户端被一个死亡页卡住、
+> 按钮没反应、甚至关窗就闪退。这是别人的“人质页”，不是你的存档坏了。
+
+**三步解封：**
+
+1. **按 panic 组合键：`右 Shift + 右 Ctrl + F9`**（三个键同时按住，再按 F9）。
+   不需要鼠标点、不需要页面有“关闭”按钮；1 秒内应回到游戏。
+   - **按下后会发生什么**：这次 F9 被 panic 通道**消费**（`Screen.keyPressed` 返回
+     `true`，被钉住的页面不会再处理它）；随后不经过 `Minecraft.setScreen` 直接释放当前屏
+     （写 `screen` 字段 → 旧屏 `removed()` → 抢回鼠标 → 恢复启动标题），并**自己重注册**
+     我方监听、检查/重建 `starsword-client-guard` 线程。日志一行
+     `deathtrap.panic key=… screen=… reregister=… guardThread=…`。
+   - **非 panic 键不会被吞**：E 仍然开背包、W 仍然移动（`ScreenKeyMixin` 只在命中组合键时
+     返回 `true`，其余按键返回 `false` 放行）。
+   - 可改：`-Dstar_sword.deathtrap.panicKeys=RIGHT_SHIFT,RIGHT_CTRL,F9`（键名用 GLFW 名）。
+   - 关掉 panic（不推荐）：`-Dstar_sword.deathtrap.panic=false`。
+2. 如果又弹回来：这是对方在每 tick 钉页。保证层会**最多每秒关一次**；同一局关满 3 次后，
+   改成显示我方提示屏（“检测到异常状态，已阻断本次弹屏”+ 关闭按钮），**不再和它抢屏**。
+   此时用第 1 步的 panic 键退出，或直接正常退出游戏。
+3. **正常退出**：优先点窗口 X 或走游戏菜单退出。
+   - `exitblock` 默认 **`log`**（只记录，不拦；对方若在模组类里 `halt` 仍会退出）。
+   - 要防止“X 关窗被 0ms 硬杀 JVM”：启动加 `-Dstar_sword.exitblock=block`
+     （只中和**第三方模组类**里的 `System.exit`/`Runtime.halt`，不影响 MC 自己的正常关服/退出）。
+     关窗路径上的 `halt` 会被**接管**：先保存世界、停集成服务器，再正常退出（退出码 0）；
+     接管失败才放行原始 halt（fail-open）。见 §“`exitblock=block` 时关窗会发生什么”。
+   - `-Dstar_sword.exitblock=off` 是 panic（完全不注册变换器）。
+
+**这一版默认行为**：保证层开、panic 开、加速器关。加速器（服务端取消发包 / 客户端丢包）
+需要运行者把 spec 放到 `config/star_sword/deathtrap-accel.spec`（或
+`-Dstar_sword.deathtrap.spec=<路径>`）并用 `-javaagent:...=methodcancel=<spec>` 启用；
+`-Dstar_sword.deathtrap.accel=off` 一键关。**没有 spec 时加速器不生效，但保证层仍然工作。**
+
+**反馈时请附**：
+
+- `logs/star_sword_mod_1785589476.log` 里以下前缀的行（有多少贴多少）：
+  `deathtrap.fake-death-screen`、`deathtrap.panic`、`deathtrap.restore`、`deathtrap.accel`；
+- `/starsword agent status` 里的 `deathtrap:` 与 `exitblock:` 两行；
+- 是否装了什么“死亡/长夜/丧钟”类模组、以及它的版本号（不用贴 jar）。
 
 ## 许可与声明
 
@@ -141,5 +456,6 @@
 ## 相关入口
 
 - 下载与校验：[`dist/README.md`](dist/README.md)
+- 启动完整性/信任锚点：[`docs/startup-integrity.md`](docs/startup-integrity.md)
 - 工作区与可再生成文件：[`docs/workspace-map.md`](docs/workspace-map.md)
 - 断根命令速查：[`docs/sever-commands.md`](docs/sever-commands.md)
