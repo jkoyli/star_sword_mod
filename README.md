@@ -7,6 +7,25 @@
 > attack/defense layers that keep a player's health, death state and entity presence authoritative
 > when another mod (or transformer) tries to take them over.*
 
+## 定位与权限（第一原则）
+
+> **本模组是服务器管理员的工具，对所在 JVM 实例拥有最高权限。**
+>
+> 实例内的任何组件都在处置范围内：其他模组、ModLauncher 服务
+> （`ITransformationService` / `ILaunchPluginService` / `ITransformerDiscoveryService` / `IModLocator`）、
+> 运行期 agent、类加载器、实体、容器结构、存档数据。
+>
+> 我们不以"不碰别人"为约束。约束是另外三条：
+> **① 点名**（操作对象必须明确，不做无差别扫描误伤）、**② 可观测**（逐条日志：目标、方法数、失败原因）、
+> **③ 可撤销**（只对本次进程生效，重启即恢复；不修改对手 jar 文件）。
+>
+> 危险能力**默认关闭**，由管理员显式开启；面板/命令/配置文件都是入口。详见
+> [管理员定向处置](docs/dispatch.md) 与 [共享契约保护设计](_research/01-调研/05-攻击层级/共享契约保护-设计.md)。
+
+**进场层**：本模组在所有可用的最早时机进场——`-javaagent`/`-agentpath`（premain，早于 Launcher）、
+ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
+"在 mod 发现之前就跑代码"的服务层 jar 属于**可观测、可处置**对象，不是不可触碰的前提。
+
 | 项 | 值 |
 | --- | --- |
 | 当前版本 | **2.4.1**（`gradle.properties` 的 `mod_version`） |
