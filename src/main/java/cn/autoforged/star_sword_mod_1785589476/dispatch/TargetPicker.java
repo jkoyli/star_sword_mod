@@ -1,6 +1,7 @@
 package cn.autoforged.star_sword_mod_1785589476.dispatch;
 
 import cn.autoforged.star_sword_mod_1785589476.agent.AgentInstrumentation;
+import org.objectweb.asm.ClassReader;
 
 import java.io.InputStream;
 import java.net.URL;
@@ -149,6 +150,460 @@ public final class TargetPicker {
             this.accepted = accepted;
             this.rejected = rejected;
         }
+    }
+
+    /** {@code --jar} 展开后的目标：外层 + 内嵌 jar 组，以及归属该组的已加载类。 */
+    public static final class TargetSelection {
+        public final HollowTargets.JarGroup group;
+        public final List<Class<?>> classes;
+        public final List<String> notes;
+
+        TargetSelection(HollowTargets.JarGroup group, List<Class<?>> classes, List<String> notes) {
+            this.group = group;
+            this.classes = classes == null ? List.of() : List.copyOf(classes);
+            this.notes = notes == null ? List.of() : List.copyOf(notes);
+        }
+    }
+
+    /**
+     * 把 {@code --jar <sha|path>} 展开成 jar 组：
+     * <ul>
+     *   <li>SHA 先匹配外层 jar，再匹配任一内嵌 jar；</li>
+     *   <li>路径匹配已加载来源，或直接指向磁盘 jar/目录（未加载也能诊断）；</li>
+     *   <li>已加载类按 CodeSource 归属 {@link HollowStore#belongsToGroup} 补捞——即使类来自
+     *       内嵌 jar 的伪 URL / 单独解出的文件，也不依赖"jar 扫描恰好覆盖"。</li>
+     * </ul>
+     */
+    public static TargetSelection resolveJar(String spec) {
+        if (spec == null || spec.isBlank()) {
+            return null;
+        }
+        String needle = DispatchPolicy.normalizePath(spec.trim());
+        List<String> notes = new ArrayList<>();
+        List<JarGroup> loadedGroups = groups();
+        String resolvedPath = null;
+
+        if (DispatchPolicy.looksLikeSha(needle)) {
+            for (JarGroup group : loadedGroups) {
+                if (DispatchPolicy.shaMatches(needle, group.sha256)) {
+                    resolvedPath = group.path;
+                    break;
+                }
+            }
+            if (resolvedPath == null) {
+                for (JarGroup group : loadedGroups) {
+                    HollowTargets.JarGroup scanned = HollowStore.scanGroup(group.path);
+                    if (scanned == null) {
+                        continue;
+                    }
+                    for (HollowTargets.JarMember member : scanned.members) {
+                        if (member.nested && DispatchPolicy.shaMatches(needle, member.sha256)) {
+                            resolvedPath = scanned.path;
+                            notes.add("nested-sha-match=" + member.relativePath);
+                            break;
+                        }
+                    }
+                    if (resolvedPath != null) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (JarGroup group : loadedGroups) {
+                String path = DispatchPolicy.normalizePath(group.path);
+                if (path.equals(needle) || path.endsWith("/" + needle)
+                        || needle.endsWith("/" + path)) {
+                    resolvedPath = group.path;
+                    break;
+                }
+            }
+            if (resolvedPath == null) {
+                try {
+                    Path file = Path.of(spec.trim());
+                    if (Files.isRegularFile(file) || Files.isDirectory(file)) {
+                        resolvedPath = file.toAbsolutePath().normalize().toString();
+                    }
+                } catch (Throwable ignored) {
+                    // 不是合法路径，继续按已加载来源查找
+                }
+            }
+        }
+        if (resolvedPath == null) {
+            return null;
+        }
+        HollowTargets.JarGroup group = HollowStore.scanGroup(resolvedPath);
+        if (group == null) {
+            return null;
+        }
+        Map<String, Class<?>> loaded = loadedByName();
+        List<Class<?>> classes = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
+        for (Class<?> type : loaded.values()) {
+            String internal = HollowTargets.internalName(type.getName());
+            if (!group.containsClass(internal)) {
+                continue;
+            }
+            String source = sourcePath(type);
+            HollowStore.SourceMatch match = HollowStore.classifySource(source, group, internal);
+            if (match == HollowStore.SourceMatch.MISMATCH) {
+                continue;
+            }
+            if (match == HollowStore.SourceMatch.UNVERIFIED) {
+                unverified.add(internal);
+            }
+            classes.add(type);
+        }
+        if (!unverified.isEmpty()) {
+            notes.add("nested-source-unverified count=" + unverified.size()
+                    + " sample=" + sample(unverified));
+        }
+        // 兜底：伪 URL 解析失败（source=null）但类名确实在 jar 组清单里的，不静默丢掉，记一条说明。
+        for (Class<?> type : loaded.values()) {
+            if (classes.contains(type)) {
+                continue;
+            }
+            String internal = HollowTargets.internalName(type.getName());
+            if (group.containsClass(internal)) {
+                notes.add("name-in-group-but-source-unresolved=" + internal);
+            }
+        }
+        classes.sort(Comparator.comparing(Class::getName));
+        return new TargetSelection(group, classes, notes);
+    }
+
+    /** 已加载类按二进制名索引（诊断用；未接通时为空）。 */
+    public static Map<String, Class<?>> loadedByName() {
+        Map<String, Class<?>> out = new LinkedHashMap<>();
+        for (Class<?> type : loadedClasses()) {
+            if (type != null) {
+                out.put(type.getName(), type);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 一个类在 diag / dryrun 计划里的结论。
+     *
+     * <p>{@code reason == null} 表示 eligible（有可打空方法）；否则是被拒原因：
+     * {@code no-code|no-methods|platform|launch-service|bad-bytes|unmodifiable}。
+     * {@code forceRequired=1} 只出现在 launch 服务实现上：diag 不带 {@code --force} 时被拒，
+     * 真正处置必须显式 {@code --force}。
+     */
+    public static final class ClassVerdict {
+        public final String internalName;
+        public final int methods;
+        public final String reason;
+        public final boolean forceRequired;
+        public final Class<?> loaded;
+        public final boolean modifiable;
+
+        private ClassVerdict(String internalName, int methods, String reason,
+                             boolean forceRequired, Class<?> loaded, boolean modifiable) {
+            this.internalName = internalName;
+            this.methods = methods;
+            this.reason = reason;
+            this.forceRequired = forceRequired;
+            this.loaded = loaded;
+            this.modifiable = modifiable;
+        }
+
+        public boolean eligible() {
+            return reason == null;
+        }
+    }
+
+    /**
+     * 按字节给单个类下结论。不加载类、不写字节；{@code type} 可空（未加载时只有字节）。
+     *
+     * <p>判据顺序（先命中者生效）：平台/我方 → 无字节 → 坏字节 → 无可打空方法 →
+     * unmodifiable（仅当 {@code type != null} 且 JVM 明确拒绝）→ launch 服务（需 force）。
+     * launch 服务识别同时看字节里的直接父类/接口和已加载类的完整继承链，避免离线
+     * diag 因为枚举不到类而漏判。
+     */
+    public static ClassVerdict verdict(byte[] bytes, String internalName, Class<?> type,
+                                       boolean force) {
+        String internal = internalName == null ? "" : internalName;
+        String binary = internal.replace('/', '.');
+        if (internal.isEmpty() || HollowTargets.refusedInternalName(internal)
+                || DispatchPolicy.isRefused(binary)) {
+            return new ClassVerdict(internal, 0, "platform", false, type, false);
+        }
+        if (bytes == null || bytes.length < 10) {
+            return new ClassVerdict(internal, 0, "no-code", false, type, false);
+        }
+        Set<String> hierarchy = byteHierarchy(bytes);
+        if (hierarchy.isEmpty()) {
+            return new ClassVerdict(internal, 0, "bad-bytes", false, type, false);
+        }
+        int methods = HollowPatcher.countMethods(bytes);
+        boolean modifiable = type == null || isModifiable(type);
+        if (methods == 0) {
+            return new ClassVerdict(internal, 0, "no-methods", false, type, modifiable);
+        }
+        if (!modifiable) {
+            return new ClassVerdict(internal, methods, "unmodifiable", false, type, false);
+        }
+        if (type != null) {
+            hierarchy.addAll(hierarchyNames(type));
+        }
+        boolean launch = DispatchPolicy.isLaunchService(hierarchy);
+        if (launch && !force) {
+            return new ClassVerdict(internal, methods, "launch-service", true, type, modifiable);
+        }
+        return new ClassVerdict(internal, methods, null, launch, type, modifiable);
+    }
+
+    /**
+     * 对一个 jar 组做全量分类（diag 与 {@code hollow --dryrun} 共用同一判据）。
+     *
+     * <p>只读：{@link HollowStore.Source} 打开目标一次，逐类读字节；已加载类只用于补充
+     * loader/CodeSource 与完整继承链。返回 null 表示来源打不开（调用方必须显式告警）。
+     */
+    public static List<ClassVerdict> verdicts(TargetSelection selection, String prefix,
+                                              boolean force) {
+        if (selection == null) {
+            return null;
+        }
+        Map<String, Class<?>> loaded = loadedByName();
+        // 只有 agent 接通时 isModifiable 才有意义；未接通时不让 "false" 把整组误判成 unmodifiable。
+        boolean instrumentationReady = !loaded.isEmpty();
+        List<ClassVerdict> out = new ArrayList<>();
+        try (HollowStore.Source source = HollowStore.Source.open(selection.group.path)) {
+            if (source == null) {
+                return null;
+            }
+            for (String internal : selection.group.classes) {
+                if (prefix != null && !prefix.isBlank()) {
+                    String dotted = internal.replace('/', '.');
+                    if (!dotted.startsWith(prefix) && !internal.startsWith(prefix)) {
+                        continue;
+                    }
+                }
+                Class<?> type = loaded.get(internal.replace('/', '.'));
+                Class<?> verdictType = instrumentationReady ? type : null;
+                out.add(verdict(source.read(internal), internal, verdictType, force));
+            }
+        }
+        return out;
+    }
+
+    /** 字节里的类名 + 直接父类 + 直接接口；解析失败返回空集（bad-bytes）。 */
+    private static Set<String> byteHierarchy(byte[] bytes) {
+        Set<String> names = new LinkedHashSet<>();
+        try {
+            ClassReader reader = new ClassReader(bytes);
+            names.add(reader.getClassName().replace('/', '.'));
+            if (reader.getSuperName() != null) {
+                names.add(reader.getSuperName().replace('/', '.'));
+            }
+            for (String iface : reader.getInterfaces()) {
+                names.add(iface.replace('/', '.'));
+            }
+        } catch (Throwable ignored) {
+            names.clear();
+        }
+        return names;
+    }
+
+    /**
+     * {@code dispatch diag} 的只读输出：jar 组展开、逐类归属/可改性/处置清单命中、
+     * 四个指标（discovered / eligible / rejected / missing）与逐类拒绝理由，
+     * 以及按加载器与 CodeSource 判断的 premain/bootstrap/LPS 载体。
+     *
+     * <p>不 retransform、不写任何字节；只读 active.tsv / persist.tsv / classes 目录。
+     * {@code missing} 必须恒为 0：扫描到的每个类都必须落进 eligible 或 rejected。
+     */
+    public static List<String> diag(String spec, String prefix) {
+        List<String> lines = new ArrayList<>();
+        TargetSelection selection = resolveJar(spec);
+        if (selection == null) {
+            lines.add("dispatch.diag 未找到目标来源：" + spec);
+            return lines;
+        }
+        HollowTargets.JarGroup group = selection.group;
+        lines.add("dispatch.diag 目标=" + group.path
+                + " sha256=" + DispatchPolicy.shortSha(group.sha256)
+                + " jars=" + group.jarCount() + " nested=" + group.nestedCount()
+                + " skipped=" + group.skipped.size());
+        for (HollowTargets.JarMember member : group.members) {
+            lines.add("jar  " + (member.nested ? "nested " : "outer  ")
+                    + member.displayPath()
+                    + " identity=" + (member.nested
+                    ? "nested:" + HollowTargets.shortSha(member.sha256) : "outer")
+                    + " sha256=" + DispatchPolicy.shortSha(member.sha256)
+                    + " classes=" + member.classCount);
+        }
+        for (HollowTargets.SkippedJar skipped : group.skipped) {
+            lines.add("skip nested " + skipped.relativePath
+                    + " reason=" + skipped.reason
+                    + " bytes=" + skipped.bytes);
+        }
+        for (String note : selection.notes) {
+            lines.add("note " + note);
+        }
+
+        String activeTsv = HollowStore.readActiveTsv();
+        String persistTsv = HollowStore.readPersistTsv();
+        Set<String> active = new LinkedHashSet<>(HollowTargets.parseClassNames(activeTsv));
+        Set<String> persist = new LinkedHashSet<>();
+        String persistInvalid = HollowTargets.validatePersist(persistTsv);
+        if (persistInvalid == null) {
+            persist.addAll(HollowTargets.parsePersistClassNames(persistTsv));
+        } else if (!persistTsv.isBlank()) {
+            lines.add("warn persist.tsv 非法 reason=" + persistInvalid + "（按未生成处理）");
+        }
+
+        Map<String, Class<?>> loaded = loadedByName();
+        boolean instrumentationReady = !loaded.isEmpty();
+        int discovered = 0;
+        int eligibleCount = 0;
+        int rejectedCount = 0;
+        int listed = 0;
+        int hidden = 0;
+        List<ClassVerdict> rejected = new ArrayList<>();
+        List<String> bootstrap = new ArrayList<>();
+        List<String> premain = new ArrayList<>();
+        List<String> lps = new ArrayList<>();
+
+        try (HollowStore.Source source = HollowStore.Source.open(group.path)) {
+            if (source == null) {
+                lines.add("warn 无法重新打开目标来源，discovered/eligible/rejected 不可用");
+            } else {
+                for (String internal : group.classes) {
+                    if (prefix != null && !prefix.isBlank()) {
+                        String dotted = internal.replace('/', '.');
+                        if (!dotted.startsWith(prefix) && !internal.startsWith(prefix)) {
+                            continue;
+                        }
+                    }
+                    Class<?> type = loaded.get(internal.replace('/', '.'));
+                    ClassVerdict verdict = verdict(source.read(internal), internal,
+                            instrumentationReady ? type : null, false);
+                    discovered++;
+                    if (verdict.eligible()) {
+                        eligibleCount++;
+                    } else {
+                        rejectedCount++;
+                        rejected.add(verdict);
+                    }
+                    String loaderName = type == null ? "-" : loaderName(type);
+                    String codeSource = type == null ? "-" : sourcePath(type);
+                    String identity = group.identity(internal);
+                    String sourceMatch = "-";
+                    if (type != null) {
+                        if (group.fromNested(internal)) {
+                            HollowStore.SourceMatch match = HollowStore.classifySource(
+                                    codeSource, group, internal);
+                            sourceMatch = switch (match) {
+                                case EXACT -> "exact";
+                                case PATH_ONLY -> "path-only";
+                                case UNVERIFIED -> "unverified";
+                                case MISMATCH -> "refused";
+                            };
+                        } else {
+                            sourceMatch = HollowStore.sourceIsOuter(codeSource, group)
+                                    ? "exact" : "refused";
+                        }
+                    }
+                    String kind = type == null ? "" : carrierKind(type);
+                    if ("bootstrap".equals(kind)) {
+                        bootstrap.add(internal);
+                    } else if ("premain".equals(kind)) {
+                        premain.add(internal);
+                    } else if ("lps".equals(kind)) {
+                        lps.add(internal);
+                    }
+                    if (listed < 200) {
+                        lines.add("class " + internal
+                                + " loader=" + loaderName
+                                + " codeSource=" + (codeSource == null ? "-" : codeSource)
+                                + " identity=" + identity
+                                + " sourceMatch=" + sourceMatch
+                                + " modifiable=" + (type != null && verdict.modifiable ? 1 : 0)
+                                + " inActiveTsv=" + (active.contains(internal) ? 1 : 0)
+                                + " inPersist=" + (persist.contains(internal) ? 1 : 0)
+                                + " fromNested=" + (group.fromNested(internal) ? 1 : 0)
+                                + " methods=" + verdict.methods
+                                + " eligible=" + (verdict.eligible() ? 1 : 0)
+                                + " reason=" + (verdict.reason == null ? "-" : verdict.reason)
+                                + " forceRequired=" + (verdict.forceRequired ? 1 : 0));
+                        listed++;
+                    } else {
+                        hidden++;
+                    }
+                }
+            }
+        }
+        if (hidden > 0) {
+            lines.add("class … 其余 " + hidden + " 类省略（如需全量请看日志）");
+        }
+
+        for (ClassVerdict verdict : rejected) {
+            lines.add("dispatch.diag reject class=" + verdict.internalName
+                    + " reason=" + verdict.reason
+                    + (verdict.forceRequired ? " forceRequired=1" : ""));
+        }
+        int missing = discovered - eligibleCount - rejectedCount;
+        lines.add("dispatch.diag discovered=" + discovered
+                + " eligible=" + eligibleCount
+                + " rejected=" + rejectedCount
+                + " missing=" + missing);
+        lines.add("carrier bootstrap=" + sample(bootstrap)
+                + " premain=" + sample(premain)
+                + " lps=" + sample(lps)
+                + "（按加载器与 CodeSource 判断，不按类名）");
+        return lines;
+    }
+
+    private static String sample(List<String> names) {
+        if (names.isEmpty()) {
+            return "[]";
+        }
+        int limit = Math.min(names.size(), 20);
+        return "[" + String.join(",", names.subList(0, limit))
+                + (names.size() > limit ? ",…" : "") + "]";
+    }
+
+    private static String loaderName(Class<?> type) {
+        ClassLoader loader = type.getClassLoader();
+        return loader == null ? "bootstrap" : loader.getClass().getName();
+    }
+
+    private static boolean isModifiable(Class<?> type) {
+        try {
+            return cn.autoforged.star_sword_mod_1785589476.agent.AgentInstrumentation
+                    .isModifiable(type);
+        } catch (Throwable throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * 载体分类：bootstrap（加载器为 null）/ premain（系统类加载器或 AppClassLoader）/
+     * lps（ModLauncher 的 transform / LaunchPlugin 加载层）/ mod（其余）。
+     */
+    public static String carrierKind(Class<?> type) {
+        if (type == null) {
+            return "unknown";
+        }
+        ClassLoader loader = type.getClassLoader();
+        if (loader == null) {
+            return "bootstrap";
+        }
+        String loaderClass = loader.getClass().getName();
+        if (loader == ClassLoader.getSystemClassLoader()
+                || loaderClass.contains("AppClassLoader")) {
+            return "premain";
+        }
+        String source = sourcePath(type);
+        String haystack = (loaderClass + " " + (source == null ? "" : source))
+                .toLowerCase(java.util.Locale.ROOT);
+        if (haystack.contains("modlauncher") || haystack.contains("launchplugin")
+                || haystack.contains("transformingclassloader")) {
+            return "lps";
+        }
+        return "mod";
     }
 
     /** 类自身 + 全部父类/接口名（launch 服务判定用）。 */

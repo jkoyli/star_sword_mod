@@ -48,7 +48,7 @@ value        := 两侧空白/成对双引号会被去掉
 | `log` | 路径 | `starsword_jvmti.log` | `< 1024` 字节；UTF-8（Windows 内部 `_wfopen`） |
 | `loglevel` | 枚举 | `info` | `error` `warn` `warning` `info` `debug` `trace` |
 | `patchdir` | 路径 | **空（禁用替换）** | `< 1024` 字节；见 §4 |
-| `hollowdir` | 路径 | `config/star_sword/hollow` | `< 1024` 字节；dispatch 加载期打空的 active.tsv/classes 目录；PID 不匹配即失效 |
+| `hollowdir` | 路径 | `config/star_sword/hollow` | `< 1024` 字节；dispatch 加载期打空的 `active.tsv` / `persist.tsv` / `classes` 目录；active 的 PID 不匹配即失效，persist 在启动时加载并优先 |
 | `sampleprefixes` | 列表 | **空（不采样）** | 最多 16 个点号前缀；`*` = 全采样 |
 | `retransform` | 列表 | 空 | 最多 32 个类名（点号或斜杠形式） |
 | `dumpdir` | 路径 | **空（禁用导出）** | `< 1024` 字节；空 = 不导出运行期字节；见 §4.3 |
@@ -235,10 +235,12 @@ ss_log=legacy.log,ss_selftest=off
 | `patch.reject` | WARN | `seq` `mode` `name` `expectedOrigSha12` `actualSha12` `refuse=1` | 指纹不符，**拒绝替换** |
 | `hollow.init` | INFO | `dir` `mode=nativeGenerated+preGeneratedFallback` `pid` | B3 加载期打空初始化（native 生成 + 预生成回退） |
 | `hollow.state` | INFO | `active=0/1` `pid` `jar` `sha12` `classesDir` `targets` `reason=noActiveFile|pid-mismatch|noPidLine` | active.tsv/PID 门状态变化（`targets` = 内存目标清单条数） |
-| `dispatch.loadhollow` | INFO | `class` `methods` `bytes` `source=nativeGenerated|preGenerated` `count` `fallback=1`（仅回退时） | 命中目标类并返回打空字节（native 优先生成） |
+| `dispatch.loadhollow` | INFO | `class` `methods` `bytes` `source=nativeGenerated|preGenerated` `persist=0/1` `count` `fallback=1`（仅回退时） | 命中目标类并返回打空字节（native 优先生成） |
 | `dispatch.loadhollow.fail` | WARN | `class` `reason` `action=failOpen` `fallback=pregenerated` `count` | 生成失败（随后回退预生成文件）或读取/分配失败 |
 | `dispatch.loadhollow.miss` | DEBUG | `class` `reason=notTarget|targetFileMissing|noPreGeneratedBytes` `count` | 未命中目标清单/标记/预生成文件（限频） |
-| `dispatch.loadhollow.summary` | INFO | `active` `hits` `generated` `fallback` `genfails` `missing` `fails` `refused` `dir` | VMDeath 打空汇总 |
+| `dispatch.loadhollow.summary` | INFO | `active` `persistLoaded` `persistClasses` `persistJars` `persistHits` `persistMismatch` `hits` `generated` `fallback` `genfails` `missing` `fails` `refused` `dir` | VMDeath 打空汇总 |
+| `dispatch.persist.load` | INFO/WARN | `classes` `jars` `jar` `sha12` `nested` `path`；失败 `classes=0 jars=0 reason=noFile|badVersion|missingJar|badSha256|badNested|badNestedSha|badClass|tooManyClasses|allocFailed` `action=fallbackToActive` | 启动期加载 `persist.tsv`；成功即可从第一个类加载起命中（P2） |
+| `dispatch.persist.mismatch` | WARN | `class` `source` `expected` `action=refuse` `count` | persist 命中但类 CodeSource 不归属清单 jar 组：拒绝处置（限频） |
 | `caps.potential` | INFO | `ok=1` `note=can_get_loaded_classes_requires_no_capability` | 能力探测 |
 | `caps.add` | INFO/WARN | `cap` `ok=0/1` `err` `reason=notInPotential` | 单个能力位申请结果 |
 | `caps.result` | INFO | `classHook` `retransform` `redefine` `getBytecodes` `tagObjects` `forceEarlyReturn` `constantPool` `fieldModification` `methodEntry` | 能力位汇总 |
@@ -1122,6 +1124,92 @@ event=applydump.request token=18f2a1 class=net.minecraft.world.entity.LivingEnti
 event=dump.file name=net.minecraft.world.entity.LivingEntity method=getHealth desc=()F sha12=43686cf53716 mode=applied len=5 file=net.minecraft.world.entity.LivingEntity.getHealth.43686cf53716.applied.bin overwrite=0 index=1
 event=applydump.result ok=1 token=18f2a1 class=… method=getHealth desc=()F len=5 sha12=43686cf53716 file=…applied.bin reason=
 ```
+
+## 4.14 dispatch 加载期打空：active.tsv / persist.tsv（B3 / P2）
+
+`<hollowdir>` 下有三类数据面文件（UTF-8，无 BOM，TAB 分隔）：
+
+```text
+<hollowdir>/
+├─ active.tsv            # 本次进程：pid + 外层 jar + sha256 + nested 行 + class 清单
+├─ persist.tsv           # 持久化清单：version + jar + sha256 + nested 行 + class 清单
+├─ persist.status        # native 写：loaded/classes/jars/sha12/hits/mismatch
+└─ classes/<a/b/C>.class # Java 预生成打空字节（native 生成失败时的 fallback / 标记）
+```
+
+### 4.14.1 active.tsv
+
+```text
+# star_sword dispatch loadhollow active
+pid     12345
+jar     C:/mods/outer.jar
+sha256  <64-hex outer sha>
+nested  META-INF/jars/inner.jar  <64-hex inner sha>  <classCount>
+count   3
+class   a/b/C
+```
+
+- `pid` 必须等于本进程 PID；否则整份失效（重启后旧文件自动无效）。
+- `nested` 行是 P1 新增的 jar 组展开表，仅用于诊断/身份核对；**native 只按 `class` 类名集合匹配**，
+  不依赖路径，因此内嵌 jar 的类也能命中。
+- 目标集合 = `class` 行 + `classes/<internal>.class` 标记；persist 未加载时才走这条。
+
+### 4.14.2 persist.tsv（P2）
+
+`hollow --persist --confirm` 由 Java 侧原子写入；native 在 `Agent_OnLoad/OnAttach` 初始化期
+（`ss_hollow_init` → `ss_hollow_load_persist`）加载，因此 **CFLH 从第一个类加载起就能命中**。
+
+```text
+# star_sword dispatch loadhollow persist
+version 1
+jar     C:/mods/outer.jar
+sha256  <64-hex outer sha>
+nested  META-INF/jars/inner.jar  <64-hex inner sha>  <classCount>
+count   3
+class   a/b/C
+```
+
+校验（任何一条失败 ⇒ 整份不加载，记 `dispatch.persist.load classes=0 jars=0 reason=...`
+并回落 `active.tsv`）：
+
+1. `version` 必须为 `1`；
+2. `jar` 非空、`sha256` 必须是 64 位 hex；
+3. 每个 `nested` 行的相对路径非空、SHA 是 64 位 hex；
+4. 至少一个 `class` 行；类名按 §4.14.3 的拒绝规则过滤。
+
+优先级与安全门：
+
+- persist 合法时**只认 persist 类名集合**（active.tsv 被忽略）；
+- persist 命中后，用 CFLH 的 `protection_domain` 取 CodeSource（同时还原 Forge
+  `union:/<jar>%23<id>!/` 伪 URL），必须归属清单的外层 jar 或某个内嵌 jar；
+  不一致记 `dispatch.persist.mismatch ... action=refuse` 并原样放行；
+- persist 命中**不要求** `classes/<internal>.class` 存在：native 优先现场生成；生成失败才回退文件，
+  仍失败则 fail-open。
+
+### 4.14.3 类名拒绝面（Java / native 同判据）
+
+空、数组类、以 `/`/`\` 开头、含盘符、含 `..`、含反斜杠，以及平台/我方前缀
+（`java/` `javax/` `jdk/` `sun/` `com/sun/` `net/minecraft/` `net/minecraftforge/`
+`cpw/mods/` `org/spongepowered/` `com/mojang/` `org/objectweb/asm/` `org/slf4j/`
+`org/apache/logging/` `io/netty/` `it/unimi/` `org/lwjgl/` `com/google/`
+`cn/autoforged/star_sword_mod_1785589476/`）。
+
+### 4.14.4 status 契约
+
+`persist.status` 是 native 写的诊断文件（`key=value` 每行一个）：
+
+```text
+pid=12345         # 写状态文件的进程 PID（Java 侧据此排除上一进程的陈旧状态）
+loaded=1          # persist 是否加载成功
+classes=3         # 类名集合大小
+jars=2            # 外层 + 内嵌 jar 数
+sha12=abcdef...   # 外层 SHA 前 12 位
+hits=2            # persist 命中并成功替换的类数
+mismatch=1        # CodeSource 归属拒绝次数
+```
+
+Java 侧 `/starsword dispatch status` 读它显示 `持久化: classes=... jars=... native=已加载 hits=...`。
+`dispatch persist clear` 显式删除 `persist.tsv`/`persist.status`；不删除 active.tsv。
 
 ## 5. 能力位说明
 

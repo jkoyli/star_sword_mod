@@ -146,6 +146,7 @@ powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge
 - **血量与死亡语义**：[`docs/health-defense.md`](docs/health-defense.md)
 - **JVMTI/native 手册**：[`docs/jvmti-native.md`](docs/jvmti-native.md) · **分发部署**：[`docs/e6-env-premain-deployment.md`](docs/e6-env-premain-deployment.md)
 - **机制面板**：[`docs/mechanic-panel.md`](docs/mechanic-panel.md) · **视觉**：[`docs/fx-visual.md`](docs/fx-visual.md)
+- **管理员定向处置**：[`docs/dispatch.md`](docs/dispatch.md)（`diag` 四指标 `discovered/eligible/rejected/missing` + 逐类拒绝理由 / 任意路径内嵌 jar 组与 SHA 身份 / launch 服务 `forceRequired=1` / `--persist` 重启后加载期生效）
 - **实现说明（原 README 正文）**：[`docs/design-notes.md`](docs/design-notes.md)
 - **工作区导览 / 构建产物**：[`docs/workspace-map.md`](docs/workspace-map.md)、[`dist/README.md`](dist/README.md)
 
@@ -157,7 +158,7 @@ powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge
 | --- | --- | --- |
 | attach 器 | 145 | `cmd /c tools\jvmti-attach\build.cmd` |
 | PatchTool | 1935 | `powershell -ExecutionPolicy Bypass -File native\patch\selftest.ps1` |
-| native selfcheck | 591 | `powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1` |
+| native selfcheck | 613 | `powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1` |
 | M0/M2/dump/check/jniops | 19/40/24/11/66 | `native\starsword_jvmti\selftest\run-*-selftest.ps1` |
 | watchdog / verify / invariant | 92 / 77 / 153 | 同名 `run-*-selftest.ps1` |
 | E6 字段写闸门 / 冗余触发 | 14 / 9 | `run-fieldwatch-selftest.ps1`、`run-ticktrigger-selftest.ps1` |
@@ -476,3 +477,4 @@ l3: unavailable(reason=no-baseline)
 - 启动完整性/信任锚点：[`docs/startup-integrity.md`](docs/startup-integrity.md)
 - 工作区与可再生成文件：[`docs/workspace-map.md`](docs/workspace-map.md)
 - 断根命令速查：[`docs/sever-commands.md`](docs/sever-commands.md)
+

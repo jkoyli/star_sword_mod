@@ -56,8 +56,8 @@ public final class DispatchEngine {
         final String target;
         final List<Class<?>> classes;
         final boolean force;
-        final String jarPath;
-        final String jarSha;
+        final HollowTargets.JarGroup group;
+        final boolean persist;
         int index;
         int classesDone;
         int methodsDone;
@@ -74,13 +74,21 @@ public final class DispatchEngine {
         long pregenBytes;
 
         Job(int id, String target, List<Class<?>> classes, boolean force,
-            String jarPath, String jarSha) {
+            HollowTargets.JarGroup group, boolean persist) {
             this.id = id;
             this.target = target;
             this.classes = classes;
             this.force = force;
-            this.jarPath = jarPath;
-            this.jarSha = jarSha;
+            this.group = group;
+            this.persist = persist;
+        }
+
+        String jarPath() {
+            return group == null ? null : group.path;
+        }
+
+        String jarSha() {
+            return group == null ? null : group.sha256;
         }
     }
 
@@ -134,42 +142,62 @@ public final class DispatchEngine {
 
     /** 入队；返回 job id。调用方必须已经过 {@code --confirm}。 */
     public static int enqueue(String target, List<Class<?>> classes, boolean force) {
-        return enqueue(target, classes, force, null, null);
+        return enqueue(target, classes, force, (TargetPicker.TargetSelection) null, false);
     }
 
     /**
      * 入队，并把目标 jar 的路径 + SHA 下发给加载期兜底（B3）。
      *
-     * <p>只对"点名 jar"模式下发；{@code --classes} 模式可能跨多个来源，无法用一个 jar 身份
-     * 做整体兜底，宁可不下发也不误伤。
+     * <p>兼容旧调用：只拿到 jar 路径/SHA 时先扫描成 jar 组（外层 + 内嵌）。
      */
     public static int enqueue(String target, List<Class<?>> classes, boolean force,
                               String jarPath, String jarSha) {
+        TargetPicker.TargetSelection selection = null;
+        HollowTargets.JarGroup group = HollowStore.scanGroup(jarPath);
+        if (group != null && jarSha != null) {
+            group = new HollowTargets.JarGroup(group.path, jarSha, group.members);
+        }
+        if (group != null) {
+            selection = new TargetPicker.TargetSelection(group, classes, List.of());
+        }
+        return enqueue(target, classes, force, selection, false);
+    }
+
+    /**
+     * 入队（P1/P2）：{@code selection} 携带外层 + 内嵌 jar 组；{@code persist} 表示执行完成后
+     * 原子写 persist.tsv（调用方必须已经过 {@code --confirm}）。
+     */
+    public static int enqueue(String target, List<Class<?>> classes, boolean force,
+                              TargetPicker.TargetSelection selection, boolean persist) {
         int id = JOB_IDS.incrementAndGet();
-        Job job = new Job(id, target, new ArrayList<>(classes), force, jarPath, jarSha);
-        if (jarPath != null && jarSha != null) {
+        HollowTargets.JarGroup group = selection == null ? null : selection.group;
+        Job job = new Job(id, target, new ArrayList<>(classes), force, group, persist);
+        if (group != null) {
             ClassLoader loader = classLoaderFor(classes);
             if (loader != null) {
                 activeLoader = loader;
             }
-            // 预生成阶段会按 tick 逐类读 jar；这里只打开一次（ZipFile 常驻到 job 结束）。
-            job.source = HollowStore.Source.open(jarPath);
+            // 预生成阶段会按 tick 逐类读 jar/内嵌 jar；这里只打开一次。
+            job.source = HollowStore.Source.open(group.path);
             if (job.source != null) {
                 job.pregenNames = job.source.names();
                 ModLog.log(ModLog.AGENT, "dispatch.loadhollow pregen-plan jar="
-                        + DispatchPolicy.describeTarget(jarPath)
+                        + DispatchPolicy.describeTarget(group.path)
                         + " candidates=" + job.pregenNames.size()
-                        + " sha256=" + DispatchPolicy.shortSha(jarSha));
+                        + " jars=" + group.jarCount()
+                        + " nested=" + group.nestedCount()
+                        + " persist=" + (persist ? 1 : 0)
+                        + " sha256=" + DispatchPolicy.shortSha(group.sha256));
             } else {
                 ModLog.log(ModLog.AGENT, "dispatch.loadhollow pregen-plan jar="
-                        + DispatchPolicy.describeTarget(jarPath)
+                        + DispatchPolicy.describeTarget(group.path)
                         + " candidates=0 reason=source-open-fail（启用 agent fallback）");
             }
         }
         QUEUE.addLast(job);
         ModLog.log(ModLog.AGENT, "dispatch.enqueue id=" + id + " target="
                 + DispatchPolicy.describeTarget(target) + " classes=" + classes.size()
-                + " force=" + (force ? 1 : 0));
+                + " force=" + (force ? 1 : 0) + " persist=" + (persist ? 1 : 0));
         return id;
     }
 
@@ -308,30 +336,32 @@ public final class DispatchEngine {
         return loader != null ? loader : DispatchEngine.class.getClassLoader();
     }
 
-    /** 预生成结束：落盘 + 下发，然后记 hollow 汇总。 */
+    /** 预生成结束：落盘 + 下发（含 persist），然后记 hollow 汇总。 */
     private static void publishAndFinish(Job job) {
-        if (job.jarPath != null && job.jarSha != null) {
+        if (job.group != null) {
             try {
                 boolean nativeAvailable = HollowStore.nativeChannelAvailable();
-                HollowStore.PublishResult result = HollowStore.publish(job.jarPath, job.jarSha,
-                        job.generated, nativeAvailable);
-                if (!result.ok) {
-                    HollowStore.armFallback(job.jarPath, job.jarSha);
+                HollowStore.PublishResult result = HollowStore.publish(job.group, job.generated,
+                        nativeAvailable, job.persist, job.classes);
+                if (!result.ok && !result.persisted) {
+                    HollowStore.armFallback(job.group.path, job.group.sha256);
                 }
                 ModLog.log(ModLog.AGENT, "dispatch.loadhollow pregen done jar="
-                        + DispatchPolicy.describeTarget(job.jarPath)
+                        + DispatchPolicy.describeTarget(job.group.path)
                         + " candidates=" + job.pregenNames.size()
                         + " generated=" + job.generated.size()
                         + " methods=" + job.pregenMethods
                         + " skipped=" + job.pregenSkipped
                         + " bytes=" + job.pregenBytes
+                        + " jars=" + job.group.jarCount()
                         + " native=" + (result.nativeActive ? 1 : 0)
+                        + " persisted=" + (result.persisted ? 1 : 0)
                         + " published=" + (result.ok ? 1 : 0));
             } catch (Throwable throwable) {
                 job.failed++;
                 ModLog.log(ModLog.AGENT, "dispatch.loadhollow pregen fail jar="
-                        + DispatchPolicy.describeTarget(job.jarPath) + " error=" + throwable);
-                HollowStore.armFallback(job.jarPath, job.jarSha);
+                        + DispatchPolicy.describeTarget(job.group.path) + " error=" + throwable);
+                HollowStore.armFallback(job.group.path, job.group.sha256);
             }
         }
         finish(job);
@@ -404,6 +434,7 @@ public final class DispatchEngine {
         lines.add("dispatch: 默认关；无 --confirm 只出计划；只对本次进程生效，重启即撤销");
         lines.add("排队中 job=" + QUEUE.size());
         lines.add(HollowStore.statusLine());
+        lines.add(HollowStore.persistStatusLine());
         if (EXECUTED.isEmpty()) {
             lines.add("本次进程尚未执行过处置");
         } else {
@@ -431,6 +462,7 @@ public final class DispatchEngine {
             System.clearProperty("star_sword.dispatch.loadhollow.path");
             System.clearProperty("star_sword.dispatch.loadhollow.sha");
             System.clearProperty(HollowStore.PROP_NATIVE_ACTIVE);
+            System.clearProperty("star_sword.dispatch.persist.enabled");
         } catch (Throwable ignored) {
             // 停机清理失败只影响同一 JVM 的下一局；进程退出后属性自然消失。
         }

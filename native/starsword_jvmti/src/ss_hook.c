@@ -310,7 +310,8 @@ void JNICALL ss_class_file_load_hook(jvmtiEnv *jvmti_env,
         unsigned char *hollow_bytes = NULL;
         int hollow_len = 0;
 
-        if (ss_hollow_lookup(jvmti_env, name_slash, class_data, (size_t)class_data_len,
+        if (ss_hollow_lookup(jvmti_env, jni_env, protection_domain,
+                             name_slash, class_data, (size_t)class_data_len,
                              &hollow_bytes, &hollow_len)
             && hollow_bytes != NULL && hollow_len > 0) {
             if (new_class_data != NULL && new_class_data_len != NULL) {

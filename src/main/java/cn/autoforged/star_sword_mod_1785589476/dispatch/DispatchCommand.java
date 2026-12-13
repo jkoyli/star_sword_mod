@@ -36,6 +36,13 @@ public final class DispatchCommand {
                                         StringArgumentType.getString(context, "filter")))))
                 .then(Commands.literal("status")
                         .executes(context -> status(context.getSource())))
+                .then(Commands.literal("diag")
+                        .then(Commands.argument("args", StringArgumentType.greedyString())
+                                .executes(context -> diag(context.getSource(),
+                                        StringArgumentType.getString(context, "args")))))
+                .then(Commands.literal("persist")
+                        .then(Commands.literal("clear")
+                                .executes(context -> persistClear(context.getSource()))))
                 .then(Commands.literal("hollow")
                         .then(Commands.argument("args", StringArgumentType.greedyString())
                                 .executes(context -> hollow(context.getSource(),
@@ -64,8 +71,10 @@ public final class DispatchCommand {
         java.util.List<String> lines = new java.util.ArrayList<>(List.of(
                 "dispatch 管理员定向处置（默认关；无 --confirm 只出计划；只对本次进程生效）",
                 "/starsword dispatch list [--jar <sha|path>]",
-                "/starsword dispatch hollow <jar-sha|jar-path> [--prefix p] [--dryrun] [--confirm] [--force]",
+                "/starsword dispatch diag <jar-sha|jar-path> [--prefix p]（只读，四指标 discovered/eligible/rejected/missing + 逐类 reject 理由）",
+                "/starsword dispatch hollow <jar-sha|jar-path> [--prefix p] [--dryrun] [--confirm] [--force] [--persist]",
                 "/starsword dispatch hollow --classes a,b,c [--dryrun] [--confirm] [--force]",
+                "/starsword dispatch persist clear（删除 persist.tsv；不影响本次进程 active.tsv）",
                 "/starsword dispatch swapcontainer <--entities|--sections> [--dryrun] [--confirm]",
                 "/starsword dispatch status"));
         if (testLoadEnabled()) {
@@ -111,16 +120,56 @@ public final class DispatchCommand {
         return 1;
     }
 
+    /** 只读诊断：jar 组展开、逐类归属/可改性/处置清单命中、四指标 + 逐类拒绝理由、载体分类。 */
+    private static int diag(CommandSourceStack source, String raw) {
+        Parsed parsed = Parsed.parse(raw, true);
+        if (parsed.error != null) {
+            send(source, "dispatch.diag 参数错误：" + parsed.error);
+            return 0;
+        }
+        if (parsed.target == null) {
+            send(source, "dispatch.diag 用法：<jar-sha|jar-path> [--prefix p]");
+            return 0;
+        }
+        List<String> lines = TargetPicker.diag(parsed.target, parsed.prefix);
+        for (String line : lines) {
+            send(source, line);
+            ModLog.log(ModLog.AGENT, "dispatch.diag | " + line);
+        }
+        return lines.isEmpty() || lines.get(0).startsWith("dispatch.diag 未找到") ? 0 : 1;
+    }
+
+    /** {@code dispatch persist clear}：显式删除持久化清单，重启后不再自动命中。 */
+    private static int persistClear(CommandSourceStack source) {
+        int removed = HollowStore.clearPersist();
+        String line = "dispatch.persist clear removed=" + removed
+                + "（persist.tsv/status 已删除；本次进程的 active.tsv 不受影响）";
+        send(source, line);
+        ModLog.log(ModLog.AGENT, line);
+        return 1;
+    }
+
     private static int hollow(CommandSourceStack source, String raw) {
         Parsed parsed = Parsed.parse(raw, true);
         if (parsed.error != null) {
             send(source, "dispatch.hollow 参数错误：" + parsed.error);
             return 0;
         }
+        if (parsed.persist && parsed.classes != null) {
+            send(source, "dispatch.hollow --persist 只支持点名 jar（--classes 没有 jar 身份，拒绝）");
+            return 0;
+        }
+        if (parsed.persist && !parsed.confirm) {
+            send(source, "dispatch.hollow --persist 必须同时给 --confirm（拒绝仅计划就写持久化清单）");
+            return 0;
+        }
         String target;
-        List<Class<?>> candidates;
-        String loadPath = null;
-        String loadSha = null;
+        List<Class<?>> candidates = new ArrayList<>();
+        TargetPicker.TargetSelection selection = null;
+        List<TargetPicker.ClassVerdict> verdicts = null;
+        int plannedClasses;
+        int plannedMethods;
+        int rejectedCount;
         if (parsed.classes != null) {
             TargetPicker.ClassPick pick = TargetPicker.pickClasses(parsed.classes);
             candidates = pick.accepted;
@@ -128,51 +177,108 @@ public final class DispatchCommand {
             for (String rejected : pick.rejected) {
                 send(source, "dispatch.hollow reject " + rejected);
             }
+            DispatchEngine.Plan plan = DispatchEngine.plan(candidates, parsed.prefix, parsed.force);
+            for (String rejected : plan.rejected) {
+                send(source, "dispatch.hollow 跳过 " + rejected);
+            }
+            candidates = plan.accepted;
+            plannedClasses = plan.classes();
+            plannedMethods = plan.methods;
+            rejectedCount = plan.rejected.size();
         } else if (parsed.target != null) {
-            TargetPicker.JarGroup group = TargetPicker.pickJar(parsed.target);
-            if (group == null) {
-                send(source, "dispatch.hollow 未找到目标来源（需已加载类）：" + parsed.target);
+            selection = TargetPicker.resolveJar(parsed.target);
+            if (selection == null) {
+                send(source, "dispatch.hollow 未找到目标来源（需已加载类或磁盘 jar）：" + parsed.target);
                 return 0;
             }
-            candidates = group.classes;
-            target = group.displayPath() + " sha256=" + DispatchPolicy.shortSha(group.sha256);
-            loadPath = group.path;
-            loadSha = group.sha256;
-            send(source, "dispatch.hollow 目标=" + target + " 候选类=" + candidates.size());
+            target = selection.group.path + " sha256=" + DispatchPolicy.shortSha(selection.group.sha256)
+                    + " jars=" + selection.group.jarCount();
+            send(source, "dispatch.hollow 目标=" + target
+                    + " jar组类=" + selection.group.classes.size()
+                    + " nested=" + selection.group.nestedCount()
+                    + " skipped=" + selection.group.skipped.size());
+            for (HollowTargets.SkippedJar skipped : selection.group.skipped) {
+                send(source, "dispatch.hollow skip nested " + skipped.relativePath
+                        + " reason=" + skipped.reason + " bytes=" + skipped.bytes);
+            }
+            for (String note : selection.notes) {
+                send(source, "dispatch.hollow note " + note);
+            }
+            // 计划必须按字节算，而不是只数“已加载的 Class”：内嵌 jar 的类可能尚未加载，
+            // 但仍会在预生成阶段被处置；拿不到 Class 不代表不可打空。
+            verdicts = TargetPicker.verdicts(selection, parsed.prefix, parsed.force);
+            if (verdicts == null) {
+                send(source, "dispatch.hollow 无法重新打开目标来源，计划不可用");
+                return 0;
+            }
+            plannedClasses = 0;
+            plannedMethods = 0;
+            rejectedCount = 0;
+            int missing = 0;
+            for (TargetPicker.ClassVerdict verdict : verdicts) {
+                if (verdict.eligible()) {
+                    plannedClasses++;
+                    plannedMethods += verdict.methods;
+                    if (verdict.loaded != null) {
+                        candidates.add(verdict.loaded);
+                    }
+                } else {
+                    rejectedCount++;
+                }
+            }
+            missing = verdicts.size() - plannedClasses - rejectedCount;
+            send(source, "dispatch.hollow 计划 discovered=" + verdicts.size()
+                    + " eligible=" + plannedClasses
+                    + " rejected=" + rejectedCount
+                    + " missing=" + missing
+                    + " methods=" + plannedMethods);
+            for (TargetPicker.ClassVerdict verdict : verdicts) {
+                if (verdict.eligible() && selection.group.fromNested(verdict.internalName)) {
+                    send(source, "dispatch.hollow nested " + verdict.internalName
+                            + " identity=" + selection.group.identity(verdict.internalName)
+                            + " methods=" + verdict.methods);
+                }
+            }
+            for (TargetPicker.ClassVerdict verdict : verdicts) {
+                if (!verdict.eligible()) {
+                    send(source, "dispatch.hollow reject class=" + verdict.internalName
+                            + " reason=" + verdict.reason
+                            + (verdict.forceRequired ? " forceRequired=1" : ""));
+                }
+            }
         } else {
             send(source, "dispatch.hollow 缺少 jar 路径/SHA 或 --classes");
             return 0;
         }
 
-        DispatchEngine.Plan plan = DispatchEngine.plan(candidates, parsed.prefix, parsed.force);
-        for (String rejected : plan.rejected) {
-            send(source, "dispatch.hollow 跳过 " + rejected);
-        }
         if (parsed.force) {
             send(source, "dispatch.hollow 警告：--force 允许处置 launch 服务实现，可能破坏启动管线");
             ModLog.log(ModLog.AGENT, "dispatch.hollow warn force=1 launch-service-allowed");
         }
-        String planLine = "dispatch.hollow 将打空 " + plan.classes() + " 类 / " + plan.methods
+        String planLine = "dispatch.hollow 将打空 " + plannedClasses + " 类 / " + plannedMethods
                 + " 方法" + (parsed.prefix == null ? "" : " prefix=" + parsed.prefix)
-                + (parsed.force ? " force=1" : "");
+                + (parsed.force ? " force=1" : "")
+                + (parsed.persist ? " persist=1（重启后仍生效）" : "");
         send(source, planLine);
         ModLog.log(ModLog.AGENT, "dispatch.hollow plan target=" + DispatchPolicy.describeTarget(target)
-                + " classes=" + plan.classes() + " methods=" + plan.methods
-                + " skipped=" + plan.rejected.size() + " prefix=" + parsed.prefix
-                + " force=" + (parsed.force ? 1 : 0));
+                + " classes=" + plannedClasses + " methods=" + plannedMethods
+                + " skipped=" + rejectedCount + " prefix=" + parsed.prefix
+                + " force=" + (parsed.force ? 1 : 0)
+                + " persist=" + (parsed.persist ? 1 : 0));
         if (!DispatchPolicy.mayExecute(parsed.confirm, parsed.dryRun)) {
             send(source, parsed.dryRun
                     ? "dispatch.hollow dryrun：未写任何字节（--dryrun）"
                     : "dispatch.hollow 未加 --confirm：仅计划，未写任何字节");
             return 1;
         }
-        if (plan.classes() == 0) {
+        if (plannedClasses == 0) {
             send(source, "dispatch.hollow 计划为空，不执行");
             return 0;
         }
-        int job = DispatchEngine.enqueue(target, plan.accepted, parsed.force, loadPath, loadSha);
+        int job = DispatchEngine.enqueue(target, candidates, parsed.force, selection, parsed.persist);
         send(source, "dispatch.hollow 已入队 job=" + job
-                + "；执行后重启服务器可恢复，查看 /starsword dispatch status");
+                + "；执行后重启服务器可恢复，查看 /starsword dispatch status"
+                + (parsed.persist ? "；persist 已请求，落盘后重启自动生效" : ""));
         return 1;
     }
 
@@ -276,6 +382,7 @@ public final class DispatchCommand {
         boolean confirm;
         boolean dryRun;
         boolean force;
+        boolean persist;
         boolean entities;
         boolean sections;
         String error;
@@ -293,6 +400,7 @@ public final class DispatchCommand {
                     case "--confirm" -> out.confirm = true;
                     case "--dryrun" -> out.dryRun = true;
                     case "--force" -> out.force = true;
+                    case "--persist" -> out.persist = true;
                     case "--entities" -> out.entities = true;
                     case "--sections" -> out.sections = true;
                     case "--classes" -> {

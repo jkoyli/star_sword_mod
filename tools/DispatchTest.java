@@ -186,6 +186,20 @@ public final class DispatchTest {
         HollowPatcher.PatchResult noMethods = HollowPatcher.patch(Object.class, onlyConstructor);
         check("class with only constructor is rejected", !noMethods.ok
                 && "no-methods".equals(noMethods.reason));
+
+        // 只有 static 入口（premain/agentmain）也算可打空：MyAgent 家族就是这种形状。
+        byte[] agentLike = compile("AgentLike", """
+                public class AgentLike {
+                    private AgentLike() { }
+                    public static void premain(String args, java.lang.instrument.Instrumentation inst) { }
+                    public static void agentmain(String args, java.lang.instrument.Instrumentation inst) { }
+                }
+                """);
+        check("static premain/agentmain count as hollowable",
+                HollowPatcher.countMethods(agentLike) == 2);
+        HollowPatcher.PatchResult agentPatched = HollowPatcher.patch((ClassLoader) null, agentLike);
+        check("static-only class patches with two methods",
+                agentPatched.ok && agentPatched.methods == 2);
     }
 
     /** B3 native 目标集合 / active.tsv PID 门 / 预生成管线的纯函数回归。 */
@@ -293,6 +307,33 @@ public final class DispatchTest {
         }
         check("pregen source open on missing returns null",
                 HollowStore.Source.open(dir.resolve("nope.jar").toString()) == null);
+
+        // P1/P2：jar 组 / persist 格式 / persist 优先 / mismatch 拒绝。
+        HollowTargets.JarGroup group = HollowStore.scanGroup(jar.toString());
+        check("scanGroup sees single-jar group", group != null && group.jarCount() == 1);
+        String persist = group == null ? "" : HollowTargets.persistTsv(
+                group, List.of("FixtureLate"));
+        check("persist file validates", HollowTargets.validatePersist(persist) == null);
+        check("persist keeps outer sha", group != null
+                && persist.contains("sha256\t" + group.sha256));
+        check("persist class list round-trips",
+                HollowTargets.parsePersistClassNames(persist)
+                        .equals(List.of("FixtureLate")));
+        String active = HollowTargets.activeTsv(selfPid, jar.toString(),
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                List.of("FixtureLate", "FixtureOther"));
+        check("persist wins over active.tsv",
+                HollowTargets.effectiveTargets(active, persist).equals(Set.of("FixtureLate")));
+        check("invalid persist falls back to active.tsv",
+                HollowTargets.effectiveTargets(active, "garbage").size() == 2);
+        check("persist rejects bad version",
+                "bad-version".equals(HollowTargets.validatePersist(
+                        persist.replace("version\t1", "version\t0"))));
+        check("persist rejects foreign CodeSource",
+                HollowStore.persistMismatch(group, List.of("DispatchTest"),
+                        List.of(DispatchTest.class)) != null);
+        check("persist accepts empty loaded set",
+                HollowStore.persistMismatch(group, List.of("FixtureLate"), List.of()) == null);
 
         // 无 Class 的字节入口（预生成就是走这条）也必须能过结构校验。
         byte[] original = Files.readAllBytes(dir.resolve("FixtureOther.class"));
