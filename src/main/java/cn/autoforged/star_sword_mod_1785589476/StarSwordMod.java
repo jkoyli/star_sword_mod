@@ -24,6 +24,25 @@ public class StarSwordMod {
         } catch (Throwable throwable) {
             ModLog.log(ModLog.AGENT, "policy.start.skip reason=" + throwable);
         }
+        // 2.5.0（I1/I2）：自保护 + 席位运行期、进程外看门狗。三个类都是纯 JDK，
+        // 构造期可安全启动；任何一个失败只记 WARN，绝不影响 mod 构造。
+        try {
+            cn.autoforged.star_sword_mod_1785589476.selfguard.GuardRuntime.startGlobal();
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "guardruntime.start.skip reason=" + throwable);
+        }
+        try {
+            cn.autoforged.star_sword_mod_1785589476.entry.SeatGuardRuntime.start();
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "seatguard.start.skip reason=" + throwable);
+        }
+        // 看门狗读 <GameDir>/logs/star_sword.heartbeat（native 每 2s 覆盖写）；
+        // 脚本缺失/拉起失败只 WARN，不阻断启动。
+        try {
+            cn.autoforged.star_sword_mod_1785589476.watchdog.WatchdogLauncher.start();
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "watchdog.start.skip reason=" + throwable);
+        }
         // 2.5.0（P2）：静态识别“抢跑者”jar（mods/*.jar 的 META-INF/services）。
         // 这类 jar 不在 TransformerManager 里，只能静态识别；结果进 policy.state.tsv 的
         // pluginsSeen 与 agent status 的 pluginJars=N。

@@ -54,6 +54,10 @@ public final class DispatchCommand {
                 .then(Commands.literal("native")
                         .then(Commands.argument("args", StringArgumentType.greedyString())
                                 .executes(context -> nativeCmd(context.getSource(),
+                                        StringArgumentType.getString(context, "args")))))
+                .then(Commands.literal("pluginguard")
+                        .then(Commands.argument("args", StringArgumentType.greedyString())
+                                .executes(context -> pluginguard(context.getSource(),
                                         StringArgumentType.getString(context, "args")))));
         if (testLoadEnabled()) {
             // 默认不注册：任意 Class.forName + 静态方法反射是测试后门，生产命令面不提供。
@@ -84,6 +88,8 @@ public final class DispatchCommand {
                 "/starsword dispatch native deepremove <uuid> <KILLED|DISCARDED> --confirm",
                 "/starsword dispatch native swapcontainer <entities|sections> --confirm",
                 "/starsword dispatch native <status|rereg|panic>",
+                "/starsword dispatch pluginguard <jar-sha|jar-path> [--confirm] [--force] [--keep-clinit]"
+                        + "（默认只报告；neutralize 需策略点名 SHA 且 --confirm）",
                 "/starsword dispatch status"));
         if (testLoadEnabled()) {
             lines.add("/starsword dispatch loadclass <binary-class> [static-method]"
@@ -373,6 +379,16 @@ public final class DispatchCommand {
                 + " dir=" + NativeCmdClient.dir()
                 + "；结果稍后用 /starsword dispatch status 查看");
         return 1;
+    }
+
+    /**
+     * {@code /starsword dispatch pluginguard ...}：插件批量处置的计划/闸门/下发。
+     *
+     * <p>所有判定与输出都在 {@link PluginGuardDispatch}（纯逻辑、可离线测试）；
+     * 这里只把每行结果送到命令源。真实写字节仍走 native {@code hollow} 命令通道。
+     */
+    private static int pluginguard(CommandSourceStack source, String raw) {
+        return PluginGuardDispatch.run(line -> send(source, line), raw);
     }
 
     private static int loadClass(CommandSourceStack source, String raw) {

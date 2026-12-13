@@ -17,6 +17,7 @@
 #include "ss_log.h"
 #include "ss_policy.h"
 #include "ss_restore.h"
+#include "ss_seatguard.h"
 #include "ss_util.h"
 
 #include <stdio.h>
@@ -866,6 +867,161 @@ static void ss_nc_exec_policy_status(long long seq, ss_nc_result *r)
            seq, r->ms = ss_now_ms() - s_cmd_start_ms);
 }
 
+static void ss_nc_exec_seatguard_status(long long seq, ss_nc_result *r)
+{
+    char desc[256];
+
+    ss_nc_result_init(r, seq, "seatguard.status");
+    s_cmd_start_ms = ss_now_ms();
+    r->ok = 1;
+    r->count = 0;
+    r->done = 0;
+    r->failed = 0;
+    r->has_stat = 1;
+    (void)ss_seatguard_describe(desc, sizeof(desc));
+    snprintf(r->stat, sizeof(r->stat), "stat\t%s", desc);
+    ss_log(SS_LEVEL_INFO, "nativecmd.begin", "seq=%lld cmd=seatguard.status count=0", seq);
+    r->ms = ss_now_ms() - s_cmd_start_ms;
+    ss_log(SS_LEVEL_INFO, "nativecmd.done",
+           "seq=%lld cmd=seatguard.status ok=1 done=0 failed=0 ms=%lld", seq, r->ms);
+}
+
+static void ss_nc_exec_seatguard_readd(long long seq, ss_nc_result *r)
+{
+    char desc[256];
+    int rc = 0;
+
+    ss_nc_result_init(r, seq, "seatguard.readd");
+    s_cmd_start_ms = ss_now_ms();
+    r->count = 1;
+    rc = ss_seatguard_readd_now();
+    (void)ss_seatguard_describe(desc, sizeof(desc));
+    r->has_stat = 1;
+    snprintf(r->stat, sizeof(r->stat), "stat\tresult=%s\t%s",
+             (rc > 0) ? "ok" : ((rc == 0) ? "fail" : "no-java"), desc);
+    if (rc > 0) {
+        r->ok = 1;
+        r->done = 1;
+    } else {
+        r->ok = 0;
+        r->failed = 1;
+        ss_strlcpy(r->reason, (rc == 0) ? "readd-failed" : "no-java",
+                   sizeof(r->reason));
+        ss_log(SS_LEVEL_WARN, "nativecmd.fail",
+               "seq=%lld cmd=seatguard.readd reason=%s", seq, r->reason);
+    }
+    r->ms = ss_now_ms() - s_cmd_start_ms;
+    ss_log(SS_LEVEL_INFO, "nativecmd.done",
+           "seq=%lld cmd=seatguard.readd ok=%d done=%d failed=%d ms=%lld",
+           seq, r->ok, r->done, r->failed, r->ms);
+}
+
+/* I2：watchdog 的 policy.reload / selfguard.restore 需要 native 触发 Java 侧动作。
+ * 只调用我方静态无参入口；FindClass 失败时按已加载类兜底（模组类不在 app classpath）。 */
+static jclass ss_nc_find_own_class(JNIEnv *env, const char *slash_name)
+{
+    jclass found;
+
+    if (env == NULL || slash_name == NULL) {
+        return NULL;
+    }
+    found = (*env)->FindClass(env, slash_name);
+    if (found == NULL) {
+        (void)(*env)->ExceptionClear(env);
+        found = ss_restore_find_loaded(g_ss.jvmti, slash_name);
+    }
+    return found;
+}
+
+/* 返回 1=调用成功且 true，0=调用成功且 false，-1=Java 类/方法不可用，-2=调用抛异常。 */
+static int ss_nc_call_static_bool(const char *slash_name, const char *method)
+{
+    JNIEnv *env = ss_nc_get_env();
+    jclass klass;
+    jmethodID id;
+    jboolean value;
+
+    if (env == NULL) {
+        return -1;
+    }
+    klass = ss_nc_find_own_class(env, slash_name);
+    if (klass == NULL) {
+        return -1;
+    }
+    id = (*env)->GetStaticMethodID(env, klass, method, "()Z");
+    if (id == NULL) {
+        (void)(*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, klass);
+        return -1;
+    }
+    value = (*env)->CallStaticBooleanMethod(env, klass, id);
+    if ((*env)->ExceptionCheck(env)) {
+        (void)(*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, klass);
+        return -2;
+    }
+    (*env)->DeleteLocalRef(env, klass);
+    return value ? 1 : 0;
+}
+
+static void ss_nc_exec_selfguard_restore(long long seq, ss_nc_result *r)
+{
+    int rc = ss_nc_call_static_bool(
+            "cn/autoforged/star_sword_mod_1785589476/selfguard/GuardRuntime",
+            "forceRestoreNow");
+
+    ss_nc_result_init(r, seq, "selfguard.restore");
+    s_cmd_start_ms = ss_now_ms();
+    r->count = 1;
+    r->has_stat = 1;
+    snprintf(r->stat, sizeof(r->stat), "stat\tresult=%s\trestored=%d",
+             (rc == 1) ? "ok" : ((rc == 0) ? "no-tamper" : "unavailable"),
+             (rc == 1) ? 1 : 0);
+    if (rc >= 0) {
+        r->ok = 1;
+        r->done = 1;
+    } else {
+        r->failed = 1;
+        ss_strlcpy(r->reason, (rc == -2) ? "java-exception" : "no-java",
+                   sizeof(r->reason));
+        ss_log(SS_LEVEL_WARN, "nativecmd.fail",
+               "seq=%lld cmd=selfguard.restore reason=%s", seq, r->reason);
+    }
+    r->ms = ss_now_ms() - s_cmd_start_ms;
+    ss_log(SS_LEVEL_INFO, "nativecmd.done",
+           "seq=%lld cmd=selfguard.restore ok=%d done=%d failed=%d ms=%lld",
+           seq, r->ok, r->done, r->failed, r->ms);
+}
+
+static void ss_nc_exec_policy_reload(long long seq, ss_nc_result *r)
+{
+    int rc = ss_nc_call_static_bool(
+            "cn/autoforged/star_sword_mod_1785589476/policy/PolicyBootstrap",
+            "reloadNow");
+
+    ss_nc_result_init(r, seq, "policy.reload");
+    s_cmd_start_ms = ss_now_ms();
+    r->count = 1;
+    r->has_stat = 1;
+    snprintf(r->stat, sizeof(r->stat), "stat\tresult=%s",
+             (rc == 1) ? "reloaded" : ((rc == 0) ? "runtime-absent" : "unavailable"));
+    if (rc >= 0) {
+        r->ok = 1;
+        r->done = 1;
+    } else {
+        r->failed = 1;
+        ss_strlcpy(r->reason, (rc == -2) ? "java-exception" : "no-java",
+                   sizeof(r->reason));
+        ss_log(SS_LEVEL_WARN, "nativecmd.fail",
+               "seq=%lld cmd=policy.reload reason=%s", seq, r->reason);
+    }
+    r->ms = ss_now_ms() - s_cmd_start_ms;
+    ss_log(SS_LEVEL_INFO, "nativecmd.done",
+           "seq=%lld cmd=policy.reload ok=%d done=%d failed=%d ms=%lld",
+           seq, r->ok, r->done, r->failed, r->ms);
+}
+
+
 static void ss_nc_exec_deepremove(long long seq, const char *uuid, const char *mode,
                                   ss_nc_result *r)
 {
@@ -1273,6 +1429,14 @@ static void ss_nc_process_file(jvmtiEnv *jvmti, const char *dir, long long seq)
                 ss_nc_exec_status(seq, &sub);
             } else if (strcmp(cmd, "policy.status") == 0) {
                 ss_nc_exec_policy_status(seq, &sub);
+            } else if (strcmp(cmd, "seatguard.status") == 0) {
+                ss_nc_exec_seatguard_status(seq, &sub);
+            } else if (strcmp(cmd, "seatguard.readd") == 0) {
+                ss_nc_exec_seatguard_readd(seq, &sub);
+            } else if (strcmp(cmd, "selfguard.restore") == 0) {
+                ss_nc_exec_selfguard_restore(seq, &sub);
+            } else if (strcmp(cmd, "policy.reload") == 0) {
+                ss_nc_exec_policy_reload(seq, &sub);
             } else if (strcmp(cmd, "panic") == 0) {
                 /* 安全例外：panic 永远不被开关/预算锁死（否则失去最后恢复路径）。 */
                 if (ss_nc_gate(seq, cmd, NULL, arg1, arg2, &sub)) {

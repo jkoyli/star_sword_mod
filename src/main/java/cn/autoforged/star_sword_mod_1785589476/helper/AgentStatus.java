@@ -737,6 +737,9 @@ public final class AgentStatus {
         // 2.5.0：策略档位 + 每个带档位开关 + order.premain/pluginsSeen（唯一映射源 PolicyCatalog）。
         lines.addAll(cn.autoforged.star_sword_mod_1785589476.policy.PolicyStatus.describe(
                 cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get()));
+        // 恢复接线：席位（entry.SeatGuardRuntime）+ 自保护（selfguard.GuardRuntime）+ 当前通道。
+        // 只做反射读取，拿不到就显示 unknown，绝不因为某个类还没加载而让整份快照失败。
+        lines.add(recoveryLine());
         // P1/P2：进场层事实 + 抢跑者 jar 数（不在 TransformerManager 里，只能静态识别）。
         lines.add("entry: " + cn.autoforged.star_sword_mod_1785589476.entry.EarlyEntryProbe.statusLine());
         lines.add("pluginJars=" + cn.autoforged.star_sword_mod_1785589476.entry.PluginJarScanner
@@ -831,6 +834,104 @@ public final class AgentStatus {
             lines.add("  - [" + failure.phase() + "] " + failure.summary());
         }
         return lines;
+    }
+
+    /** 恢复行里单项文本的硬上限：状态行要短，超长只保留前缀。 */
+    private static final int RECOVERY_FIELD_MAX = 80;
+
+    /** 整行恢复摘要的上限（运行时自己会带 contested/tampered，仍需防刷屏）。 */
+    private static final int RECOVERY_LINE_MAX = 200;
+
+    /** 席位运行时的全限定名（由 entry 层提供；类可能尚未加载）。 */
+    private static final String SEAT_RUNTIME =
+            "cn.autoforged.star_sword_mod_1785589476.entry.SeatGuardRuntime";
+
+    /** 自保护运行时的全限定名（由 selfguard 层提供；类可能尚未加载）。 */
+    private static final String GUARD_RUNTIME =
+            "cn.autoforged.star_sword_mod_1785589476.selfguard.GuardRuntime";
+
+    /**
+     * 「恢复接线」状态行（R-EOL-61/62 的可见证据）：
+     * <pre>{@code
+     * recovery: seat=readd(3)/contested selfguard=restore(2)/report channels=native
+     * }</pre>
+     *
+     * <p>数据来源是<b>反射调用</b>，因为这两层的运行时类与本类不在同一加载时机上
+     * （状态命令可能在它们初始化之前就执行）；任何一步拿不到就显示 {@code unknown}，
+     * <b>绝不抛异常、绝不把“不知道”写成 ok</b>。语义上 {@code contested} 由被调用方
+     * 的 {@code statusLine()} 决定，本类只做透传，不改写成正常态。
+     *
+     * <p>刻意<b>不</b>放进 {@link #minimalStatusLines()}：最小快照的契约是不加载新类、
+     * 不阻塞，而 {@code Class.forName}/{@code Method.invoke} 可能触发类初始化。
+     */
+    private static String recoveryLine() {
+        // 自保护运行时的 statusLine() 就是整行（含 seat/selfguard/channels/contested），
+        // 有它就直接透传，避免把两种口径拼成一条自相矛盾的状态。
+        String full = invokeString(GUARD_RUNTIME, "statusLine");
+        if (!full.isEmpty()) {
+            String line = full.startsWith("recovery:") ? full : "recovery: " + full;
+            return shorten(line, RECOVERY_LINE_MAX);
+        }
+        String seat = recoveryField(SEAT_RUNTIME, "statusLine", "heartbeatSeat");
+        String self = selfguardToken(invokeString(GUARD_RUNTIME, "recoverySummary"));
+        return "recovery: seat=" + seat + " selfguard=" + self
+                + " channels=" + channel.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** {@code recoverySummary()} 形如 {@code selfguard=restore(2)/tampered=...}，只取自保护那一段。 */
+    private static String selfguardToken(String summary) {
+        if (summary.isEmpty()) {
+            return "unknown";
+        }
+        String value = summary;
+        if (value.startsWith("selfguard=")) {
+            value = value.substring("selfguard=".length());
+        }
+        int slash = value.indexOf('/');
+        if (slash >= 0) {
+            value = value.substring(0, slash);
+        }
+        value = value.trim();
+        return value.isEmpty() ? "unknown" : shorten(value, RECOVERY_FIELD_MAX);
+    }
+
+    /** 按顺序试多个静态无参方法，返回第一个非空字符串；全失败返回 {@code unknown}。 */
+    private static String recoveryField(String className, String... methods) {
+        for (String method : methods) {
+            String value = invokeString(className, method);
+            if (!value.isEmpty()) {
+                return shorten(value, RECOVERY_FIELD_MAX);
+            }
+        }
+        return "unknown";
+    }
+
+    /**
+     * 反射调用 {@code className.method()}（静态、无参），返回值转字符串。
+     * 类不存在 / 方法不存在 / 返回非字符串 / 抛任何 Throwable ⇒ 返回空串（由调用方降级）。
+     */
+    private static String invokeString(String className, String method) {
+        try {
+            Class<?> type = Class.forName(className, false, AgentStatus.class.getClassLoader());
+            java.lang.reflect.Method target = type.getMethod(method);
+            Object value = target.invoke(null);
+            if (!(value instanceof String text)) {
+                return "";
+            }
+            return text.replace('\r', ' ').replace('\n', ' ').trim();
+        } catch (Throwable ignored) {
+            // 类未加载/方法签名未定/被调用方内部异常：都只降级成 unknown。
+            return "";
+        }
+    }
+
+    /** 状态行要短：超长截断并加省略号。 */
+    private static String shorten(String raw, int max) {
+        String value = raw == null ? "" : raw.trim();
+        if (value.length() <= max) {
+            return value;
+        }
+        return value.substring(0, max) + "…";
     }
 
     /**

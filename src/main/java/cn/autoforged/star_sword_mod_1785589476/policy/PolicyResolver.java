@@ -14,7 +14,9 @@ import java.util.Map;
  * <ol>
  *   <li>{@code mode=purge} 但 {@code pluginguardTargets} 为空 ⇒ 降回 coexist；</li>
  *   <li>coexist 下任何主动清除档（pluginguard=neutralize / seatguard=strip-foreign /
- *       deathtrap.counter=hollow / contractl2=block / s3=enforce）⇒ 用 coexist 安全值；</li>
+ *       deathtrap.counter=hollow / contractl2=block / s3=enforce）⇒ 用 coexist 安全值；
+ *       {@code selfguard=restore} 不在主动清除集合里：它是用户显式选择的“自保护写回”，
+ *       coexist 映射本身给的是保守的 {@code report}；</li>
  *   <li>pluginguard=neutralize 但没有 targets ⇒ 降为 report。</li>
  * </ol>
  * 这是“默认只记录、不主动清除”的代码级保证，不依赖编辑器。

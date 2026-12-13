@@ -51,6 +51,25 @@ public final class PolicyBootstrap {
         return current.markPluginsSeen(count).pluginsSeen();
     }
 
+    /**
+     * watchdog 的 {@code policy.reload} 命令入口：立即重读 {@code policy.json}。
+     *
+     * <p>只读文件、原子写 {@code policy.state.tsv}；不修改配置文件。返回 true 表示运行时
+     * 已存在并完成一次 reload。
+     */
+    public static boolean reloadNow() {
+        PolicyRuntime current = runtime;
+        if (current == null) {
+            return false;
+        }
+        try {
+            current.reloadNow();
+            return true;
+        } catch (Throwable failed) {
+            return false;
+        }
+    }
+
     public static void stop() {
         PolicyRuntime current = runtime;
         if (current != null) {

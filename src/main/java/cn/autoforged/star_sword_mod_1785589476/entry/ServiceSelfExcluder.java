@@ -17,8 +17,9 @@ import java.util.function.LongSupplier;
  * <ul>
  *   <li>只过滤 {@link #isOwnClass(String)} 为真的 provider（本包 / 本模组前缀）；</li>
  *   <li>丢席位写 {@code seat.stripped} 日志，<b>同一 service 每 60 秒最多一行</b>；</li>
- *   <li>默认<b>不重加</b>我方 provider（{@link #readdOwnDefault()} 恒为 {@code false}，
- *       只有显式 {@code -Dstar_sword.seatguard.readd=true} 才由上层决定重加）；</li>
+ *   <li>本类自身<b>不重加</b>我方 provider（{@link #readdOwnDefault()} 恒为 {@code false}）；
+ *       I1 的运行期默认是 {@code seatguard=readd-own}，重加由 {@link SeatGuardRuntime} 负责，
+ *       只有显式 {@code -Dstar_sword.seatguard.readd=true} 才让本类也参与重加判定）；</li>
  *   <li>任何内部失败只 WARN，返回输入原样，绝不阻断启动。</li>
  * </ul>
  *

@@ -22,6 +22,7 @@
 #include "ss_hook.h"
 #include "ss_hollow.h"
 #include "ss_fieldwatch.h"
+#include "ss_heartbeat.h"
 #include "ss_invariant.h"
 #include "ss_jniops.h"
 #include "ss_jvmti.h"
@@ -30,6 +31,7 @@
 #include "ss_options.h"
 #include "ss_patch.h"
 #include "ss_policy.h"
+#include "ss_seatguard.h"
 #include "ss_sha256.h"
 #include "ss_ticktrigger.h"
 #include "ss_util.h"
@@ -572,6 +574,9 @@ static void ss_run_post_init(void)
     (void)ss_ctrl_start(g_ss.jvmti);
     /* 2.5.0：policy.state.tsv 200ms 轮询（order.premain / mode / 开关值只读）。 */
     (void)ss_policy_start(g_ss.jvmti, g_ss.attached);
+    /* I1/I2：席位恢复的 native 兜底触发（5s 调 Java tick）+ 进程内 native 心跳（2s 原子写）。 */
+    (void)ss_seatguard_start(g_ss.jvmti);
+    (void)ss_heartbeat_start(g_ss.jvmti);
     /* B 段：nativecmd 文件式命令（目录存在才起轮询/自检线程）；默认启用 */
     (void)ss_nativecmd_start(g_ss.jvmti);
     ss_log(SS_LEVEL_INFO, "agent.post-init.done",
@@ -617,6 +622,8 @@ static void JNICALL ss_cb_vm_death(jvmtiEnv *jvmti_env, JNIEnv *env)
     ss_policy_done();
     ss_ctrl_done();
     ss_nativecmd_done();
+    ss_seatguard_done();
+    ss_heartbeat_done();
     ss_log_close();
 }
 
@@ -908,6 +915,8 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
     ss_policy_done();
     ss_ctrl_done();
     ss_nativecmd_done();
+    ss_seatguard_done();
+    ss_heartbeat_done();
     ss_patch_free(g_ss_patches, g_ss_patch_count);
     g_ss_patch_count = 0;
     ss_baseline_free();

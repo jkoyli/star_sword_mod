@@ -586,6 +586,19 @@ native 侧在 **`GetEnv` 成功后、注册任何回调之前** `memcpy` 整张�
 事件与默认值见 `native/starsword_jvmti/PROTOCOL.md` §2.2 / §3.3 / §4.12；
 端到端自测：`selftest/run-snapshot-selftest.ps1`（on+shield / off / tablewatch 三组）。
 
+### 8.9 恢复接线、巡检与同意模型回归项（2026-12-14）
+
+`agent status` 新增一行 `recovery:`（`seat=` / `selfguard=` / `channels=`），它是下面三条
+回归项的**可观测入口**；拿不到运行时状态时显示 `unknown`，绝不显示 `ok`。
+
+| 项 | 覆盖 | 验收点 |
+| --- | --- | --- |
+| R-EOL-61 | 运行期恢复接线 | 状态行出现 `recovery: seat=... selfguard=... channels=...`，且与真实通道一致；恢复/写回动作在策略日志里逐条可查（`policy.loaded` 与恢复事件同一 200ms 周期）；类别尚未加载时该行显示 `unknown` 而不是抛错。 |
+| R-EOL-62 | 看门狗巡检 | `tools/watchdog/StarSwordWatchdog.ps1 -SelfTest` 覆盖心跳新鲜/过期/缺失/seat missing/坏 policy 五输入：进程存活时优先写 `seatguard.readd` / `selfguard.restore` / `policy.reload` 到 nativecmd，其次写 `logs/star_sword.alert.txt`；`watchdog.restart=on` 只在心跳**彻底缺失**（不是过期）且配置了运维重启命令时触发；不修改任何配置文件、不碰 `mods/`。 |
+| R-EOL-63 | 同意模型默认值 | 高风险档默认全部保守：`selfguard=report`、`pluginguard=report`、`seatguard=readd-own`；`coexist` 不会自动升级成 `restore`/`neutralize`/`strip-foreign`；用户显式 override 才生效（`PolicyCoreTest` 断言）。 |
+
+三条只改内存、不改 jar：hot 项 200ms/5s 内生效，restart 项重启生效；重启即复位。
+
 ## 9. 相关文档
 
 - **交接文档（当前版，下一会话从这里开始）**：[`handover-jvmti-native.md`](handover-jvmti-native.md)（历史全文：`archive/handover-jvmti-native-full-2026-12-09.md`）

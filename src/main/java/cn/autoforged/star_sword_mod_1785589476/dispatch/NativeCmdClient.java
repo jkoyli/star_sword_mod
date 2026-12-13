@@ -59,7 +59,8 @@ public final class NativeCmdClient {
 
     private static final Set<String> COMMANDS = new LinkedHashSet<>(List.of(
             "hollow", "restore", "deepremove", "swapcontainer", "rereg", "status", "panic",
-            "ctrl.set", "ctrl.get", "ctrl.dump"));
+            "ctrl.set", "ctrl.get", "ctrl.dump", "seatguard.readd", "seatguard.status",
+            "selfguard.restore", "policy.reload"));
 
     private static final AtomicLong LOCAL_SEQ = new AtomicLong();
     private static final Set<Long> PROCESSED = Collections.synchronizedSet(new LinkedHashSet<>());
@@ -170,7 +171,8 @@ public final class NativeCmdClient {
                     return "bad-kind";
                 }
             }
-            case "rereg", "status", "panic", "ctrl.dump" -> {
+            case "rereg", "status", "panic", "ctrl.dump", "seatguard.readd", "seatguard.status",
+                    "selfguard.restore", "policy.reload" -> {
                 if (values.length != 0) {
                     return "args";
                 }
