@@ -32,8 +32,13 @@ public final class HotkeyLauncher {
 
     public static final String PROP_BIN = "star_sword.hotkey.bin";
     public static final String PROP_COMBO = "star_sword.hotkey.combo";
+    public static final String PROP_COMBO2 = "star_sword.hotkey.combo2";
+    public static final String PROP_TOGGLE_ID = "star_sword.hotkey.toggleId";
+    public static final String PROP_TOGGLE_VALUE = "star_sword.hotkey.toggleValue";
     public static final String PROP_ENABLED = "star_sword.hotkey";
     public static final String DEFAULT_COMBO = "ctrl+alt+shift+f9";
+    public static final String DEFAULT_COMBO2 = "ctrl+alt+shift+f10";
+    public static final String DEFAULT_TOGGLE_ID = "attack_dispatch_hollow";
 
     private static volatile Process process;
     private static volatile boolean started;
@@ -70,6 +75,15 @@ public final class HotkeyLauncher {
                 command.add("--combo");
                 command.add(combo.trim());
             }
+            String combo2 = System.getProperty(PROP_COMBO2, DEFAULT_COMBO2);
+            if (combo2 != null && !combo2.isBlank()) {
+                command.add("--combo2");
+                command.add(combo2.trim());
+            }
+            command.add("--toggle-id");
+            command.add(System.getProperty(PROP_TOGGLE_ID, DEFAULT_TOGGLE_ID).trim());
+            command.add("--toggle-value");
+            command.add(System.getProperty(PROP_TOGGLE_VALUE, "1").trim());
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.directory(new File("."));
             builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
@@ -84,7 +98,9 @@ public final class HotkeyLauncher {
             }, "starsword-hotkey-shutdown"));
             ModLog.log(ModLog.AGENT, "hotkey.start exe=" + binary
                     + " parent=" + NativeCmdClient.currentPid()
-                    + " combo=" + combo + " dir=" + NativeCmdClient.dir());
+                    + " combo=" + combo + " combo2=" + combo2
+                    + " toggle=" + System.getProperty(PROP_TOGGLE_ID, DEFAULT_TOGGLE_ID)
+                    + " dir=" + NativeCmdClient.dir());
         } catch (Throwable throwable) {
             ModLog.log(ModLog.AGENT, "hotkey.start.fail exe=" + binary
                     + " error=" + throwable);

@@ -37,11 +37,13 @@
 #endif
 
 #define HOTKEY_ID 1
+#define HOTKEY_ID_TOGGLE 2
 #define PATH_CAP 1024
-#define BODY_CAP 128
+#define BODY_CAP 256
 
 static volatile LONG g_stop = 0;
 static const char *g_combo_text = "ctrl+alt+shift+f9";
+static const char *g_combo2_text = "ctrl+alt+shift+f10";
 
 /* ------------------------------------------------------------------ */
 /* 小工具                                                              */
@@ -222,6 +224,7 @@ static int next_sequence(const char *dir, unsigned long long *out) {
 /* ------------------------------------------------------------------ */
 
 static int write_one(const char *dir, unsigned long long seq,
+                     const char *command,
                      char *final_path, size_t final_cap,
                      char *body, size_t body_cap) {
     char name[64];
@@ -264,8 +267,9 @@ static int write_one(const char *dir, unsigned long long seq,
         return -1;
     }
 
-    n = snprintf(body, body_cap, "pid=%lu\npanic\n",
-                 (unsigned long)GetCurrentProcessId());
+    n = snprintf(body, body_cap, "pid=%lu\n%s\n",
+                 (unsigned long)GetCurrentProcessId(),
+                 (command == NULL ? "" : command));
     if (n < 0 || (size_t)n >= body_cap) {
         err_line("hotkey.error body-too-long\n");
         CloseHandle(handle);
@@ -304,7 +308,7 @@ static int write_one(const char *dir, unsigned long long seq,
     return 0;
 }
 
-static int publish_command(const char *dir,
+static int publish_command(const char *dir, const char *command,
                            char *final_path, size_t final_cap,
                            char *body, size_t body_cap,
                            unsigned long long *seq_out) {
@@ -316,7 +320,7 @@ static int publish_command(const char *dir,
         if (!next_sequence(dir, &seq)) {
             return -1;
         }
-        rc = write_one(dir, seq, final_path, final_cap, body, body_cap);
+        rc = write_one(dir, seq, command, final_path, final_cap, body, body_cap);
         if (rc == 0) {
             *seq_out = seq;
             return 0;
@@ -387,10 +391,13 @@ done:
     return ok;
 }
 
-static int self_test(const char *dir) {
+static int self_test(const char *dir, const char *toggle_command) {
     char final_path[PATH_CAP];
     char body[BODY_CAP];
+    char toggle_path[PATH_CAP];
+    char toggle_body[BODY_CAP];
     unsigned long long seq = 0;
+    unsigned long long toggle_seq = 0;
     unsigned long long size = 0;
 
     printf("self-test: dir=%s\n", dir);
@@ -398,7 +405,7 @@ static int self_test(const char *dir) {
         printf("self-test: fail reason=dir\n");
         return 1;
     }
-    if (publish_command(dir, final_path, sizeof(final_path),
+    if (publish_command(dir, "panic", final_path, sizeof(final_path),
                         body, sizeof(body), &seq) != 0) {
         printf("self-test: fail reason=write\n");
         return 1;
@@ -413,6 +420,23 @@ static int self_test(const char *dir) {
     }
     printf("self-test: format=ok size=%llu bom=none\n", size);
     printf("hotkey.hit combo=%s file=%s\n", g_combo_text, final_path);
+
+    if (toggle_command != NULL && *toggle_command != '\0') {
+        if (publish_command(dir, toggle_command, toggle_path, sizeof(toggle_path),
+                            toggle_body, sizeof(toggle_body), &toggle_seq) != 0) {
+            printf("self-test: fail reason=toggle-write\n");
+            return 1;
+        }
+        printf("self-test: toggle_seq=%llu\n", toggle_seq);
+        printf("self-test: toggle_file=%s\n", toggle_path);
+        printf("self-test: toggle_content:\n%s", toggle_body);
+        if (!validate_command_file(toggle_path, toggle_body, &size)) {
+            printf("self-test: fail reason=toggle-format\n");
+            return 1;
+        }
+        printf("self-test: toggle_format=ok\n");
+        printf("hotkey.hit combo=%s file=%s\n", g_combo2_text, toggle_path);
+    }
     printf("self-test: ok\n");
     return 0;
 }
@@ -523,7 +547,10 @@ static BOOL WINAPI console_ctrl_handler(DWORD type) {
 }
 
 static int run_hotkey(const char *dir, UINT mods, UINT vk,
-                      const char *combo, DWORD parent_pid) {
+                      const char *combo,
+                      UINT mods2, UINT vk2, const char *combo2,
+                      const char *toggle_command,
+                      DWORD parent_pid) {
     HANDLE parent = NULL;
     int rc = 0;
 
@@ -560,8 +587,19 @@ static int run_hotkey(const char *dir, UINT mods, UINT vk,
         return 1;
     }
 
-    err_line("hotkey.start pid=%lu dir=%s combo=%s parent=%lu\n",
-             (unsigned long)GetCurrentProcessId(), dir, combo,
+    if (!RegisterHotKey(NULL, HOTKEY_ID_TOGGLE, mods2 | MOD_NOREPEAT, vk2)) {
+        DWORD code = GetLastError();
+        err_line("hotkey.error register-toggle combo=%s code=%lu\n", combo2,
+                 (unsigned long)code);
+        UnregisterHotKey(NULL, HOTKEY_ID);
+        if (parent != NULL) {
+            CloseHandle(parent);
+        }
+        return 1;
+    }
+
+    err_line("hotkey.start pid=%lu dir=%s combo=%s combo2=%s parent=%lu\n",
+             (unsigned long)GetCurrentProcessId(), dir, combo, combo2,
              (unsigned long)parent_pid);
 
     while (!g_stop) {
@@ -584,13 +622,20 @@ static int run_hotkey(const char *dir, UINT mods, UINT vk,
                 g_stop = 1;
                 break;
             }
-            if (msg.message == WM_HOTKEY && msg.wParam == HOTKEY_ID) {
+            if (msg.message == WM_HOTKEY &&
+                (msg.wParam == HOTKEY_ID || msg.wParam == HOTKEY_ID_TOGGLE)) {
                 char final_path[PATH_CAP];
                 char body[BODY_CAP];
                 unsigned long long seq = 0;
-                if (publish_command(dir, final_path, sizeof(final_path),
+                const char *command = msg.wParam == HOTKEY_ID_TOGGLE
+                                          ? toggle_command : "panic";
+                const char *which = msg.wParam == HOTKEY_ID_TOGGLE
+                                        ? combo2 : combo;
+                if (publish_command(dir, command, final_path, sizeof(final_path),
                                     body, sizeof(body), &seq) == 0) {
-                    hit_line("hotkey.hit combo=%s file=%s", combo, final_path);
+                    hit_line("hotkey.hit combo=%s cmd=%s file=%s",
+                             which, msg.wParam == HOTKEY_ID_TOGGLE ? "ctrl.set" : "panic",
+                             final_path);
                 } else {
                     err_line("hotkey.error hit-write-failed dir=%s\n", dir);
                 }
@@ -605,6 +650,7 @@ static int run_hotkey(const char *dir, UINT mods, UINT vk,
     }
 
     UnregisterHotKey(NULL, HOTKEY_ID);
+    UnregisterHotKey(NULL, HOTKEY_ID_TOGGLE);
     if (parent != NULL) {
         CloseHandle(parent);
     }
@@ -621,19 +667,24 @@ static void usage(FILE *out) {
         "hotkey.exe - OS-level panic hotkey (Win32 console, no injection)\n"
         "\n"
         "Usage:\n"
-        "  hotkey.exe [--dir <nativecmd-dir>] [--combo <spec>] [--parent <pid>]\n"
-        "  hotkey.exe --self-test [--dir <dir>] [--combo <spec>]\n"
+        "  hotkey.exe [--dir <nativecmd-dir>] [--combo <spec>] [--combo2 <spec>]\n"
+        "             [--toggle-id <id>] [--toggle-value <0|1>] [--parent <pid>]\n"
+        "  hotkey.exe --self-test [--dir <dir>] [--combo <spec>] [--combo2 <spec>]\n"
         "\n"
         "Options:\n"
         "  --dir <path>     nativecmd directory (default: config/star_sword/nativecmd)\n"
-        "  --combo <spec>   default: ctrl+alt+shift+f9\n"
+        "  --combo <spec>   panic hotkey, default: ctrl+alt+shift+f9\n"
+        "  --combo2 <spec>  toggle hotkey, default: ctrl+alt+shift+f10\n"
+        "  --toggle-id <id> control id written by combo2, default: attack_dispatch_hollow\n"
+        "  --toggle-value   value written by combo2, default: 1\n"
         "                   modifiers: ctrl|alt|shift|win; key: F1..F24 or one letter\n"
         "  --parent <pid>   exit when this parent process exits (default: none)\n"
-        "  --self-test      do NOT register a hotkey; simulate one hit, write and\n"
-        "                   verify the command file, then exit 0/1\n"
+        "  --self-test      do NOT register hotkeys; simulate both hits, write and\n"
+        "                   verify the command files, then exit 0/1\n"
         "  --help           show this help\n"
         "\n"
-        "Writes <dir>/<seq>.cmd.tsv with first line 'pid=<pid>' and second line 'panic'.\n"
+        "Writes <dir>/<seq>.cmd.tsv: first line 'pid=<pid>', second line 'panic'\n"
+        "or 'ctrl.set<TAB><id><TAB><value>'.\n"
         "Exit codes: 0 ok, 1 runtime/self-test failure, 2 bad arguments\n",
         out);
 }
@@ -641,12 +692,19 @@ static void usage(FILE *out) {
 int main(int argc, char **argv) {
     const char *dir = "config/star_sword/nativecmd";
     const char *combo_raw = "ctrl+alt+shift+f9";
+    const char *combo2_raw = "ctrl+alt+shift+f10";
+    const char *toggle_id = "attack_dispatch_hollow";
+    int toggle_value = 1;
+    char toggle_command[192];
     DWORD parent_pid = 0;
     int self_test_mode = 0;
     int i;
     UINT mods = 0;
     UINT vk = 0;
+    UINT mods2 = 0;
+    UINT vk2 = 0;
     char canon[64];
+    char canon2[64];
 
     for (i = 1; i < argc; ++i) {
         const char *arg = argv[i];
@@ -668,6 +726,24 @@ int main(int argc, char **argv) {
                 return 2;
             }
             combo_raw = argv[i];
+        } else if (strcmp(arg, "--combo2") == 0) {
+            if (++i >= argc) {
+                err_line("hotkey.error missing-value arg=--combo2\n");
+                return 2;
+            }
+            combo2_raw = argv[i];
+        } else if (strcmp(arg, "--toggle-id") == 0) {
+            if (++i >= argc) {
+                err_line("hotkey.error missing-value arg=--toggle-id\n");
+                return 2;
+            }
+            toggle_id = argv[i];
+        } else if (strcmp(arg, "--toggle-value") == 0) {
+            if (++i >= argc) {
+                err_line("hotkey.error missing-value arg=--toggle-value\n");
+                return 2;
+            }
+            toggle_value = atoi(argv[i]) != 0 ? 1 : 0;
         } else if (strcmp(arg, "--parent") == 0) {
             char *end = NULL;
             unsigned long value;
@@ -693,10 +769,17 @@ int main(int argc, char **argv) {
     if (!parse_combo(combo_raw, &mods, &vk, canon, sizeof(canon))) {
         return 2;
     }
+    if (!parse_combo(combo2_raw, &mods2, &vk2, canon2, sizeof(canon2))) {
+        return 2;
+    }
     g_combo_text = canon;
+    g_combo2_text = canon2;
+    snprintf(toggle_command, sizeof(toggle_command), "ctrl.set\t%s\t%d",
+             toggle_id, toggle_value);
 
     if (self_test_mode) {
-        return self_test(dir);
+        return self_test(dir, toggle_command);
     }
-    return run_hotkey(dir, mods, vk, canon, parent_pid);
+    return run_hotkey(dir, mods, vk, canon, mods2, vk2, canon2,
+                      toggle_command, parent_pid);
 }
