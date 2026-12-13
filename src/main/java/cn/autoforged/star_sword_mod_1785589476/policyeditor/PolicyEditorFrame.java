@@ -2,6 +2,7 @@ package cn.autoforged.star_sword_mod_1785589476.policyeditor;
 
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyCatalog;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyDocument;
+import cn.autoforged.star_sword_mod_1785589476.policy.PolicyDocument.PolicyError;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyResolver;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicySwitch;
 
@@ -84,9 +85,11 @@ public final class PolicyEditorFrame extends JFrame {
     private final ButtonGroup modeGroup = new ButtonGroup();
     private final List<JRadioButton> modeButtons = new ArrayList<>();
     private final JTextArea deltaArea = new JTextArea();
+    private JLabel purgeCardWarning;
 
     private final SwitchTableModel switchModel = new SwitchTableModel();
     private final JTable switchTable = new JTable(switchModel);
+    private final JTextArea switchDetail = new JTextArea();
 
     private final JTextArea targetsArea = new JTextArea();
     private final JLabel targetsStatus = new JLabel(" ");
@@ -164,6 +167,7 @@ public final class PolicyEditorFrame extends JFrame {
         updateModeDelta();
         updateTargetsState();
         refreshStartup();
+        updateSwitchDetail();
         updateSaveButton();
     }
 
@@ -179,6 +183,7 @@ public final class PolicyEditorFrame extends JFrame {
             updateTargetsState();
             refreshStartup();
             refreshDiagnostics();
+            updateSwitchDetail();
             updateSaveButton();
         } finally {
             refreshing = false;
@@ -254,26 +259,10 @@ public final class PolicyEditorFrame extends JFrame {
         top.add(modeLabel);
         top.add(Box.createVerticalStrut(4));
 
-        JPanel modes = new JPanel(new GridLayout(3, 1, 0, 2));
+        JPanel modes = new JPanel(new GridLayout(3, 1, 0, 6));
         modes.setBackground(BG);
         for (String mode : PolicyCatalog.MODES) {
-            JRadioButton button = new JRadioButton(mode + "  —  " + modeExplanation(mode));
-            button.setBackground(BG);
-            button.setFont(button.getFont().deriveFont(Font.PLAIN, 12f));
-            button.setActionCommand(mode);
-            button.addActionListener(e -> {
-                if (refreshing) {
-                    return;
-                }
-                document.mode = mode;
-                document.updatedAt = PolicyDocument.now();
-                document.by = "PolicyEditor";
-                recompute();
-                status.setText("档位已切换为 " + mode + "（点保存写盘；policy.mode 是 hot，写盘后 200ms 内生效）");
-            });
-            modeGroup.add(button);
-            modeButtons.add(button);
-            modes.add(button);
+            modes.add(buildModeCard(mode));
         }
         top.add(modes);
         panel.add(top, BorderLayout.NORTH);
@@ -298,11 +287,59 @@ public final class PolicyEditorFrame extends JFrame {
         return panel;
     }
 
-    private static String modeExplanation(String mode) {
+    /** 三张模式卡片：RadioButton + modeDocs 全文；purge 卡片带 targets 红字提示。 */
+    private JPanel buildModeCard(String mode) {
+        JPanel card = new JPanel(new BorderLayout(4, 2));
+        card.setBackground(BG);
+        card.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(0xD8DCE3)),
+                BorderFactory.createEmptyBorder(4, 8, 4, 8)));
+
+        JRadioButton button = new JRadioButton(mode + "  —  " + modeTitle(mode));
+        button.setBackground(BG);
+        button.setFont(button.getFont().deriveFont(Font.BOLD, 12f));
+        button.setActionCommand(mode);
+        button.addActionListener(e -> {
+            if (refreshing) {
+                return;
+            }
+            document.mode = mode;
+            document.updatedAt = PolicyDocument.now();
+            document.by = "PolicyEditor";
+            recompute();
+            status.setText("档位已切换为 " + mode
+                    + "（点保存写盘；policy.mode 是 hot，写盘后 200ms 内生效）");
+        });
+        modeGroup.add(button);
+        modeButtons.add(button);
+        card.add(button, BorderLayout.NORTH);
+
+        JTextArea docs = new JTextArea(String.join("\n", PolicyCatalog.modeDocs(mode)));
+        docs.setEditable(false);
+        docs.setLineWrap(true);
+        docs.setWrapStyleWord(true);
+        docs.setRows(4);
+        docs.setFont(docs.getFont().deriveFont(Font.PLAIN, 11f));
+        docs.setForeground(MUTED);
+        docs.setBackground(new Color(0xFAFBFC));
+        docs.setBorder(BorderFactory.createEmptyBorder(2, 18, 2, 2));
+        card.add(docs, BorderLayout.CENTER);
+
+        if ("purge".equals(mode)) {
+            purgeCardWarning = new JLabel("需要至少 1 个 targets（当前 0 个），保存已禁用");
+            purgeCardWarning.setForeground(ERROR);
+            purgeCardWarning.setFont(purgeCardWarning.getFont().deriveFont(Font.BOLD, 11f));
+            purgeCardWarning.setVisible(false);
+            card.add(purgeCardWarning, BorderLayout.SOUTH);
+        }
+        return card;
+    }
+
+    private static String modeTitle(String mode) {
         return switch (mode) {
-            case "coexist" -> "只记录，不主动清除；主动清除档会被强制回落";
-            case "defend" -> "武装拦截（attachguard/exitblock=block），但仍不改写目标";
-            case "purge" -> "点名清除 targets；必须填 64 hex，只对本次进程生效";
+            case "coexist" -> "只记录（默认）";
+            case "defend" -> "武装拦截";
+            case "purge" -> "点名清除";
             default -> "";
         };
     }
@@ -331,8 +368,29 @@ public final class PolicyEditorFrame extends JFrame {
         card.setBackground(BG);
         card.setBorder(BorderFactory.createTitledBorder(
                 BorderFactory.createLineBorder(new Color(0xD8DCE3)),
-                "10 项总表（顺序/默认值/档位全部来自 PolicyCatalog；灰底=需要重启）"));
+                "11 项总表（顺序/默认值/档位全部来自 PolicyCatalog；灰底=需要重启）"));
         card.add(new JScrollPane(switchTable), BorderLayout.CENTER);
+
+        switchDetail.setEditable(false);
+        switchDetail.setLineWrap(true);
+        switchDetail.setWrapStyleWord(true);
+        switchDetail.setRows(5);
+        switchDetail.setFont(switchDetail.getFont().deriveFont(Font.PLAIN, 11f));
+        switchDetail.setBackground(new Color(0xFAFBFC));
+        switchDetail.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
+        JPanel detailCard = new JPanel(new BorderLayout());
+        detailCard.setBackground(BG);
+        detailCard.setBorder(BorderFactory.createTitledBorder(
+                BorderFactory.createLineBorder(new Color(0xD8DCE3)),
+                "选中行详情（作用范围 + 当前档位说明）"));
+        detailCard.add(new JScrollPane(switchDetail), BorderLayout.CENTER);
+        card.add(detailCard, BorderLayout.SOUTH);
+        switchTable.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                updateSwitchDetail();
+            }
+        });
+
         panel.add(card, BorderLayout.CENTER);
 
         JLabel hint = new JLabel("绿色列“覆盖”可编辑：选“跟随档位”清除 override；hot 项改动立即原子写 policy.json，"
@@ -652,6 +710,34 @@ public final class PolicyEditorFrame extends JFrame {
         }
     }
 
+    private void updateSwitchDetail() {
+        if (switchDetail == null) {
+            return;
+        }
+        int row = switchTable.getSelectedRow();
+        if (row < 0 || row >= PolicyEditorModel.tableRowCount()) {
+            switchDetail.setText("选中总表任意一行，这里显示它“管什么/不管什么”以及当前档位的中文说明。");
+            return;
+        }
+        PolicySwitch item = PolicyEditorModel.tableRows().get(row);
+        String current = resolved == null ? item.defaultValue() : resolved.value(item.id());
+        String currentDoc = PolicyCatalog.valueDoc(item.id(), current);
+        if (currentDoc.isEmpty()) {
+            currentDoc = "（该档位暂无说明）";
+        }
+        StringBuilder text = new StringBuilder();
+        text.append(item.id()).append("  当前值：").append(current).append('\n');
+        text.append("作用范围：").append(PolicyCatalog.scopeDoc(item.id())).append('\n');
+        text.append("当前档位：").append(currentDoc).append('\n');
+        text.append("可选档位：");
+        for (String value : item.values()) {
+            text.append('\n').append("  - ").append(value).append("：")
+                    .append(PolicyCatalog.valueDoc(item.id(), value));
+        }
+        switchDetail.setText(text.toString());
+        switchDetail.setCaretPosition(0);
+    }
+
     private void updateModeDelta() {
         if (resolved == null) {
             return;
@@ -679,14 +765,36 @@ public final class PolicyEditorFrame extends JFrame {
         }
         PolicyEditorModel.Targets parsed = PolicyEditorModel.parseTargets(targetsArea.getText());
         String block = parsed.ok()
-                ? PolicyEditorModel.saveBlockReason(selectedMode(), parsed.values())
-                : "targets 有非法行";
+                ? saveBlockText(selectedMode(), parsed.values())
+                : "targets 有 " + parsed.errors().size() + " 行不是 64 位十六进制";
+        boolean purgeNeedsTargets = isPurgeWithoutTargets(selectedMode(), parsed.values());
+        if (purgeCardWarning != null) {
+            purgeCardWarning.setVisible(purgeNeedsTargets);
+        }
         saveButton.setEnabled(block.isEmpty());
         saveButton.setToolTipText(block.isEmpty() ? "确认后原子写 policy.json"
                 : "不可保存：" + block);
         if (!block.isEmpty()) {
             status.setText("保存禁用：" + block);
         }
+    }
+
+    private static boolean isPurgeWithoutTargets(String mode, List<String> targets) {
+        return "purge".equals(mode) && (targets == null || targets.isEmpty());
+    }
+
+    /**
+     * 保存按钮禁用原因（纯函数，自测直接调用）。
+     * 只返回中文；空串 = 允许保存。
+     */
+    public static String saveBlockText(String mode, List<String> targets) {
+        if (!PolicyCatalog.isMode(mode)) {
+            return "未知档位：" + (mode == null ? "" : mode) + "，请改为 coexist / defend / purge";
+        }
+        if (isPurgeWithoutTargets(mode, targets)) {
+            return "purge 档需要至少 1 个 targets（当前 0 个）";
+        }
+        return "";
     }
 
     private boolean collectTargetsIntoDocument() {
@@ -707,9 +815,27 @@ public final class PolicyEditorFrame extends JFrame {
         }
         document.mode = selectedMode();
         PolicyEditorModel.Targets parsed = PolicyEditorModel.parseTargets(targetsArea.getText());
-        String block = PolicyEditorModel.saveBlockReason(document.mode, parsed.values());
+        String block = saveBlockText(document.mode, parsed.values());
         if (!block.isEmpty()) {
-            showError("不能保存", new IllegalArgumentException(block));
+            // 模式页已经显示红字 + 保存按钮禁用；这里不弹窗，避免“点一下就报错”。
+            status.setText("未保存：" + block);
+            tabs.setSelectedIndex(0);
+            return;
+        }
+        List<PolicyError> errors = structuredErrors(document);
+        if (!errors.isEmpty()) {
+            int choice = showSaveErrors(errors);
+            if (choice == 1) {
+                this.document = forceDefend(document);
+                recompute();
+                status.setText("已改为 defend 并重新保存");
+                persist(false);
+            } else if (choice == 0) {
+                tabs.setSelectedIndex(2);
+                status.setText("请先在 targets 页添加至少一个 64 位十六进制 SHA-256，再保存");
+            } else {
+                status.setText("已取消保存（未写盘）");
+            }
             return;
         }
         if ("purge".equals(document.mode)) {
@@ -737,14 +863,90 @@ public final class PolicyEditorFrame extends JFrame {
         persist(true);
     }
 
+    /** 结构化校验（对 normalized 后的文档；编辑器/自测共用）。 */
+    public static List<PolicyError> structuredErrors(PolicyDocument document) {
+        if (document == null) {
+            return List.of(new PolicyError("document_null", Map.of()));
+        }
+        return document.normalized().validateStructured();
+    }
+
+    /** “改为 defend 并保存”路径的纯函数：复制文档并只改 mode/by/updatedAt。 */
+    public static PolicyDocument forceDefend(PolicyDocument document) {
+        PolicyDocument copy = document == null ? PolicyDocument.defaults() : document.copy();
+        copy.mode = "defend";
+        copy.by = "PolicyEditor";
+        copy.updatedAt = PolicyDocument.now();
+        return copy;
+    }
+
+    /** 中文错误说明（不把英文原串丢给用户）。 */
+    public static String errorMessage(PolicyError error) {
+        if (error == null) {
+            return "未知校验错误";
+        }
+        return switch (error.code()) {
+            case "document_null" -> "策略文档为空，无法保存。";
+            case "version_not_positive" -> "策略版本号无效：当前为 "
+                    + error.param("version") + "（必须为正整数）。";
+            case "unknown_mode" -> "未知总档位：" + error.param("mode") + "。";
+            case "unknown_switch" -> "未知开关 id：" + error.param("id") + "。";
+            case "bad_value" -> "开关 " + error.param("id") + " 的档位值 "
+                    + error.param("value") + " 无效。";
+            case "bad_target_sha" -> "第 " + error.param("index")
+                    + " 个 target 不是 64 位十六进制：" + error.param("value") + "。";
+            case "purge_requires_targets" -> "purge 档必须先指定至少一个 pluginguard 目标"
+                    + "（SHA-256）；当前 " + error.param("targets") + " 个。";
+            default -> "校验失败（错误码 " + error.code() + "）。";
+        };
+    }
+
+    /** 中文修复建议（与错误逐条配对）。 */
+    public static String errorRepair(PolicyError error) {
+        if (error == null) {
+            return "请检查 policy.json 后重试。";
+        }
+        return switch (error.code()) {
+            case "document_null" -> "重新加载 policy.json，或点“重新加载”后再保存。";
+            case "version_not_positive" -> "把 version 改为 1（或删除 version 字段）后重新保存。";
+            case "unknown_mode" -> "把 mode 改成 coexist / defend / purge 之一。";
+            case "unknown_switch" -> "在开关总表里把这一项改为“跟随档位”，或从 override 删除。";
+            case "bad_value" -> "在开关总表里重新选择合法档位，或改为“跟随档位”。";
+            case "bad_target_sha" -> "去 targets 页改成 64 位十六进制，或删除这一行。";
+            case "purge_requires_targets" -> "去 targets 页添加至少 1 个 64 hex，"
+                    + "或点“改为 defend 并保存”。";
+            default -> "检查 policy.json 对应字段后重试。";
+        };
+    }
+
+    /**
+     * 可操作的保存失败对话框：每条原因一行中文 + 一行修复建议；按钮固定三件套。
+     *
+     * @return 0=去 targets 页，1=改为 defend 并保存，2=取消
+     */
+    private int showSaveErrors(List<PolicyError> errors) {
+        StringBuilder body = new StringBuilder("以下原因导致本次没有写盘：\n\n");
+        for (PolicyError error : errors) {
+            body.append("• ").append(errorMessage(error)).append('\n');
+            body.append("  修复：").append(errorRepair(error)).append('\n');
+        }
+        Object[] options = {"去 targets 页添加", "改为 defend 并保存", "取消"};
+        return JOptionPane.showOptionDialog(this, body.toString(), "无法保存（未写盘）",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE, null,
+                options, options[2]);
+    }
+
     /** 原子写 + 读回校验。interactive=false 时用于 hot 实时写，不弹确认框。 */
     private boolean persist(boolean interactive) {
         if (document == null) {
             return false;
         }
-        List<String> errors = PolicyFiles.validateForSave(document);
+        List<PolicyError> errors = structuredErrors(document);
         if (!errors.isEmpty()) {
-            showError("策略校验失败，未写盘", new IllegalArgumentException(String.join("\n", errors)));
+            status.setText("保存失败（未写盘）：" + errorMessage(errors.get(0)));
+            if (interactive) {
+                showSaveErrors(errors);
+            }
             return false;
         }
         document.updatedAt = PolicyDocument.now();
@@ -814,8 +1016,9 @@ public final class PolicyEditorFrame extends JFrame {
     }
 
     private void showError(String title, Throwable error) {
+        String detail = error == null || error.getMessage() == null ? "" : error.getMessage();
         JOptionPane.showMessageDialog(this,
-                title + "：\n" + (error == null ? "" : error.getMessage()),
+                title + "\n\n" + (detail.isEmpty() ? "没有更多信息。" : "技术细节（用于排查）：" + detail),
                 title, JOptionPane.ERROR_MESSAGE);
     }
 
@@ -898,6 +1101,8 @@ public final class PolicyEditorFrame extends JFrame {
             }
             combo.setSelectedItem(value == null ? FOLLOW_MODE : String.valueOf(value));
             combo.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+            updateComboTooltip(combo, item);
+            combo.addActionListener(e -> updateComboTooltip(combo, item));
             SwingUtilities.invokeLater(() -> {
                 if (combo != null && !combo.isPopupVisible()) {
                     combo.showPopup();
@@ -910,6 +1115,20 @@ public final class PolicyEditorFrame extends JFrame {
         public Object getCellEditorValue() {
             return combo == null || combo.getSelectedItem() == null
                     ? FOLLOW_MODE : combo.getSelectedItem();
+        }
+
+        private void updateComboTooltip(JComboBox<String> box, PolicySwitch item) {
+            if (box == null) {
+                return;
+            }
+            Object selected = box.getSelectedItem();
+            String value = selected == null ? FOLLOW_MODE : String.valueOf(selected);
+            if (FOLLOW_MODE.equals(value)) {
+                box.setToolTipText("跟随档位：不写 override，按当前 mode 映射生效");
+                return;
+            }
+            String doc = PolicyCatalog.valueDoc(item.id(), value);
+            box.setToolTipText(doc.isEmpty() ? value : value + "：" + doc);
         }
     }
 
@@ -927,7 +1146,25 @@ public final class PolicyEditorFrame extends JFrame {
                 component.setForeground(item.apply().isHot() ? Color.BLACK : new Color(0x555555));
             }
             if (component instanceof JLabel label) {
-                label.setToolTipText(column == 5 ? String.valueOf(value) : null);
+                if (column == 1) {
+                    String doc = PolicyCatalog.valueDoc(item.id(), String.valueOf(value));
+                    label.setToolTipText(doc.isEmpty() ? String.valueOf(value)
+                            : value + "：" + doc);
+                } else if (column == 5) {
+                    label.setToolTipText(String.valueOf(value));
+                } else if (column == 0) {
+                    label.setToolTipText(PolicyCatalog.scopeDoc(item.id()));
+                } else if (column == 6) {
+                    String selected = String.valueOf(value);
+                    if (FOLLOW_MODE.equals(selected)) {
+                        label.setToolTipText("跟随档位：不写 override，按当前 mode 映射生效");
+                    } else {
+                        String doc = PolicyCatalog.valueDoc(item.id(), selected);
+                        label.setToolTipText(doc.isEmpty() ? selected : selected + "：" + doc);
+                    }
+                } else {
+                    label.setToolTipText(null);
+                }
             }
             return component;
         }

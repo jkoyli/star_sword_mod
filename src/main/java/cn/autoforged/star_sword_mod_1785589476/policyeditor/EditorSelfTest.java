@@ -57,6 +57,7 @@ public final class EditorSelfTest {
 
     private void runAll() {
         tableChecks();
+        documentationChecks();
         targetsChecks();
         filesystemChecks();
         trustChecks();
@@ -67,7 +68,7 @@ public final class EditorSelfTest {
     private void tableChecks() {
         List<PolicySwitch> rows = PolicyEditorModel.tableRows();
         check("总表展示项数 == PolicyCatalog.switches()", rows.size() == PolicyCatalog.switches().size());
-        check("总表展示 10 项", rows.size() == 10);
+        check("总表展示 11 项", rows.size() == 11);
         check("分组顺序 == PolicyCatalog.groups()",
                 PolicyEditorModel.groups().equals(PolicyCatalog.groups()));
         int grouped = 0;
@@ -101,11 +102,16 @@ public final class EditorSelfTest {
         PolicySwitch exit = PolicyCatalog.get("exitblock");
         PolicySwitch plugin = PolicyCatalog.get("pluginguard");
         PolicySwitch seat = PolicyCatalog.get("seatguard");
+        PolicySwitch self = PolicyCatalog.get("selfguard");
         PolicySwitch counter = PolicyCatalog.get("deathtrap.counter");
         check("attachguard=restart", attach != null && attach.apply() == PolicySwitch.Apply.RESTART);
         check("exitblock=restart", exit != null && exit.apply() == PolicySwitch.Apply.RESTART);
         check("pluginguard=restart", plugin != null && plugin.apply() == PolicySwitch.Apply.RESTART);
         check("seatguard=hot", seat != null && seat.apply().isHot());
+        check("selfguard=hot 且默认 report",
+                self != null && self.apply().isHot() && "report".equals(self.defaultValue()));
+        check("seatguard 默认 readd-own",
+                seat != null && "readd-own".equals(seat.defaultValue()));
         check("deathtrap.counter=hot", counter != null && counter.apply().isHot());
         check("restart 行有“需要重启”标记",
                 attach != null && PolicyEditorModel.restartBadge(attach).contains("需要重启"));
@@ -139,6 +145,57 @@ public final class EditorSelfTest {
             }
         }
         return count;
+    }
+
+    private void documentationChecks() {
+        for (String mode : PolicyCatalog.MODES) {
+            List<String> docs = PolicyCatalog.modeDocs(mode);
+            check("模式 " + mode + " 有 3–5 行说明", docs.size() >= 3 && docs.size() <= 5);
+            String joined = String.join("\n", docs);
+            check("模式 " + mode + " 文案非空", !joined.isBlank());
+            check("模式 " + mode + " 文案包含“代价”", joined.contains("代价"));
+            check("模式 " + mode + " 文案包含“做什么”", joined.contains("做什么"));
+        }
+        for (PolicySwitch item : PolicyCatalog.switches()) {
+            Map<String, String> docs = PolicyCatalog.valueDocs(item.id());
+            check("开关 " + item.id() + " 有 scopeDoc",
+                    !PolicyCatalog.scopeDoc(item.id()).isBlank());
+            for (String value : item.values()) {
+                String doc = docs.get(value);
+                check("开关 " + item.id() + " 档位 " + value + " 有中文说明",
+                        doc != null && !doc.isBlank() && containsHan(doc));
+            }
+        }
+
+        String block = PolicyEditorFrame.saveBlockText("purge", List.of());
+        check("purge 空 targets 保存禁用原因为中文",
+                !block.isBlank() && block.contains("至少") && block.contains("targets"));
+        check("purge 有 targets 不阻止保存",
+                PolicyEditorFrame.saveBlockText("purge", List.of("a".repeat(64))).isEmpty());
+        check("coexist 空 targets 不阻止保存",
+                PolicyEditorFrame.saveBlockText("coexist", List.of()).isEmpty());
+
+        PolicyDocument purge = PolicyDocument.defaults();
+        purge.mode = "purge";
+        List<PolicyDocument.PolicyError> errors = PolicyEditorFrame.structuredErrors(purge);
+        check("purge 空 targets 报结构化 code",
+                errors.stream().anyMatch(e -> "purge_requires_targets".equals(e.code())));
+        check("结构化错误带 targets=0 参数",
+                errors.stream().anyMatch(e -> "purge_requires_targets".equals(e.code())
+                        && "0".equals(e.param("targets"))));
+        check("中文映射不是英文原串",
+                PolicyEditorFrame.errorMessage(errors.get(0)).contains("purge 档必须先指定")
+                        && !PolicyEditorFrame.errorMessage(errors.get(0))
+                        .startsWith("purge requires"));
+        check("修复建议可操作",
+                PolicyEditorFrame.errorRepair(errors.get(0)).contains("targets")
+                        && PolicyEditorFrame.errorRepair(errors.get(0)).contains("defend"));
+
+        PolicyDocument defend = PolicyEditorFrame.forceDefend(purge);
+        check("改为 defend 只改档位", "defend".equals(defend.mode)
+                && defend.pluginguardTargets.isEmpty());
+        check("改为 defend 后结构化错误清空",
+                PolicyEditorFrame.structuredErrors(defend).isEmpty());
     }
 
     private void targetsChecks() {
@@ -181,6 +238,7 @@ public final class EditorSelfTest {
 
             PolicyDocument badPurge = PolicyDocument.defaults();
             badPurge.mode = "purge";
+            var mtimeBefore = Files.getLastModifiedTime(policy);
             boolean rejectedPurge = false;
             try {
                 files.save(badPurge);
@@ -190,6 +248,14 @@ public final class EditorSelfTest {
             check("purge 空 targets 保存被拒绝", rejectedPurge);
             check("拒绝后原文件仍未被覆盖",
                     Files.readString(policy, StandardCharsets.UTF_8).equals(broken));
+            check("拒绝后 policy.json mtime 不变",
+                    Files.getLastModifiedTime(policy).equals(mtimeBefore));
+
+            PolicyDocument defendRescue = PolicyEditorFrame.forceDefend(badPurge);
+            PolicyDocument savedRescue = files.save(defendRescue);
+            check("改为 defend 并保存成功", "defend".equals(savedRescue.mode)
+                    && Files.readString(policy, StandardCharsets.UTF_8).contains("\"defend\""));
+            check("改为 defend 后可读回", "defend".equals(files.load().mode()));
 
             PolicyDocument good = PolicyDocument.defaults();
             good.mode = "defend";
@@ -324,6 +390,10 @@ public final class EditorSelfTest {
 
     private void fail(String name) {
         check(name, false);
+    }
+
+    private static boolean containsHan(String text) {
+        return text != null && text.codePoints().anyMatch(cp -> cp >= 0x4E00 && cp <= 0x9FFF);
     }
 
     private static boolean noTempFiles(Path dir) {

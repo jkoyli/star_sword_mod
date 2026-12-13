@@ -113,34 +113,99 @@ public final class PolicyDocument {
     }
 
     /**
-     * 字段级校验。返回空列表 = 可保存/可加载。
-     * <p>这里只报“格式错”，不静默修正；运行时的强制回落由 {@link PolicyResolver} 记录。
+     * 结构化校验错误：编辑器按 code 做中文映射，不再把英文原串直接展示给用户。
+     *
+     * <p>{@code params} 只放可展示的参数（id / value / version / index 等），
+     * 不能放堆栈或运行时对象。
      */
-    public List<String> validate() {
-        List<String> errors = new ArrayList<>();
+    public record PolicyError(String code, Map<String, String> params) {
+        public PolicyError {
+            code = code == null ? "" : code;
+            params = params == null ? Map.of() : Map.copyOf(params);
+        }
+
+        public String param(String key) {
+            return params.getOrDefault(key, "");
+        }
+
+        public static PolicyError of(String code) {
+            return new PolicyError(code, Map.of());
+        }
+
+        public static PolicyError of(String code, String key, String value) {
+            return new PolicyError(code, Map.of(key, value == null ? "" : value));
+        }
+    }
+
+    /**
+     * 字段级校验（结构化）。返回空列表 = 可保存/可加载。
+     *
+     * <p>这里只报“格式错”，不静默修正；运行时的强制回落由 {@link PolicyResolver} 记录。
+     * 中文文案与修复建议在编辑器侧映射（{@code PolicyEditorFrame}）。
+     */
+    public List<PolicyError> validateStructured() {
+        List<PolicyError> errors = new ArrayList<>();
         if (version <= 0) {
-            errors.add("version must be positive");
+            errors.add(new PolicyError("version_not_positive",
+                    Map.of("version", String.valueOf(version))));
         }
         if (!PolicyCatalog.isMode(mode)) {
-            errors.add("unknown mode: " + mode);
+            errors.add(new PolicyError("unknown_mode", Map.of("mode", String.valueOf(mode))));
         }
         for (Map.Entry<String, String> entry : override.entrySet()) {
             PolicySwitch item = PolicyCatalog.get(entry.getKey());
             if (item == null) {
-                errors.add("unknown switch: " + entry.getKey());
+                errors.add(new PolicyError("unknown_switch",
+                        Map.of("id", String.valueOf(entry.getKey()))));
             } else if (!item.accepts(entry.getValue())) {
-                errors.add("bad value for " + entry.getKey() + ": " + entry.getValue());
+                errors.add(new PolicyError("bad_value", Map.of(
+                        "id", String.valueOf(entry.getKey()),
+                        "value", entry.getValue() == null ? "" : entry.getValue())));
             }
         }
-        for (String target : pluginguardTargets) {
+        for (int i = 0; i < pluginguardTargets.size(); i++) {
+            String target = pluginguardTargets.get(i);
             if (target == null || !SHA256.matcher(target.trim()).matches()) {
-                errors.add("pluginguardTargets entry is not 64 hex: " + target);
+                errors.add(new PolicyError("bad_target_sha", Map.of(
+                        "index", String.valueOf(i + 1),
+                        "value", target == null ? "" : target)));
             }
         }
         if ("purge".equals(mode) && pluginguardTargets.isEmpty()) {
-            errors.add("purge requires at least one pluginguardTargets SHA-256");
+            errors.add(new PolicyError("purge_requires_targets",
+                    Map.of("targets", "0")));
         }
         return errors;
+    }
+
+    /**
+     * 兼容旧调用方的字符串校验（PolicyStore/PolicyFiles 仍用它决定“是否坏文件”）。
+     *
+     * <p><b>新代码和编辑器必须用 {@link #validateStructured()}。</b>这里的英文串只用于
+     * 内部异常/日志，不直接展示给用户；{@code purge requires at least one ...} 前缀
+     * 是 PolicyStore 的兼容判据，不能改。
+     */
+    @Deprecated
+    public List<String> validate() {
+        List<String> legacy = new ArrayList<>();
+        for (PolicyError error : validateStructured()) {
+            legacy.add(legacyText(error));
+        }
+        return legacy;
+    }
+
+    private static String legacyText(PolicyError error) {
+        return switch (error.code()) {
+            case "version_not_positive" -> "version must be positive";
+            case "unknown_mode" -> "unknown mode: " + error.param("mode");
+            case "unknown_switch" -> "unknown switch: " + error.param("id");
+            case "bad_value" -> "bad value for " + error.param("id") + ": " + error.param("value");
+            case "bad_target_sha" -> "pluginguardTargets entry is not 64 hex: "
+                    + error.param("value");
+            case "purge_requires_targets" ->
+                    "purge requires at least one pluginguardTargets SHA-256";
+            default -> error.code();
+        };
     }
 
     /** 规范化（去重/小写/排序）后在保存前调用。 */

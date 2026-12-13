@@ -1,6 +1,8 @@
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyCatalog;
+import cn.autoforged.star_sword_mod_1785589476.policy.PolicyDocument;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicySwitch;
 import cn.autoforged.star_sword_mod_1785589476.policyeditor.EditorSelfTest;
+import cn.autoforged.star_sword_mod_1785589476.policyeditor.PolicyEditorFrame;
 import cn.autoforged.star_sword_mod_1785589476.policyeditor.PolicyEditorMain;
 import cn.autoforged.star_sword_mod_1785589476.policyeditor.PolicyEditorModel;
 
@@ -45,12 +47,13 @@ public final class PolicyEditorTest {
         check("内建自检项数 >= 30", result.total() >= 30);
         check("编辑器展示项数 == PolicyCatalog 总表项数",
                 PolicyEditorModel.tableRowCount() == PolicyCatalog.switches().size());
-        check("总表仍是 10 项", PolicyCatalog.switches().size() == 10);
+        check("总表仍是 11 项", PolicyCatalog.switches().size() == 11);
         PolicySwitch attach = PolicyCatalog.get("attachguard");
         PolicySwitch exit = PolicyCatalog.get("exitblock");
         PolicySwitch plugin = PolicyCatalog.get("pluginguard");
         PolicySwitch counter = PolicyCatalog.get("deathtrap.counter");
         PolicySwitch seat = PolicyCatalog.get("seatguard");
+        PolicySwitch self = PolicyCatalog.get("selfguard");
         check("attachguard/exitblock/pluginguard 是 restart",
                 attach != null && exit != null && plugin != null
                         && attach.apply() == PolicySwitch.Apply.RESTART
@@ -59,12 +62,41 @@ public final class PolicyEditorTest {
         check("deathtrap.counter / seatguard 是 hot",
                 counter != null && seat != null
                         && counter.apply().isHot() && seat.apply().isHot());
+        check("selfguard 行存在且默认 report/hot",
+                self != null && "report".equals(self.defaultValue()) && self.apply().isHot());
+        check("seatguard 默认 readd-own",
+                seat != null && "readd-own".equals(seat.defaultValue()));
+
+        boolean docsCovered = true;
+        for (PolicySwitch item : PolicyCatalog.switches()) {
+            docsCovered &= PolicyCatalog.valueDocs(item.id()).size() == item.values().size()
+                    && !PolicyCatalog.scopeDoc(item.id()).isBlank();
+        }
+        check("每个开关每个档位都有 valueDocs + scopeDoc", docsCovered);
+        boolean modeDocsOk = true;
+        for (String mode : PolicyCatalog.MODES) {
+            List<String> docs = PolicyCatalog.modeDocs(mode);
+            modeDocsOk &= docs.size() >= 3 && docs.size() <= 5
+                    && String.join("\n", docs).contains("代价");
+        }
+        check("三个模式都有含“代价”的 modeDocs", modeDocsOk);
+        check("purge 空 targets 保存禁用为中文",
+                PolicyEditorFrame.saveBlockText("purge", List.of()).contains("至少"));
+        PolicyDocument purge = PolicyDocument.defaults();
+        purge.mode = "purge";
+        check("purge 空 targets 结构化错误",
+                PolicyEditorFrame.structuredErrors(purge).stream()
+                        .anyMatch(e -> "purge_requires_targets".equals(e.code())));
+        check("改为 defend 后校验通过",
+                PolicyEditorFrame.structuredErrors(
+                        PolicyEditorFrame.forceDefend(purge)).isEmpty());
         check("源码无 net.minecraft/net.minecraftforge import", noMinecraftImports());
         check("PolicyEditorMain --self-test 返回 0", selfTestExitZero());
 
         String checkText = checkOutput();
-        check("--check 打印 10 行开关",
-                countOccurrences(checkText, "\n") >= 10 && checkText.contains("attachguard"));
+        check("--check 打印 11 行开关",
+                countOccurrences(checkText, "\n") >= 11 && checkText.contains("attachguard")
+                        && checkText.contains("selfguard"));
         check("--check 对坏 policy.json 回落 coexist",
                 checkText.contains("fallback coexist") || checkText.contains("INVALID"));
 

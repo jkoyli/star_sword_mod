@@ -1,6 +1,6 @@
-# 策略与开关总表（2.5.0）
+# 策略与开关总表（2.5.1）
 
-> 适用版本：**2.5.0** · 默认姿态：**coexist（只记录，不主动清除）** · 最后核对：2026-12-14
+> 适用版本：**2.5.1** · 默认姿态：**coexist（只记录，不主动清除）** · 最后核对：2026-12-14
 >
 > 本文的开关表由 `PolicyCatalog.markdownTable()` 生成；**代码里的唯一映射源**是
 > `src/main/java/cn/autoforged/star_sword_mod_1785589476/policy/PolicyCatalog.java`。
@@ -46,19 +46,50 @@ override  >  mode 映射  >  代码默认
 
 1. `mode=purge` 但 `pluginguardTargets` 为空 ⇒ 降回 `coexist`；
 2. `coexist` 下出现主动清除档 ⇒ 用 coexist 安全值：
-   `pluginguard=report`、`seatguard=off`、`deathtrap.counter=report`、
+   `pluginguard=report`、`seatguard=readd-own`、`deathtrap.counter=report`、
    `contractl2=dryrun`、`s3=dryrun`；
 3. `pluginguard=neutralize`（无论来源）但没有 targets ⇒ 降为 `report`。
+
+`selfguard=restore` **不在**上面的主动清除集合里：它是用户显式选择的“自保护写回”，
+coexist 的映射值本身给的是保守的 `report`；显式 override 视为知情同意（见 §2.1）。
+
+### 2.1 我们只提供能力，不替用户决策（同意模型）
+
+`selfguard=restore`、`pluginguard=neutralize`、`seatguard=strip-foreign` 都可能影响其他
+模组的**合法注入/服务**：
+
+- `restore` 把关键类写回标准字节，可能顶掉别人对同一方法的正常注入；
+- `neutralize` 需要先在 targets 点名 jar SHA-256，仍可能破坏该模组的其他功能；
+- `strip-foreign` 摘除外来席位是**消耗战**（对方 5s 一轮，我们只能抢回），期间可能误伤
+  同台服务的第三方模组。
+
+所以三个开关的**代码默认全部是保守档**：`selfguard=report`、`pluginguard=report`、
+`seatguard=readd-own`。默认只观察、只加回我方席位，不做任何清除/写回。
+
+用户显式改档即视为**知情同意**：我们不替用户做决定，也不额外加二次确认弹窗。
+编辑器保存时的那次确认只解释“只对本次进程生效、重启复位”的范围，不是决策替代。
+
+我们只保证三件事：
+
+1. **逐条日志（可追溯）**：每次加载/回落/恢复都写 `logs/star_sword_policy.log`，
+   `agent status` 的 `recovery:` 行给出当前 `seat=`/`selfguard=`/`channels=`；
+2. **可随时关闭**：hot 项（含 `selfguard`、`seatguard`）200ms 内生效，restart 项下次启动生效；
+3. **重启即复位（只改内存，不改 jar）**：所有处置只作用于本次进程的字节码，不写
+   `mods/*.jar`、不加锁、不改名。
+
+建议路径：先 `selfguard=report` / `pluginguard=report` 看一段日志，确认真的是对手再升级；
+看到 `contested` 就照实上报，不要读成 `ok`。
 
 ## 3. 开关总表（唯一映射源）
 
 | id | 档位取值 | 代码默认 | 生效方式 | 风险 / 说明 |
 |---|---|---|---|---|
 | `policy.mode` | coexist / defend / purge | `coexist` | hot | 总档位：coexist 只记录；defend 武装拦截；purge 主动清除点名目标（只对本次进程生效）。 |
-| `attachguard` | off / audit / log / block | `audit` | restart | 拦截运行期 java agent 附加（`-javaagent`/`-agentpath` 在启动期，不受此开关管理）。 |
-| `exitblock` | off / scan / log / block | `log` | restart | 改写 `System.exit`/`Runtime.halt` 调用点；transformer 只在启动期注册，改档需重启。 |
-| `pluginguard` | off / report / neutralize | `report` | restart | 关闭 `mods/*.jar` 里的抢跑者服务；neutralize 必须先在 targets 点名 SHA-256。 |
-| `seatguard` | off / readd-own / strip-foreign | `off` | hot | 服务席位策略：readd-own 重加我方；strip-foreign 摘外来（白名单 FML/Mixin/AT/自己）。 |
+| `attachguard` | off / audit / log / block | `audit` | restart | 拦截运行期 java agent 附加（-javaagent/-agentpath 在启动期，不受此开关管理）。 |
+| `exitblock` | off / scan / log / block | `log` | restart | 改写 System.exit/Runtime.halt 调用点；transformer 只在启动期注册，改档需重启。 |
+| `pluginguard` | off / report / neutralize | `report` | restart | 关闭 mods/*.jar 里的抢跑者服务；neutralize 必须先在 targets 点名 SHA-256。 |
+| `seatguard` | off / readd-own / strip-foreign | `readd-own` | hot | 服务席位策略：readd-own 只加回我方席位（默认，不动别人）；strip-foreign 摘外来（白名单 FML/Mixin/AT/自己），需显式 targets，是消耗战。 |
+| `selfguard` | off / report / restore | `report` | hot | 关键类被改写时只记录（report）或写回标准字节（restore）；restore 可能顶掉其他模组的合法注入。 |
 | `deathtrap.counter` | off / report / hollow | `report` | hot | 死亡陷阱计数与关屏：hollow 会把命中方法改成默认返回。 |
 | `deathtrap.yield` | on / off | `on` | hot | 是否礼让原生死亡屏（on=只在判定命中时接管）。 |
 | `contractl2` | off / dryrun / block | `dryrun` | hot | 共享契约 L2：dryrun 只写计划；block 才写回标准字节。 |
@@ -72,7 +103,8 @@ override  >  mode 映射  >  代码默认
 | `attachguard` | audit | block | block |
 | `exitblock` | log | block | block |
 | `pluginguard` | report | report | neutralize |
-| `seatguard` | off | readd-own | strip-foreign |
+| `seatguard` | readd-own | readd-own | strip-foreign |
+| `selfguard` | report | report | report |
 | `deathtrap.counter` | report | report | hollow |
 | `deathtrap.yield` | on | on | on |
 | `contractl2` | dryrun | dryrun | block |
@@ -82,6 +114,143 @@ override  >  mode 映射  >  代码默认
 `attachguard` / `exitblock` / `pluginguard` 是 **restart**：它们依赖 native 武装或
 transformer 注册时机，改文件只写盘，不改变本进程；编辑器会显示“已保存，重启后生效”。
 其余是 **hot**：200ms 内重新解析并生效。
+
+### 3.2 三个总档位（modeDocs）
+
+**coexist**
+
+- 做什么：只记录，不主动清除；主动清除档会被强制回落。
+- 会改哪些开关：全部走代码默认——attachguard=audit、exitblock=log、pluginguard=report、seatguard=readd-own、selfguard=report。
+- 适用场景：首次部署、还没确认对手、或只想先看日志。
+- 代价：被摘席位/被改写字节时不会自动抢回，只留证据。
+
+**defend**
+
+- 做什么：武装拦截，不主动清除目标。
+- 会改哪些开关：attachguard=block、exitblock=block；pluginguard 仍 report、selfguard 仍 report、seatguard 仍 readd-own。
+- 适用场景：确认存在运行期注入/退出调用，但还不想清除目标。
+- 代价：可能误伤合法的 java agent 或模组退出路径；restart 项需重启。
+
+**purge**
+
+- 做什么：按 pluginguardTargets 点名清除，并武装拦截。
+- 会改哪些开关：pluginguard=neutralize、seatguard=strip-foreign、deathtrap.counter=hollow、contractl2=block、s3=enforce、attachguard/exitblock=block；selfguard 仍 report。
+- 适用场景：已定位对手 jar/SHA，并接受消耗战。
+- 代价：会顶掉目标全部功能；只对本次进程生效；targets 为空时拒绝保存。
+
+### 3.3 每个开关的档位说明（valueDocs）
+
+#### `policy.mode`
+
+作用范围：管总档位与 mode 映射；不管单个 override 的具体执行结果。
+
+| 档位 | 说明 |
+|---|---|
+| `coexist` | 做什么：只记录，不主动清除；任何主动清除档都会被强制回落。什么时候用：首次部署、还没确认对手、或只想先看日志。代价：被摘席位/被改写字节时不会自动抢回，只留证据。 |
+| `defend` | 做什么：武装拦截（attachguard/exitblock=block），只挡不删。什么时候用：确认存在运行期注入/退出调用，但还不想清除目标。代价：可能误伤合法的 java agent 或模组退出路径。 |
+| `purge` | 做什么：按 pluginguardTargets 点名清除，主动改写/隔离目标。什么时候用：已定位对手 jar/SHA，并接受消耗战。代价：会顶掉目标全部功能；只对本次进程生效；targets 为空时拒绝保存。 |
+
+#### `attachguard`
+
+作用范围：管运行期 java agent 入口（Agent_OnAttach）；不管启动期 -javaagent/-agentpath，也不管 native 注入。
+
+| 档位 | 说明 |
+|---|---|
+| `off` | 做什么：不装 hook，完全不管运行期 agent。什么时候用：与其它 agent 冲突、或明确放弃这层防护。代价：运行期 attach 完全不可见，等于放弃这层防护。 |
+| `audit` | 做什么：装 hook，只记录谁在 attach，全部放行（默认）。什么时候用：先观察再决定是否升级。代价：没有拦截能力，只多一份日志。 |
+| `log` | 做什么：识别外来来源并记录，但仍然放行；比 audit 多一个“会不会拦”的判断结果。什么时候用：准备升级 block 前，先确认误伤范围。代价：仍然不阻止注入，日志量更大。 |
+| `block` | 做什么：未登记来源直接拒绝（需要重启生效）。什么时候用：已建立 trust.jsonl 白名单、确认合法 agent 后。代价：误伤时该 agent 会被拒；把它的 jar 写进 trust.jsonl 才能放行。 |
+
+#### `exitblock`
+
+作用范围：管启动 classpath 之外模组类的 System.exit/Runtime.halt 调用点；不管 JVM 内部/平台类，也不管非退出路径。
+
+| 档位 | 说明 |
+|---|---|
+| `off` | 做什么：不扫描、不改写任何退出调用点。什么时候用：排查兼容性问题、或明确不需要这层防护。代价：对手可随时用 System.exit/Runtime.halt 结束进程。 |
+| `scan` | 做什么：只读扫描，记录谁含 exit/halt 调用点，一个字节都不改。什么时候用：首次部署、先确认影响面。代价：不提供任何实际拦截。 |
+| `log` | 做什么：把调用点改写到桥接，记录后照常执行原退出。什么时候用：需要证据、又不想改变退出行为。代价：字节已被改写，可能与其它 transformer 冲突。 |
+| `block` | 做什么：改写调用点；关窗/退出路径接管关停，其它路径记录 WARN 后不执行。什么时候用：确认对手用退出调用打你、且接受接管关停。代价：可能阻止合法模组的退出流程；需要重启生效。 |
+
+#### `pluginguard`
+
+作用范围：管 mods/*.jar 里 META-INF/services 声明的抢跑者服务；不管普通模组功能，也不碰未点名的 jar。
+
+| 档位 | 说明 |
+|---|---|
+| `off` | 做什么：不扫描 mods/*.jar 的抢跑者服务。什么时候用：排查启动冲突、或明确不需要。代价：抢跑者服务可继续进入 ModLauncher。 |
+| `report` | 做什么：只报告哪些 jar 声明了 ITS/LPS 等抢跑者服务，不改字节（默认）。什么时候用：先建立“谁在抢跑”的清单。代价：不阻止任何服务注册。 |
+| `neutralize` | 做什么：关闭 plugins 点名的 jar 里的抢跑者服务实现。什么时候用：已用 SHA-256 精确点名、确认是目标。代价：必须 targets 非空；可能连带破坏该 jar 的其它功能，只对本次进程生效。 |
+
+#### `seatguard`
+
+作用范围：管我方 ITS/LPS provider 席位是否还在；只加回/摘除自己的或显式 targets 的席位，不改别人的类与 jar。
+
+| 档位 | 说明 |
+|---|---|
+| `off` | 做什么：不检查、不重加我方 ITS/LPS 席位。什么时候用：排查启动时序、或明确不需要。代价：席位被摘后不会自动恢复。 |
+| `readd-own` | 做什么：每 5s 检查我方 ITS/LPS 席位，缺失时只把自己那条加回（默认）。什么时候用：绝大多数情况；只动自己，误伤面最小。代价：频繁被摘时进入 contested 退避（15s/60s/300s），仍有拉锯成本。 |
+| `strip-foreign` | 做什么：在 readd-own 基础上，按显式 targets 摘除外来席位。什么时候用：确认某个外来 provider 在抢你的席位，并接受消耗战。代价：必须显式 targets；会改变别人的服务列表，是持续消耗战。 |
+
+#### `selfguard`
+
+作用范围：管我方关键类的标准字节是否被改写；不管别人类，也不管合法的基线更新窗口。
+
+| 档位 | 说明 |
+|---|---|
+| `off` | 做什么：不检测我方关键类字节。什么时候用：排查兼容性、或明确不需要。代价：关键类被掏空/改写时完全不可见。 |
+| `report` | 做什么：检测并逐条记录关键类字节变化，不改字节（默认）。什么时候用：先观察谁在改、改了什么。代价：只留证据，不自动恢复。 |
+| `restore` | 做什么：检测到标准字节不一致时，用 Instrumentation.redefine 写回标准字节。什么时候用：确认关键类被对手改写、且接受写回。代价：可能顶掉其它模组的合法注入；连续失败会按 15s/60s/300s 退避。 |
+
+#### `deathtrap.counter`
+
+作用范围：管死亡陷阱计数、命中判断与关屏；不管血量/伤害/移除等其它层。
+
+| 档位 | 说明 |
+|---|---|
+| `off` | 做什么：不统计死亡陷阱命中，也不接管关屏。什么时候用：排查关屏/死亡屏冲突。代价：不提供任何计数与处置。 |
+| `report` | 做什么：统计命中并记录，只上报不改变方法（默认）。什么时候用：先确认死亡陷阱是否被触发。代价：不阻止陷阱，只留证据。 |
+| `hollow` | 做什么：把命中的方法改成默认返回，并接管关屏。什么时候用：确认是恶意死亡陷阱、且接受方法被掏空。代价：会连带废掉该类所属模组的全部功能，只对本次进程生效。 |
+
+#### `deathtrap.yield`
+
+作用范围：管是否把死亡屏礼让给原生实现；不管计数与命中判定。
+
+| 档位 | 说明 |
+|---|---|
+| `on` | 做什么：只在判定命中时接管，否则礼让原生死亡屏（默认）。什么时候用：绝大多数情况，保留原版体验。代价：判定不命中时不会接管。 |
+| `off` | 做什么：不礼让原生死亡屏，按我方策略处理。什么时候用：原生死亡屏被对手劫持、需要强制接管。代价：可能改变正常死亡体验。 |
+
+#### `contractl2`
+
+作用范围：管共享契约语义被替换后的 L2 写回；不管 L0 只读探针与取证。
+
+| 档位 | 说明 |
+|---|---|
+| `off` | 做什么：不做共享契约 L2 写回。什么时候用：排查契约冲突。代价：语义被替换时不会恢复。 |
+| `dryrun` | 做什么：只写计划，不写回标准字节（默认）。什么时候用：先确认 L2 会改哪些类。代价：只留证据，不恢复。 |
+| `block` | 做什么：把被判定替换的共享契约写回标准字节。什么时候用：确认 L0 语义被替换、且接受写回。代价：可能顶掉合法的契约实现，只对本次进程生效。 |
+
+#### `s3`
+
+作用范围：管 S3′ 可逆隔离的候选、归属与改写；不管 L2 契约写回与 L0 探针。
+
+| 档位 | 说明 |
+|---|---|
+| `off` | 做什么：不做 S3′ 可逆隔离。什么时候用：排查隔离冲突。代价：被判定来源的类不会被隔离。 |
+| `dryrun` | 做什么：只生成隔离计划，不改写/不隔离（默认）。什么时候用：先确认候选集与归属。代价：只留证据，不处置。 |
+| `audit` | 做什么：执行隔离但只记录、不阻断。什么时候用：灰度验证隔离效果。代价：会改写类，但仍可能放过部分路径。 |
+| `enforce` | 做什么：改写/隔离被判定来源的类。什么时候用：确认来源、接受可逆隔离。代价：可能影响共享该类的其它模组，只对本次进程生效。 |
+
+#### `dispatch`
+
+作用范围：管管理员定向处置命令面（hollow/restore 等）；不管普通策略开关的自动生效。
+
+| 档位 | 说明 |
+|---|---|
+| `off` | 做什么：不开放管理员定向处置命令面（默认）。什么时候用：日常运行。代价：临时处置要走启动参数或手动命令。 |
+| `on` | 做什么：开放 /starsword dispatch 定向处置（仍需 --confirm）。什么时候用：管理员现场处置、且接受逐类日志与预算。代价：命令面本身是高权限入口，误用会改变目标功能。 |
+
 
 ## 4. 热加载与 native
 
@@ -117,7 +286,7 @@ updatedAt<TAB>...
 - 所有处置只改内存字节，**不修改/不加锁/不改名对手 jar**；FreshLoader 从 jar 重载是读操作，
   我们只接受“重启恢复”的边界。
 
-## 6. 双击策略编辑器（2.5.0）
+## 6. 双击策略编辑器（2.5.1）
 
 发布 jar 的 manifest 带：
 
@@ -128,11 +297,11 @@ Main-Class: cn.autoforged.star_sword_mod_1785589476.policyeditor.PolicyEditorMai
 三种入口（**推荐第 3 种**）：
 
 ```powershell
-# 1) 双击 dist\star_sword_mod-2.5.0.JAR —— 不推荐：
+# 1) 双击 dist\star_sword_mod-2.5.1.JAR —— 不推荐：
 #    Windows 的 .jar 关联常指向 Java 8 的 javaw，会报 "A Java Exception has occurred"
 #    （UnsupportedClassVersionError：class file 61 vs 52）
 # 2) 命令行指定游戏目录（用 JDK 17 的 javaw）
-javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
+javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
 # 3) 包装脚本（自动找 dist 或 build/libs + 自动找 JDK 17 + --self-test 预检）
 dist\policy-editor.cmd C:\mcv\server
 ```
@@ -146,15 +315,22 @@ dist\policy-editor.cmd C:\mcv\server
 
 页面：
 
-1. **档位**：coexist / defend / purge；实时列出该档会改变哪些开关（读 `modeDelta`）；
-2. **开关总表**：按组列出 10 项，显示 `id | 当前有效值 | 来源 | 默认值 | 生效方式 | 风险`；
+1. **档位**：三张模式卡片，每张显示 §3.2 的 `modeDocs` 全文（做什么 / 改哪些开关 / 适用 / 代价）；
+   选 purge 且 targets 为空时，卡片内红字“需要至少 1 个 targets”，保存按钮禁用，**不弹窗**；
+   实时列出该档会改变哪些开关（读 `modeDelta`）；
+2. **开关总表**：按组列出 11 项，显示 `id | 当前有效值 | 来源 | 默认值 | 生效方式 | 风险`；
+   选中任意行，下方详情区显示该开关的 `scopeDoc` + 当前值 `valueDocs`（并列出全部档位说明）；
+   悬停“当前有效值”或值下拉框时，tooltip 显示对应档位的 valueDocs；
    restart 行灰底标“需要重启”，hot 行实时写文件；
 3. **targets**：pluginguardTargets（64 hex 校验）+ trust.jsonl（增删 + SHA 校验）；
    purge 且 targets 空 ⇒ 保存禁用；
 4. **启动参数**：按游戏目录生成 premain 优先参数（`-agentpath` 最前 + `-javaagent` + 选项串），可复制；
 5. **诊断（只读）**：policy.json / mechanic.state.tsv / persist.tsv / active.tsv /
    `logs/star_sword_early.marker` 的存在、mtime、摘要；当前进程是否在跑、是否 premain 先手。
-6. **保存**：原子写 + 确认框；purge 二次确认（“清除目标全部功能、只对本次进程生效、重启恢复”）。
+6. **保存**：原子写 + 确认框（只说明“只对本次进程生效、重启复位”的范围，
+   **不替用户决定档位**；显式改档 = 知情同意，见 §2.1）。校验失败弹“无法保存（未写盘）”：
+   每条中文原因 + 修复建议 + `[去 targets 页添加]` / `[改为 defend 并保存]` / `[取消]`；
+   规则不变：`purge` 仍必须先给至少 1 个 64 hex target。
 
 ## 7. 离线验收
 
@@ -168,3 +344,10 @@ java -cp "build\classes\java\main;build\tools-test" cn.autoforged.star_sword_mod
 ```
 
 未验证项（真机）：双击文件关联、游戏运行中改 restart 开关的真实生效、purge 对真实对手 jar 的效果。
+
+本轮新增的回归项（验收点见 [`docs/jvmti-native.md`](jvmti-native.md) §8.9）：
+**R-EOL-61**（运行期恢复接线，`agent status` 的 `recovery:` 行）、
+**R-EOL-62**（看门狗巡检，contested 照实显示）、
+**R-EOL-63**（同意模型默认值：`selfguard=report` / `pluginguard=report` / `seatguard=readd-own`）。
+`PolicyCoreTest` 已断言总表 11 项、三档映射与默认值；`selfguard=restore` 的显式 override 不被
+coexist 强制回落（同意模型），但恢复效果属真机未验证。

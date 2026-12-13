@@ -29,7 +29,7 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 | 项 | 值 |
 | --- | --- |
 | 当前版本 | **2.5.0**（`gradle.properties` 的 `mod_version`） |
-| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.5.0.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.5.0.JAR)（内嵌 native DLL，含 native CFLH；策略编辑器请双击 `dist/policy-editor.cmd`） |
+| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.5.1.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.5.1.JAR)（内嵌 native DLL，含 native CFLH；策略编辑器请双击 `dist/policy-editor.cmd`） |
 | 运行环境 | Minecraft 1.20.1 · Forge 47.x · JDK 17 |
 | 构建 | Gradle 8.14.x（wrapper 已带）+ JDK 17 |
 | 许可 | All Rights Reserved（见 [许可与声明](#许可与声明)） |
@@ -111,7 +111,9 @@ JVMTI 链序 = env 创建顺序，**最后说话**；`redefineClasses` 走 CFLH 
 我们承认这是**同一层能力**：对手能做的（服务层抢跑、late attach、改字节），我们也在做；
 区别只在于三条约束——**点名、可观测、可撤销**。因此：
 
-- 不把“保住服务席位”当目标（5s 内被摘是预期，丢席位记 `seat.stripped`，默认不重加）；
+- 不把“保住服务席位”当目标（5s 内被摘是预期，丢席位记 `seat.stripped`）；
+  `seatguard=readd-own`（默认）只加回**我方**席位，不摘别人；要摘外来得显式
+  `strip-foreign` 并点名 targets，且这是消耗战；
 - 不假装“永久生效”：所有处置只对本次进程，重启复位；
 - 不把 `neutralized` 和 `contested` 混为一谈：链序不满足就报 contested/unavailable。
 
@@ -121,16 +123,31 @@ JVMTI 链序 = env 创建顺序，**最后说话**；`redefineClasses` 走 CFLH 
 （`pluginguard=neutralize` / `seatguard=strip-foreign` / `deathtrap.counter=hollow` /
 `contractl2=block` / `s3=enforce`），运行时会强制回落到安全值并记 `policy.forced coexist`。
 要真正处置，必须显式切 `defend`/`purge` 并（对 pluginguard）点名 jar SHA-256。
+`selfguard=restore` 不在这份强制回落清单里：coexist 映射给的是 `report`，显式 override
+才写回（知情同意），见下一节。
 开关总表与热加载见 [`docs/policy.md`](docs/policy.md)。
 
-### 双击策略编辑器（2.5.0）
+### 我们只提供能力，不替用户决策（同意模型）
+
+`selfguard=restore` / `pluginguard=neutralize` / `seatguard=strip-foreign` 都可能影响其他
+模组的**合法注入/服务**（`restore` 可能顶掉别人的注入，`strip-foreign` 是消耗战，
+`neutralize` 需要点名的 targets 且仍可能误伤）。默认全部是保守档：
+`selfguard=report`、`pluginguard=report`、`seatguard=readd-own`。
+
+- 用户显式改档即视为**知情同意**：我们不加二次确认弹窗，也不替用户决策；
+- 三件保证：**逐条日志**（每次加载/回落/恢复可查，`agent status` 的 `recovery:` 行给出
+  `seat=`/`selfguard=`/`channels=`）、**可随时关闭**（hot 项 200ms/5s 内生效，restart 项
+  重启生效）、**重启即复位**（只改内存字节，不改 jar、不加锁、不改名）；
+- 建议先 `report` 观察日志再升级；看到 `contested` 就照实上报，不读成 `ok`。
+
+### 双击策略编辑器（2.5.1）
 
 发布 jar 的 manifest 带 `Main-Class`，**但请双击 `.cmd`、不要双击 `.JAR`**：
 
 ```powershell
 dist\policy-editor.cmd C:\mcv\server     # 推荐：自动找 JDK 17 并先自检，再开窗口
 # 或
-javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
+javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
 ```
 
 **为什么不能双击 `.JAR`**：Windows 的 `.jar` 文件关联经常指向 **Java 8** 的 `javaw.exe`
@@ -141,7 +158,17 @@ javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
 
 纯 JDK Swing，不加载 MC/Forge 类；只读写 `config/star_sword/*`，不碰 `mods/*.jar`。
 可以改档位、看开关总表（含 hot/restart）、编 targets/trust、生成 premain 优先启动参数、
-看诊断文件；保存原子写，purge 有二次确认。
+看诊断文件；保存原子写，保存时的确认只说明作用范围（只对本次进程、重启复位），
+**不替用户决定档位**（显式改档 = 知情同意，见上一节）。
+
+2.5.1 起，编辑器把「解释」也做进 UI：
+
+- **每个开关的每个档位值都有中文说明**（做什么 / 什么时候用 / 代价），并在总表详情区、
+  值下拉 tooltip、`docs/policy.md` 同步展示；每个开关还有一句「管什么 / 不管什么」。
+- 三张模式卡片直接显示 `modeDocs` 全文（含“代价”），不再只列 id。
+- 校验失败改为**可操作**：中文原因 + 修复建议 + `[去 targets 页添加]` /
+  `[改为 defend 并保存]` / `[取消]`；`purge` 缺 targets 时保存按钮直接禁用并在卡片内红字提示，
+  **不弹窗**。规则不变：`purge` 仍必须先给至少 1 个 64 hex target。
 
 ### 视觉与交互
 
@@ -153,7 +180,7 @@ javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
 ## 安装
 
 1. Minecraft **1.20.1** + **Forge 47.x**，装 **JDK 17**；
-2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.5.0.JAR`，放进 `mods/`；
+2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.5.1.JAR`，放进 `mods/`；
 3. 客户端与服务端都要装（单人游戏只需客户端）；
 4. 断根相关命令与开关见 [`docs/sever-commands.md`](docs/sever-commands.md)。
 
@@ -224,6 +251,7 @@ javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
 - **血量与死亡语义**：[`docs/health-defense.md`](docs/health-defense.md)
 - **JVMTI/native 手册**：[`docs/jvmti-native.md`](docs/jvmti-native.md) · **分发部署**：[`docs/e6-env-premain-deployment.md`](docs/e6-env-premain-deployment.md)
 - **机制面板**：[`docs/mechanic-panel.md`](docs/mechanic-panel.md) · **视觉**：[`docs/fx-visual.md`](docs/fx-visual.md)
+- **进程外看门狗**：[`docs/watchdog.md`](docs/watchdog.md)（心跳格式 / 巡检项 / 动作分级 / restart 风险）
 - **管理员定向处置**：[`docs/dispatch.md`](docs/dispatch.md)（`diag` 四指标 `discovered/eligible/rejected/missing` + 逐类拒绝理由 / agent 在场时补齐 `loaded/loader/codeSource/modifiable` 与 `lps/premain(manifest)` 载体 / 任意路径内嵌 jar 组与 SHA 身份 / launch 服务 `forceRequired=1` / `--persist` 重启后加载期生效）
 - **实现说明（原 README 正文）**：[`docs/design-notes.md`](docs/design-notes.md)
 - **工作区导览 / 构建产物**：[`docs/workspace-map.md`](docs/workspace-map.md)、[`dist/README.md`](dist/README.md)
@@ -253,6 +281,7 @@ javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
 | L3 基线结构证据（为何不可行） | 11 | 同上编译 `tools\L3BaselineTest.java` → `java ... L3BaselineTest` |
 | Mixin 覆盖自检（登记缺口） | 109 | `javac -encoding UTF-8 -d build\tools-test tools\MixinCoverageTest.java` → `java -cp build\tools-test MixinCoverageTest`（任何 `tools\mc-client-verify.ps1` 启动前也会先跑它） |
 | 危险区（面板三条危险能力） | 111 | `javac -encoding UTF-8 -cp build\classes\java\main -d build\tools-test tools\MechanicDangerousTest.java` → `java -cp "build\tools-test;build\classes\java\main" MechanicDangerousTest` |
+| 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 318 + PolicyEditorTest 71 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 11 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
 
 完整清单与真机验收项见 [`docs/handover-jvmti-native.md`](docs/handover-jvmti-native.md) §1 与
 [`native/README.md`](native/README.md)。

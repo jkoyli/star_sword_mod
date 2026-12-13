@@ -69,26 +69,76 @@ public final class PolicyCoreTest {
     private static void catalog() {
         section("catalog");
         List<PolicySwitch> switches = PolicyCatalog.switches();
-        eq("catalog.size=10", 10, switches.size());
+        eq("catalog.size=11", 11, switches.size());
 
         Set<String> expected = new LinkedHashSet<>(List.of(
                 "policy.mode", "attachguard", "exitblock", "pluginguard", "seatguard",
-                "deathtrap.counter", "deathtrap.yield", "contractl2", "s3", "dispatch"));
+                "selfguard", "deathtrap.counter", "deathtrap.yield", "contractl2", "s3",
+                "dispatch"));
         eq("catalog.ids.exact", expected, new LinkedHashSet<>(PolicyCatalog.ids()));
         eq("catalog.modes", List.of("coexist", "defend", "purge"), PolicyCatalog.MODES);
         eq("catalog.defaultMode", "coexist", PolicyCatalog.DEFAULT_MODE);
 
         for (PolicySwitch item : switches) {
             check("catalog.defaultInValues." + item.id(), item.values().contains(item.defaultValue()));
+            Map<String, String> docs = PolicyCatalog.valueDocs(item.id());
+            eq("catalog.valueDocs.count." + item.id(), item.values().size(), docs.size());
+            check("catalog.scopeDoc." + item.id(),
+                    !PolicyCatalog.scopeDoc(item.id()).isBlank());
+            for (String value : item.values()) {
+                String doc = docs.get(value);
+                check("catalog.valueDoc." + item.id() + "." + value,
+                        doc != null && !doc.isBlank() && doc.chars().anyMatch(
+                                c -> c >= 0x4E00 && c <= 0x9FFF));
+            }
+        }
+        for (String mode : PolicyCatalog.MODES) {
+            List<String> docs = PolicyCatalog.modeDocs(mode);
+            check("catalog.modeDocs.range." + mode, docs.size() >= 3 && docs.size() <= 5);
+            String joined = String.join("\n", docs);
+            check("catalog.modeDocs.nonEmpty." + mode, !joined.isBlank());
+            check("catalog.modeDocs.cost." + mode, joined.contains("代价"));
         }
         for (String mode : PolicyCatalog.MODES) {
             Map<String, String> map = PolicyCatalog.modeMap(mode);
-            eq("catalog.modeMap.entries." + mode, 9, map.size());
+            eq("catalog.modeMap.entries." + mode, 10, map.size());
             for (Map.Entry<String, String> entry : map.entrySet()) {
                 PolicySwitch item = PolicyCatalog.get(entry.getKey());
                 check("catalog.modeMap.valid." + mode + "." + entry.getKey(),
                         item != null && item.accepts(entry.getValue()));
             }
+        }
+
+        // 席位：默认从 off 改成 readd-own，coexist 也必须给 readd-own（只加回我方）。
+        PolicySwitch seat = PolicyCatalog.get("seatguard");
+        check("catalog.seatguard.present", seat != null);
+        if (seat != null) {
+            eq("catalog.seatguard.default", "readd-own", seat.defaultValue());
+            eq("catalog.seatguard.values", List.of("off", "readd-own", "strip-foreign"),
+                    seat.values());
+            check("catalog.seatguard.hot", seat.apply().isHot());
+            check("catalog.seatguard.stripForeign.destructive", seat.destructive("strip-foreign"));
+            check("catalog.seatguard.readdOwn.notDestructive", !seat.destructive("readd-own"));
+        }
+        eq("catalog.coexist.seatguard", "readd-own",
+                PolicyCatalog.coexistSafeValue("seatguard"));
+
+        // 自保护：11 项里的新开关；默认 report，三个档位映射全给保守的 report。
+        PolicySwitch self = PolicyCatalog.get("selfguard");
+        check("catalog.selfguard.present", self != null);
+        if (self != null) {
+            eq("catalog.selfguard.values", List.of("off", "report", "restore"), self.values());
+            eq("catalog.selfguard.default", "report", self.defaultValue());
+            check("catalog.selfguard.hot", self.apply().isHot());
+            check("catalog.selfguard.report.notDestructive", !self.destructive("report"));
+            // restore 是用户显式同意的能力，不是 coexist 要强制回落的“主动清除档”。
+            check("catalog.selfguard.restore.notCoexistForced", !self.destructive("restore"));
+        }
+        eq("catalog.selfguard.group", "selfguard", self == null ? null : self.group());
+        eq("catalog.selfguard.groupTitle", "自保护", PolicyCatalog.groupTitle("selfguard"));
+        for (String mode : PolicyCatalog.MODES) {
+            eq("catalog.selfguard.mode." + mode, "report",
+                    PolicyCatalog.modeMap(mode).get("selfguard"));
         }
     }
 
@@ -98,6 +148,7 @@ public final class PolicyCoreTest {
         section("defaults");
         PolicyDocument document = PolicyDocument.defaults();
         eq("defaults.validate.empty", List.of(), document.validate());
+        eq("defaults.validateStructured.empty", List.of(), document.validateStructured());
         eq("defaults.override.empty", 0, document.override.size());
         eq("defaults.targets.empty", 0, document.pluginguardTargets.size());
         eq("defaults.mode", "coexist", document.mode);
@@ -115,6 +166,22 @@ public final class PolicyCoreTest {
                         PolicyCatalog.get(entry.getKey()).accepts(PolicyCatalog.coexistSafeValue(entry.getKey())));
             }
         }
+
+        PolicyDocument bad = PolicyDocument.defaults();
+        bad.version = 0;
+        bad.mode = "bogus";
+        bad.override.put("no_such_switch", "x");
+        bad.override.put("attachguard", "nonsense");
+        bad.pluginguardTargets.add("not-sha");
+        Set<String> codes = new LinkedHashSet<>();
+        for (PolicyDocument.PolicyError error : bad.validateStructured()) {
+            codes.add(error.code());
+        }
+        check("structured.version", codes.contains("version_not_positive"));
+        check("structured.mode", codes.contains("unknown_mode"));
+        check("structured.unknownSwitch", codes.contains("unknown_switch"));
+        check("structured.badValue", codes.contains("bad_value"));
+        check("structured.badTarget", codes.contains("bad_target_sha"));
     }
 
     // ------------------------------------------------------------- precedence
@@ -248,6 +315,16 @@ public final class PolicyCoreTest {
         PolicyResolver.Result purged = PolicyResolver.resolve(purge);
         check("forced.purge.targeted.notForced", !purged.forcedCoexist);
         eq("forced.purge.pluginguard", "neutralize", purged.value("pluginguard"));
+        // 同意模型：selfguard=restore 是用户显式选择，coexist 不强制回落成 report。
+        eq("forced.purge.selfguard.value", "report", purged.value("selfguard"));
+
+        PolicyDocument consent = PolicyDocument.defaults();
+        consent.override.put("selfguard", "restore");
+        PolicyResolver.Result consented = PolicyResolver.resolve(consent);
+        eq("consent.selfguardRestore.value", "restore", consented.value("selfguard"));
+        eq("consent.selfguardRestore.source", PolicyResolver.Source.OVERRIDE,
+                consented.source("selfguard"));
+        check("consent.selfguardRestore.notForced", !consented.isForced("selfguard"));
     }
 
     // ------------------------------------------------------------------- purge
@@ -262,6 +339,12 @@ public final class PolicyCoreTest {
         check("purge.noTargets.forced", resolved.forcedCoexist);
         PolicyResolver.Forced event = findForced(resolved, "policy.mode");
         check("purge.noTargets.event", event != null);
+        List<PolicyDocument.PolicyError> structured = document.validateStructured();
+        check("purge.noTargets.structured", structured.stream()
+                .anyMatch(error -> "purge_requires_targets".equals(error.code())
+                        && "0".equals(error.param("targets"))));
+        check("purge.noTargets.legacyCompatible", document.validate().stream()
+                .anyMatch(text -> text.startsWith("purge requires at least one")));
         if (event != null) {
             eq("purge.noTargets.event.from", "purge", event.from());
             eq("purge.noTargets.event.to", "coexist", event.to());
@@ -309,7 +392,7 @@ public final class PolicyCoreTest {
         store.writeState(document, resolved, PolicyRuntime.ORDER_FIRST, 7);
 
         Map<String, String> state = store.readState();
-        eq("state.keys", 16, state.size());
+        eq("state.keys", 17, state.size());
         eq("state.version", "1", state.get("version"));
         eq("state.mode", "defend", state.get("mode"));
         eq("state.policyMode", "defend", state.get("policy.mode"));
@@ -488,7 +571,7 @@ public final class PolicyCoreTest {
         PolicyRuntime runtime = new PolicyRuntime(new PolicyStore(root.resolve("status")));
         List<String> lines = new PolicyStatus(runtime).describe();
         check("status.firstLine", lines.get(0).startsWith("policy: mode=coexist source="));
-        eq("status.switchLines", 10L, lines.stream()
+        eq("status.switchLines", 11L, lines.stream()
                 .filter(line -> line.contains("="))
                 .filter(line -> PolicyCatalog.get(line.substring(0, line.indexOf('='))) != null)
                 .count());
