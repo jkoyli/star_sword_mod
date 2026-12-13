@@ -35,6 +35,34 @@ void JNICALL ss_class_file_load_hook(jvmtiEnv *jvmti_env,
                                      jint *new_class_data_len,
                                      unsigned char **new_class_data);
 
+/* ===================== ⑩ attachguard（Phase B：可拒绝，默认 audit） =====================
+ *
+ * 载体：inline hook instrument.dll!Agent_OnAttach（MinHook 构建 trampoline，补丁由我方
+ * 用 8 字节原子写落盘）。**只 hook 这一个导出**：GetEnv、注入 API、Agent_OnLoad 一律不碰。
+ *
+ * 纪律：audit/log 永远放行；只有 block + 未豁免（sskey 与 trust 路径都未命中）才返回非 0。
+ * 武装前必须过豁免自检（不通过 = 不武装，fail-open）；trust TSV 缺失/坏格式 = 0 条，
+ * 只剩 sskey，绝不默认拒绝。
+ *
+ * 返回 1 = 已武装；0 = 未武装（fail-open，原因写日志与状态文件，绝不阻止 agent 继续工作）。
+ */
+int ss_attachguard_arm(void);
+
+/* 摘除（panic / 卸载）：原子写回目标函数前 8 字节；不调用会 Freeze 的 MH_* 禁用/删除。 */
+void ss_attachguard_disarm(const char *reason);
+
+/* 1 = hook 已装上且生效。 */
+int ss_attachguard_armed(void);
+
+/* 档位名（off|audit|log|block）；log/block 不再降级。 */
+const char *ss_attachguard_mode_name(void);
+
+/* 把档位数值翻译成名字（日志/状态用；不读全局状态）。 */
+const char *ss_attachguard_mode_name_for(int mode);
+
+/* 把一行状态写进 attachguardstatus=<路径>（路径为空则不写）。返回 0 成功。 */
+int ss_attachguard_write_status(void);
+
 #ifdef __cplusplus
 }
 #endif

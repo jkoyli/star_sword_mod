@@ -73,6 +73,11 @@ param(
     [string]$NativeDll = '',
     [string]$NativeOptions = '',
     [string]$ExtraJvmArgs = '',
+    # Acceptance fixture (tools/TrapFixture). When set, its jar is added as a
+    # -javaagent so the fake death screen / screen pin / close-halt are active.
+    [string]$FixtureJar = '',
+    # Extra JVM args for the fixture run (default keeps the product defaults).
+    [string]$FixtureJvmArgs = '',
     [string]$Env = '',
     [string]$QuickPlay = '',
     [int]$MonitorSec = 120,
@@ -86,7 +91,16 @@ param(
     [string]$AdversaryJvmArgPrefixes = '',
     [switch]$KeepOpen,
     [switch]$NoRestore,
-    [switch]$NoWatchdog
+    [switch]$NoWatchdog,
+    # Control-group A for the r285 NPE attribution: deploy NO star_sword jar at all.
+    # Backup/restore discipline is unchanged (managed star_sword files are still
+    # backed up and restored); only the deploy step is skipped and existing
+    # star_sword jars are removed for the duration of the run.
+    [switch]$NoMod,
+    # Static mixin registration coverage (tools/MixinCoverageTest.java). Runs before
+    # every client launch so "new mixin not registered in MixinProbe.EXPECTED" fails
+    # here instead of silently becoming a missing injection at runtime.
+    [switch]$SkipMixinCoverage
 )
 $ErrorActionPreference = 'Stop'
 
@@ -147,6 +161,27 @@ $java = Join-Path $jdk 'bin\java.exe'
 $attachClasses = Join-Path $repoRoot 'tools\jvmti-attach\build\classes'
 $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
 $runMarker = 'star_sword.verify.run=' + $ts
+
+# Static registration gate: MixinProbe.EXPECTED must cover every handler in the
+# mixin sources, and every @Inject mixin must be declared in mixins.json.
+# Runs before the (expensive) client launch; a missing registration fails fast.
+function Invoke-MixinCoverageCheck {
+    if ($SkipMixinCoverage) { Log 'mixin coverage: skipped (-SkipMixinCoverage)'; return }
+    $source = Join-Path $repoRoot 'tools\MixinCoverageTest.java'
+    $outDir = Join-Path $repoRoot 'build\tools-test'
+    $javac = Join-Path $jdk 'bin\javac.exe'
+    if (-not (Test-Path -LiteralPath $source)) { throw ('MixinCoverageTest.java not found: ' + $source) }
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    & $javac -encoding UTF-8 -d $outDir $source
+    if ($LASTEXITCODE -ne 0) { throw 'MixinCoverageTest compile failed' }
+    $output = & $java -cp $outDir MixinCoverageTest $repoRoot 2>&1
+    $text = ($output | Out-String)
+    Write-Output $text
+    if ($LASTEXITCODE -ne 0 -or $text -notmatch 'MIXIN COVERAGE OK') {
+        throw 'MixinCoverageTest FAILED (mixin registration coverage is incomplete)'
+    }
+    Log 'mixin coverage: OK'
+}
 
 function Resolve-LaunchBat([string]$explicit) {
     if ($explicit) {
@@ -210,6 +245,9 @@ function Log([string]$message) {
     }
     Write-Output $line
 }
+
+# Fail fast before backup/launch: registration coverage is a static property.
+Invoke-MixinCoverageCheck
 
 # Full read through a shared handle (small files / snapshots).
 function Read-Share([string]$path) {
@@ -302,9 +340,15 @@ function Get-EpochSec { return [int]([DateTime]::UtcNow - (Get-Date '1970-01-01'
 # ---------------------------------------------------------------------------
 if (-not (Test-Path -LiteralPath $gameDir)) { throw "game dir not found: $gameDir" }
 $launchBat = Resolve-LaunchBat $LaunchBat
-$modJar = Resolve-ModJar $ModJar
-$jarVersion = [IO.Path]::GetFileNameWithoutExtension([IO.Path]::GetFileName($modJar)) -replace '^star_sword_mod-', ''
-$deployedJar = Join-Path $modsDir ('star_sword_mod-' + $jarVersion + '.JAR')
+if ($NoMod) {
+    $modJar = ''
+    $jarVersion = ''
+    $deployedJar = ''
+} else {
+    $modJar = Resolve-ModJar $ModJar
+    $jarVersion = [IO.Path]::GetFileNameWithoutExtension([IO.Path]::GetFileName($modJar)) -replace '^star_sword_mod-', ''
+    $deployedJar = Join-Path $modsDir ('star_sword_mod-' + $jarVersion + '.JAR')
+}
 Log ('runMarker=' + $runMarker + ' monitorSec=' + $MonitorSec + ' postWorldSec=' + $PostWorldSec + ' hardTimeoutSec=' + $HardTimeoutSec + ' stallSec=' + $StallSec)
 if (-not $OutDir) { $OutDir = Join-Path 'C:\mcv\client\evidence' ($ts + '-' + $Scenario) }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -343,15 +387,26 @@ if (-not $script:adversaryJarRegex) {
 # before matching).
 @(Get-ChildItem -LiteralPath $modsDir -File | Where-Object { $_.Name -match '^star_sword_mod-' }) |
     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Log "deploy: removed $($_.Name)" }
-Copy-Item -LiteralPath $modJar -Destination $deployedJar -Force
-Log "deploy: copied $(Split-Path -Leaf $modJar) -> $(Split-Path -Leaf $deployedJar)"
+if ($NoMod) {
+    Log 'deploy: -NoMod -> no star_sword jar deployed (control group A)'
+} else {
+    Copy-Item -LiteralPath $modJar -Destination $deployedJar -Force
+    Log "deploy: copied $(Split-Path -Leaf $modJar) -> $(Split-Path -Leaf $deployedJar)"
+}
 
 if ($Scenario -ne 'custom') {
     $adv = @(Get-ChildItem -LiteralPath $modsDir -File | Where-Object { Test-AdversaryName $_.Name })
     if ($Scenario -eq 'baseline') {
         foreach ($f in $adv) {
             if ($f.Name -match '\.jar$') {
-                Rename-Item -LiteralPath $f.FullName -NewName ($f.Name + '.bak_clientverify') -Force
+                $bakName = $f.Name + '.bak_clientverify'
+                # A previous crashed run may have left the .bak copy behind; renaming
+                # onto it fails with "file already exists" and aborts the whole run.
+                if (Test-Path -LiteralPath (Join-Path $modsDir $bakName)) {
+                    Remove-Item -LiteralPath (Join-Path $modsDir $bakName) -Force
+                    Log "deploy: removed stale $bakName"
+                }
+                Rename-Item -LiteralPath $f.FullName -NewName $bakName -Force
                 Log "deploy: adversary disabled ($($f.Name))"
             }
         }
@@ -385,6 +440,14 @@ $av = New-Object System.Collections.Generic.List[string]
 $av.Add('-D' + $runMarker)
 if ($AgentMode -eq 'none') { $av.Add('-Dstar_sword.poc.agent=0') }
 if ($ExtraJvmArgs) { foreach ($x in (Split-CmdLine $ExtraJvmArgs)) { $av.Add($x) } }
+if ($FixtureJar) {
+    $fixturePath = $FixtureJar
+    if (-not [System.IO.Path]::IsPathRooted($fixturePath)) { $fixturePath = Join-Path $repoRoot $fixturePath }
+    if (-not (Test-Path -LiteralPath $fixturePath)) { throw ('fixture jar not found: ' + $fixturePath) }
+    $av.Add('-javaagent:' + (Resolve-Path -LiteralPath $fixturePath).Path)
+    Log ('fixture: -javaagent:' + $fixturePath)
+    if ($FixtureJvmArgs) { foreach ($x in (Split-CmdLine $FixtureJvmArgs)) { $av.Add($x) } }
+}
 for ($i = 1; $i -lt $tokens.Count; $i++) {
     $t = $tokens[$i]
     # Drop only stale CHANNEL switches from previous experiments; keep unrelated
@@ -916,7 +979,9 @@ try {
     foreach ($l in $javaTimeline) { $timeline.Add(('n/a | process | ' + $l)) }
     [IO.File]::WriteAllText((Join-Path $OutDir 'timeline.txt'), ($timeline -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
 
-    $jarSha = (Get-FileHash -LiteralPath $deployedJar -Algorithm SHA256).Hash
+    $jarSha = if ($deployedJar -and (Test-Path -LiteralPath $deployedJar)) {
+        (Get-FileHash -LiteralPath $deployedJar -Algorithm SHA256).Hash
+    } else { 'n/a (-NoMod)' }
     $crash = @(Get-ChildItem (Join-Path $gameDir 'crash-reports') -File -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTime -ge $tStart })
     $hsErr = @(Get-ChildItem $gameDir -Filter 'hs_err*' -File -ErrorAction SilentlyContinue |
@@ -930,7 +995,7 @@ try {
     $summary.Add('')
     $summary.Add('- outDir: ' + $OutDir)
     $summary.Add('- time: ' + $tStart.ToString('yyyy-MM-dd HH:mm:ss') + '  launcherCmdPid=' + $script:cmdPid + '  gamePid=' + $firstPid + '  hwnd=' + $winHandle)
-    $summary.Add('- mod jar: ' + (Split-Path -Leaf $deployedJar) + '  sha256=' + $jarSha)
+    $summary.Add('- mod jar: ' + $(if ($deployedJar) { Split-Path -Leaf $deployedJar } else { '(none, -NoMod)' }) + '  sha256=' + $jarSha)
     $summary.Add('- mods: ' + ($modsNow -join ' | '))
     $summary.Add('- agentMode: ' + $AgentMode + '  envApplied: [' + ($envApplied -join ',') + ']')
     $summary.Add('- monitor: iterations=' + $loopIterations + ' end=' + $loopEndReason + ' forcedTimeout=' + $forcedTimeout)

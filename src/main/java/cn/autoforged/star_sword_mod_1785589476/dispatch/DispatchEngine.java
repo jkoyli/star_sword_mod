@@ -2,6 +2,7 @@ package cn.autoforged.star_sword_mod_1785589476.dispatch;
 
 import cn.autoforged.star_sword_mod_1785589476.agent.AgentInstrumentation;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
+import net.minecraft.world.entity.Entity;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -170,6 +171,67 @@ public final class DispatchEngine {
                 + DispatchPolicy.describeTarget(target) + " classes=" + classes.size()
                 + " force=" + (force ? 1 : 0));
         return id;
+    }
+
+    /**
+     * <b>按实体目标</b>的处置入口：面板「危险区」开关触发的路径（等价于命令行加了 {@code --confirm}）。
+     *
+     * <p>为什么必须复用这里：危险能力只允许<b>一条执行路径</b>——都必须经过
+     * {@link #plan}（平台/我方拒绝、launch 服务、结构校验）与 {@link #tick}（server 主线程、每 tick 20 类预算）。
+     * 新开一条"攻击时直接 redefine"的路径会绕开预算与拒绝面，正是这类能力最容易出事的地方。
+     *
+     * <p>目标 = 调用方刚命中的实体：默认只处置它的<b>运行时类</b>（{@link DispatchPolicy.Danger#scope()}，
+     * 可配 {@code jar} 处置整个来源）。被拒绝/计划为空时记 {@code dispatch.auto.skip}，返回 0。
+     *
+     * @param trigger 触发来源（日志用，例如 {@code attack-sneak}）
+     * @param target  命中的实体（只取 {@code getClass()}，不读它的血量/状态）
+     * @param force   是否允许处置 launch 服务实现（面板路径恒为 false）
+     * @return 入队后的 job id；跳过时返回 0
+     */
+    public static int enqueueForEntity(String trigger, Entity target, boolean force) {
+        if (target == null) {
+            ModLog.log(ModLog.AGENT, "dispatch.auto.skip trigger=" + trigger + " reason=no-target");
+            return 0;
+        }
+        Class<?> type = target.getClass();
+        String className = type.getName();
+        List<Class<?>> candidates;
+        String targetDesc;
+        String jarPath = null;
+        String jarSha = null;
+        if (DispatchPolicy.Danger.SCOPE_JAR.equals(DispatchPolicy.Danger.scope())) {
+            TargetPicker.JarGroup group = TargetPicker.pickJar(TargetPicker.sourcePath(type));
+            if (group == null || group.classes.isEmpty()) {
+                ModLog.log(ModLog.AGENT, "dispatch.auto.skip trigger=" + trigger
+                        + " reason=jar-not-found class=" + className);
+                return 0;
+            }
+            candidates = group.classes;
+            targetDesc = group.displayPath();
+            jarPath = group.path;
+            jarSha = group.sha256;
+        } else {
+            if (DispatchPolicy.isRefused(className)) {
+                ModLog.log(ModLog.AGENT, "dispatch.auto.skip trigger=" + trigger
+                        + " reason=platform-or-self class=" + className);
+                return 0;
+            }
+            candidates = List.of(type);
+            targetDesc = "entity:" + className;
+        }
+        Plan plan = plan(candidates, null, force);
+        if (plan.classes() == 0) {
+            ModLog.log(ModLog.AGENT, "dispatch.auto.skip trigger=" + trigger
+                    + " reason=plan-empty class=" + className + " skipped=" + plan.rejected.size());
+            return 0;
+        }
+        int job = enqueue(targetDesc, plan.accepted, force, jarPath, jarSha);
+        ModLog.log(ModLog.AGENT, "dispatch.auto.plan trigger=" + trigger
+                + " target=" + DispatchPolicy.describeTarget(targetDesc)
+                + " classes=" + plan.classes() + " methods=" + plan.methods
+                + " scope=" + DispatchPolicy.Danger.scope() + " job=" + job
+                + " 提示：本次处置只对当前进程生效；如需恢复请重启服务器。");
+        return job;
     }
 
     /** server tick 调用；每 tick 最多处理一个预算窗口（redefine 与预生成共用预算）。 */

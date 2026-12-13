@@ -56,10 +56,60 @@ public final class AttackTargets {
     /** 停机清理（防止跨存档残留）。 */
     public static void clear() {
         DEPTH.clear();
+        LAST_HIT.clear();
     }
 
     /** 诊断用：当前登记的目标数。 */
     public static int size() {
         return DEPTH.size();
+    }
+
+    // ===================== 最近命中（危险区处置的目标来源） =====================
+
+    /**
+     * 一条"最近命中"记录：被命中的非玩家实体 UUID + 它的<b>运行时类</b>。
+     *
+     * <p>危险区（{@code attack_dispatch_hollow} / {@code attack_dispatch_swapcontainer}）处置的目标
+     * 就是这一条：面板上不需要再让玩家输入类名，服务端只认"你刚打中的那个实体"。
+     * 存 {@link Class} 而不是类名字符串，是因为入队时要拿它算计划（字节码/方法数）。
+     *
+     * @param targetId 被命中的实体 UUID
+     * @param type     命中时的运行时类（{@code entity.getClass()}）
+     * @param atMillis 记录时刻（诊断用）
+     */
+    public record Last(UUID targetId, Class<?> type, long atMillis) {
+    }
+
+    /** 玩家 UUID → 最近一次命中的非玩家实体。 */
+    private static final Map<UUID, Last> LAST_HIT = new ConcurrentHashMap<>();
+
+    /**
+     * 记录一次命中（只该在服务端主线程、且目标不是玩家时调用）。
+     *
+     * <p>不在这里过滤玩家：本类不依赖 Minecraft 类型，也就没法判断"是不是玩家"。
+     * 过滤在调用点（{@code ModForgeEvents.onAttackEntity}）做，这样纯类仍然可离线断言。
+     */
+    public static void recordHit(UUID playerId, UUID targetId, Class<?> type) {
+        if (playerId == null || targetId == null || type == null) {
+            return;
+        }
+        LAST_HIT.put(playerId, new Last(targetId, type, System.currentTimeMillis()));
+    }
+
+    /** 该玩家最近一次命中的非玩家实体；没有记录返回 {@code null}。 */
+    public static Last last(UUID playerId) {
+        return playerId == null ? null : LAST_HIT.get(playerId);
+    }
+
+    /** 忘记该玩家的最近命中（退服清理）。 */
+    public static void forget(UUID playerId) {
+        if (playerId != null) {
+            LAST_HIT.remove(playerId);
+        }
+    }
+
+    /** 诊断用：最近命中表的条目数。 */
+    public static int lastSize() {
+        return LAST_HIT.size();
     }
 }

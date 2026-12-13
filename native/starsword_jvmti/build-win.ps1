@@ -1,9 +1,12 @@
-﻿<#
+<#
 .SYNOPSIS
   构建 starsword_jvmti 原生 agent（Windows x64，MSVC）。
 
 .DESCRIPTION
-  本机（交付环境）没有 C 工具链，这个脚本只能在"有 MSVC 的机器"上跑。
+  本脚本只走 MSVC，只能在"有 MSVC 的机器"上跑；**本机交付环境没有 MSVC，请用 MinGW 路线**：
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1" ^
+    -BuildDir "<repo>\native\starsword_jvmti\build-snap"
+  产物 native\starsword_jvmti\build-snap\starsword_jvmti.dll（含 applydump）。
 
   两种构建方式：
     1) 已进入 VS 开发者环境（x64 Native Tools Command Prompt / Launch-VsDevShell）：

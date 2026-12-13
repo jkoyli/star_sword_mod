@@ -18,7 +18,10 @@
     ],
     "client": [
         "ClientPacketListenerMixin",
-        "LocalPlayerMixin"
+        "LocalPlayerMixin",
+        "MinecraftAccessor",
+        "ScreenKeyMixin",
+        "WindowTitleMixin"
     ],
     "server": []
 }

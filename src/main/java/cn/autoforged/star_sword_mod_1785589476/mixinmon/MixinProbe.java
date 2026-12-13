@@ -67,12 +67,29 @@ public final class MixinProbe {
             e("net.minecraft.client.multiplayer.ClientPacketListener", "starSword$blockDeathScreen"),
             // 实体数据包的包级过滤已移除：改由主线程的 SynchedEntityDataMixin.assignValues 承担同一判据，
             // 避免在 netty 线程上读 mc.level / 重建包（见 ClientPacketListenerMixin 的线程模型说明）。
-            e("net.minecraft.client.multiplayer.ClientPacketListener", "starSword$overrideHealth")
+            e("net.minecraft.client.multiplayer.ClientPacketListener", "starSword$overrideHealth"),
+            e("net.minecraft.client.multiplayer.ClientPacketListener", "starSword$filterProtectedRemoval"),
+            e("net.minecraft.client.multiplayer.ClientPacketListener", "starSword$dropAccelPacket"),
+            // ScreenKeyMixin（panic 通道）：2026-12-13 补登记。
+            // 历史漏洞：defaultRequire=1 下描述符写错（CallbackInfo vs CallbackInfoReturnable）
+            // 会让注入失败，但失败只进 registry；本表没有这一条 ⇒ 没有横幅、没有测试、无人发现。
+            e("net.minecraft.client.gui.screens.Screen", "starSword$panicKey"),
+            // LocalPlayerMixin / WindowTitleMixin / MinecraftAccessor：同一次覆盖审计补登记，
+            // 由 tools/MixinCoverageTest 静态断言「每个 @Inject/@ModifyVariable/@Accessor
+            // handler 都必须在 EXPECTED 里」，新增 mixin 不登记会直接变红。
+            e("net.minecraft.client.player.LocalPlayer", "starSword$guardLocalTickDeath"),
+            e("com.mojang.blaze3d.platform.Window", "starSword$captureTitle"),
+            e("net.minecraft.client.Minecraft", "starSword$getScreen"),
+            e("net.minecraft.client.Minecraft", "starSword$setScreen")
     );
 
     /** 客户端专用目标：专用服上加载不到属正常，不算失败。 */
     private static final List<String> CLIENT_ONLY = List.of(
-            "net.minecraft.client.multiplayer.ClientPacketListener");
+            "net.minecraft.client.multiplayer.ClientPacketListener",
+            "net.minecraft.client.gui.screens.Screen",
+            "net.minecraft.client.player.LocalPlayer",
+            "com.mojang.blaze3d.platform.Window",
+            "net.minecraft.client.Minecraft");
 
     private static volatile boolean ran;
 

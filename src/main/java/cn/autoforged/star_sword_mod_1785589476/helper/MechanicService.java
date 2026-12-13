@@ -64,7 +64,7 @@ public final class MechanicService {
         List<Entry> entries = new ArrayList<>();
         boolean holdingSword = player != null && ModConstants.isHoldingSword(player);
         for (MechanicRegistry.Def def : MechanicRegistry.all()) {
-            boolean permitted = player != null && player.hasPermissions(def.kind.opLevel);
+            boolean permitted = player != null && player.hasPermissions(def.opLevel());
             boolean editable = permitted && holdingSword;
             if (def.isNumeric()) {
                 entries.add(new Entry(def.id, def.kind, false,
@@ -94,6 +94,12 @@ public final class MechanicService {
         }
         boolean before = MechanicRegistry.get(player, def);
         MechanicRegistry.set(player, def, value);
+        if (def.isDangerous()) {
+            // 危险区：面板开关本身就等价于命令行的 --confirm，但必须留下"谁打开了、需要什么权限"。
+            ModLog.defense("危险区开关" + (value ? "打开（等价 --confirm）" : "关闭"), player,
+                    "id=" + id + " 需要OP=" + def.opLevel() + " 实际OP=" + permissionLevel(player)
+                            + (value ? "；执行只对本次进程生效，如需恢复请重启服务器" : "；立即恢复默认行为"));
+        }
         if (!def.isPlayerScoped()) {
             // 全服项落世界存档（玩家项已在 MechanicPlayerState 里写 NBT）。
             MechanicGlobalState.remember(player.getServer(), def.id, value);
@@ -167,9 +173,9 @@ public final class MechanicService {
             ModLog.defense("MechanicService 被拒：未知开关", player, "id=" + id);
             return null;
         }
-        if (!player.hasPermissions(def.kind.opLevel)) {
+        if (!player.hasPermissions(def.opLevel())) {
             ModLog.defense("MechanicService 被拒：权限不足", player,
-                    "id=" + id + " 需要=" + def.kind.opLevel + " 实际=" + permissionLevel(player));
+                    "id=" + id + " 需要=" + def.opLevel() + " 实际=" + permissionLevel(player));
             return null;
         }
         // 与既有快捷键一致：必须手持星辉剑，避免把面板当成第二个后门。
@@ -198,8 +204,11 @@ public final class MechanicService {
      *
      * <p>原版没有公开的 getter，{@code hasPermissions(n)} 是唯一的判定入口；这里从 4 往下试探，
      * 只用于日志与界面提示（真正的鉴权仍然逐项调 {@code hasPermissions}）。
+     *
+     * <p>公开给危险区触发入口用（{@code ModForgeEvents} 要在"攻击那一刻"再校验一次，
+     * 不能只靠面板写入时的校验）。
      */
-    private static int permissionLevel(ServerPlayer player) {
+    public static int permissionLevel(ServerPlayer player) {
         for (int level = 4; level >= 0; level--) {
             if (player.hasPermissions(level)) {
                 return level;

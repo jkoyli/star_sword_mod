@@ -36,6 +36,20 @@ extern "C" {
  */
 int ss_check_start(jvmtiEnv *jvmti_env);
 
+/*
+ * applied 取证请求通道（与 check 共用本模块的类/方法查找与 GetBytecodes 代码）：
+ *
+ *  - 只有 `applydump=1` 且 dumpDir 可用时启动一个独立 agent 线程；
+ *  - 线程按 `applydumppoll`（默认 250ms）轮询 <dumpDir>/applied-request.tsv；
+ *  - 请求是 key=value 文本：token=<任意>/class=<点号类名>/method=<方法名>/desc=<JVM 描述符|*>
+ *  - 命中后 GetBytecodes 读**当前已应用**的方法字节，交给 ss_dump_emit_applied 落盘；
+ *  - 结果写 <dumpDir>/applied-result.tsv（token/ok/class/method/desc/len/sha12/file/reason），
+ *    然后删除请求文件。
+ *
+ * 返回 0 = 已启动 / 未配置（非错误）；负数 = 启动失败（已写 WARN，不致命）。
+ */
+int ss_applied_start(jvmtiEnv *jvmti_env);
+
 #ifdef __cplusplus
 }
 #endif

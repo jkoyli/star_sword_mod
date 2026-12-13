@@ -14,10 +14,13 @@
  *    `SS_CHECK_MAX_LINES`（可被更小的 `maxTotal` 收紧），防止日志爆炸。
  */
 #include "ss_check.h"
+#include "ss_dump.h"
+#include "ss_jvmti.h"
 #include "ss_log.h"
 #include "ss_util.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- 前向声明 ------------------------------------------------------------ */
@@ -317,6 +320,367 @@ static void JNICALL ss_check_thread(jvmtiEnv *jvmti_env, JNIEnv *env, void *arg)
         return;
     }
     ss_check_scan(jvmti_env, env);
+}
+
+/* ========================================================================== */
+/* applied 取证请求通道（与 check 共用本文件的类/方法查找与 GetBytecodes 代码） */
+/* ========================================================================== */
+
+#define SS_APPLIED_MAX_REQUEST_BYTES 8192u
+#define SS_APPLIED_MAX_LINE 512u
+
+static int s_applied_thread_started = 0;
+static volatile long long s_applied_requests = 0;
+static volatile long long s_applied_ok = 0;
+static volatile long long s_applied_fail = 0;
+
+/* 从 key=value 文本里取一个 key 的值；找到返回 1。key 必须位于行首。 */
+static int ss_applied_kv(const char *text, const char *key, char *out, size_t out_size)
+{
+    const char *p = text;
+    size_t klen = 0;
+
+    if (out == NULL || out_size == 0u) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (text == NULL || key == NULL) {
+        return 0;
+    }
+    klen = strlen(key);
+    while (p != NULL && *p != '\0') {
+        if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
+            const char *value = p + klen + 1;
+            const char *end = value;
+            size_t n = 0;
+            char *trimmed = NULL;
+
+            while (*end != '\0' && *end != '\r' && *end != '\n') {
+                end++;
+            }
+            n = (size_t)(end - value);
+            if (n >= out_size) {
+                n = out_size - 1u;
+            }
+            memcpy(out, value, n);
+            out[n] = '\0';
+            trimmed = ss_trim(out);
+            if (trimmed != out) {
+                memmove(out, trimmed, strlen(trimmed) + 1u);
+            }
+            return 1;
+        }
+        p = strchr(p, '\n');
+        if (p == NULL) {
+            break;
+        }
+        p++;
+    }
+    return 0;
+}
+
+/* 写 applied-result.tsv；失败只记 WARN（不能因为结果文件写失败而崩）。 */
+static void ss_applied_write_result(const char *path, const char *text)
+{
+    FILE *f = ss_fopen_utf8(path, "wb");
+
+    if (f == NULL) {
+        ss_log(SS_LEVEL_WARN, "applydump.result.fail", "reason=openResultFile");
+        return;
+    }
+    if (text != NULL && text[0] != '\0') {
+        (void)fwrite(text, 1u, strlen(text), f);
+    }
+    (void)fflush(f);
+    (void)fclose(f);
+}
+
+/*
+ * 处理一个请求：找类 → 找方法 → GetBytecodes → ss_dump_emit_applied → 写结果。
+ * 返回 1 = applied 字节已落盘；0 = 失败（结果文件里带 reason）。
+ */
+static int ss_applied_process(jvmtiEnv *jvmti_env, const char *request_path,
+                              const char *result_path)
+{
+    unsigned char *data = NULL;
+    size_t data_len = 0;
+    char err[128];
+    char token[128];
+    char class_dot[SS_MAX_CLASS_NAME];
+    char method[SS_MAX_CLASS_NAME];
+    char desc[SS_MAX_CLASS_NAME];
+    char expected[SS_MAX_CLASS_NAME + 8];
+    char result[SS_MAX_CLASS_NAME * 2 + 512];
+    char *sig = NULL;
+    char *m_name = NULL;
+    char *m_sig = NULL;
+    jclass *classes = NULL;
+    jmethodID *methods = NULL;
+    jint total = 0;
+    jint method_count = 0;
+    jclass found = NULL;
+    jmethodID target = NULL;
+    jint i;
+    jint c;
+    int frame_pushed = 0;
+    int ok = 0;
+    const char *reason = "";
+    char file[SS_MAX_CLASS_NAME * 2 + 64];
+    char sha[SS_SHA256_HEX_SIZE];
+    jint bytecode_count = 0;
+    unsigned char *bytecodes = NULL;
+    jvmtiError jerr = JVMTI_ERROR_NONE;
+
+    file[0] = '\0';
+    sha[0] = '\0';
+    if (ss_read_file_all(request_path, SS_APPLIED_MAX_REQUEST_BYTES,
+                         &data, &data_len, err, sizeof(err)) != 0 || data == NULL) {
+        snprintf(result, sizeof(result),
+                 "token=-\nok=0\nclass=-\nmethod=-\ndesc=-\nlen=0\nsha12=-\nfile=-\n"
+                 "reason=request-unreadable\n");
+        ss_applied_write_result(result_path, result);
+        return 0;
+    }
+    /* 保证 NUL 结尾（文件可能没有换行/结尾 0） */
+    if (data_len + 1u < SS_APPLIED_MAX_REQUEST_BYTES) {
+        data[data_len] = '\0';
+    } else {
+        data[SS_APPLIED_MAX_REQUEST_BYTES - 1u] = '\0';
+    }
+
+    ss_applied_kv((const char *)data, "token", token, sizeof(token));
+    ss_applied_kv((const char *)data, "class", class_dot, sizeof(class_dot));
+    ss_applied_kv((const char *)data, "method", method, sizeof(method));
+    ss_applied_kv((const char *)data, "desc", desc, sizeof(desc));
+    if (token[0] == '\0') {
+        ss_strlcpy(token, "-", sizeof(token));
+    }
+    if (desc[0] == '\0') {
+        ss_strlcpy(desc, "*", sizeof(desc));
+    }
+    ss_log(SS_LEVEL_INFO, "applydump.request",
+           "token=%s class=%s method=%s desc=%s", token, class_dot, method, desc);
+
+    if (class_dot[0] == '\0' || method[0] == '\0') {
+        reason = "bad-request";
+        goto done;
+    }
+
+    ss_name_to_signature(class_dot, expected, sizeof(expected));
+
+    if (ss_check_get_env() == NULL) {
+        reason = "noJniEnv";
+        goto done;
+    }
+    /* 这里只需要一个局部引用帧；处理完统一 pop。 */
+    {
+        JNIEnv *env = ss_check_get_env();
+        if (env != NULL && (*env)->PushLocalFrame(env, 32) == 0) {
+            frame_pushed = 1;
+        }
+    }
+
+    jerr = (*jvmti_env)->GetLoadedClasses(jvmti_env, &total, &classes);
+    if (jerr != JVMTI_ERROR_NONE || classes == NULL) {
+        reason = "getLoadedClasses";
+        goto done;
+    }
+    for (c = 0; c < total && found == NULL; c++) {
+        sig = NULL;
+        if ((*jvmti_env)->GetClassSignature(jvmti_env, classes[c], &sig, NULL)
+            != JVMTI_ERROR_NONE || sig == NULL) {
+            continue;
+        }
+        if (strcmp(sig, expected) == 0) {
+            found = classes[c];
+        }
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)sig);
+        sig = NULL;
+        if (found != NULL) {
+            break;
+        }
+    }
+    if (found == NULL) {
+        reason = "class-not-loaded";
+        goto done;
+    }
+
+    jerr = (*jvmti_env)->GetClassMethods(jvmti_env, found, &method_count, &methods);
+    if (jerr != JVMTI_ERROR_NONE || methods == NULL) {
+        reason = "getClassMethods";
+        goto done;
+    }
+    for (i = 0; i < method_count; i++) {
+        m_name = NULL;
+        m_sig = NULL;
+        if ((*jvmti_env)->GetMethodName(jvmti_env, methods[i], &m_name, &m_sig, NULL)
+            != JVMTI_ERROR_NONE || m_name == NULL || m_sig == NULL) {
+            if (m_name != NULL) {
+                (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_name);
+            }
+            if (m_sig != NULL) {
+                (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_sig);
+            }
+            continue;
+        }
+        if (strcmp(m_name, method) == 0
+            && (strcmp(desc, "*") == 0 || strcmp(m_sig, desc) == 0)) {
+            target = methods[i];
+            ss_strlcpy(desc, m_sig, sizeof(desc)); /* "*" 时回报实际描述符 */
+            (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_name);
+            (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_sig);
+            m_name = NULL;
+            m_sig = NULL;
+            break;
+        }
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_name);
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_sig);
+        m_name = NULL;
+        m_sig = NULL;
+    }
+    if (target == NULL) {
+        reason = "method-not-found";
+        goto done;
+    }
+    if (!g_ss.caps_bytecodes) {
+        reason = "no-get-bytecodes-capability";
+        goto done;
+    }
+
+    jerr = ss_jv_get_bytecodes(jvmti_env, target, &bytecode_count, &bytecodes);
+    if (jerr != JVMTI_ERROR_NONE || bytecodes == NULL || bytecode_count <= 0) {
+        reason = "getBytecodes";
+        goto done;
+    }
+    if (ss_dump_emit_applied(class_dot, method, desc, bytecodes, (size_t)bytecode_count,
+                             file, sizeof(file), sha, sizeof(sha)) != 1) {
+        reason = "dump-failed";
+        goto done;
+    }
+    ok = 1;
+
+done:
+    if (bytecodes != NULL) {
+        (void)(*jvmti_env)->Deallocate(jvmti_env, bytecodes);
+        bytecodes = NULL;
+    }
+    if (methods != NULL) {
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)methods);
+        methods = NULL;
+    }
+    if (classes != NULL) {
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)classes);
+        classes = NULL;
+    }
+    if (frame_pushed) {
+        JNIEnv *env = ss_check_get_env();
+        if (env != NULL) {
+            (void)(*env)->PopLocalFrame(env, NULL);
+        }
+    }
+    free(data);
+    data = NULL;
+
+    if (ok) {
+        (void)ss_atomic_inc64(&s_applied_ok);
+    } else {
+        (void)ss_atomic_inc64(&s_applied_fail);
+        if (file[0] == '\0') {
+            ss_strlcpy(file, "-", sizeof(file));
+        }
+    }
+    snprintf(result, sizeof(result),
+             "token=%s\nok=%d\nclass=%s\nmethod=%s\ndesc=%s\nlen=%d\nsha12=%.12s\nfile=%s\n"
+             "reason=%s\n",
+             token, ok, class_dot, method, desc,
+             ok ? (int)bytecode_count : 0,
+             sha[0] == '\0' ? "-" : sha,
+             file[0] == '\0' ? "-" : file,
+             reason);
+    ss_applied_write_result(result_path, result);
+    ss_log(SS_LEVEL_INFO, "applydump.result",
+           "ok=%d token=%s class=%s method=%s desc=%s len=%d sha12=%.12s file=%s reason=%s",
+           ok, token, class_dot, method, desc,
+           ok ? (int)bytecode_count : 0, sha[0] == '\0' ? "-" : sha,
+           file[0] == '\0' ? "-" : file, reason);
+    (void)ss_remove_utf8(request_path);
+    return ok;
+}
+
+static void JNICALL ss_applied_thread(jvmtiEnv *jvmti_env, JNIEnv *env, void *arg)
+{
+    char request_path[SS_MAX_PATH + 32];
+    char result_path[SS_MAX_PATH + 32];
+    unsigned int poll = 250u;
+
+    (void)env;
+    (void)arg;
+    ss_path_join(request_path, sizeof(request_path), g_ss_opts.dump_dir,
+                 "applied-request.tsv");
+    ss_path_join(result_path, sizeof(result_path), g_ss_opts.dump_dir,
+                 "applied-result.tsv");
+    if (g_ss_opts.apply_dump_poll_ms > 0) {
+        poll = (unsigned int)g_ss_opts.apply_dump_poll_ms;
+    }
+
+    while (!g_ss.shutting_down) {
+        ss_sleep_ms(poll);
+        if (g_ss.shutting_down) {
+            break;
+        }
+        if (!ss_file_exists(request_path)) {
+            continue;
+        }
+        (void)ss_atomic_inc64(&s_applied_requests);
+        (void)ss_applied_process(jvmti_env, request_path, result_path);
+    }
+}
+
+int ss_applied_start(jvmtiEnv *jvmti_env)
+{
+    JNIEnv *env = NULL;
+    jthread thread_obj = NULL;
+    jvmtiError err;
+
+    if (!g_ss_opts.apply_dump) {
+        ss_log(SS_LEVEL_DEBUG, "applydump.disabled", "reason=notConfigured");
+        return 0;
+    }
+    if (g_ss_opts.dump_dir[0] == '\0' || !ss_dump_dir_ready()) {
+        ss_log(SS_LEVEL_WARN, "applydump.disabled",
+               "reason=noDumpDir note=set_dumpDir_to_enable_applied_dump");
+        return 0;
+    }
+    if (jvmti_env == NULL) {
+        ss_log(SS_LEVEL_WARN, "applydump.disabled", "reason=noJvmtiEnv");
+        return -1;
+    }
+    if (s_applied_thread_started) {
+        return 0;
+    }
+    s_applied_thread_started = 1;
+
+    env = ss_check_get_env();
+    thread_obj = ss_check_new_thread_obj(env);
+    if (thread_obj == NULL) {
+        s_applied_thread_started = 0;
+        ss_log(SS_LEVEL_WARN, "applydump.disabled", "reason=newThreadObjectFailed");
+        return -1;
+    }
+
+    ss_log(SS_LEVEL_INFO, "applydump.start",
+           "dir=%s pollMs=%d mode=RunAgentThread request=applied-request.tsv",
+           g_ss_opts.dump_dir, g_ss_opts.apply_dump_poll_ms);
+    err = (*jvmti_env)->RunAgentThread(jvmti_env, thread_obj, ss_applied_thread, NULL,
+                                       JVMTI_THREAD_NORM_PRIORITY);
+    if (err != JVMTI_ERROR_NONE) {
+        s_applied_thread_started = 0;
+        ss_log(SS_LEVEL_WARN, "applydump.disabled",
+               "reason=runAgentThreadFailed err=%d errName=%s",
+               (int)err, ss_check_error_name(jvmti_env, err));
+        return -1;
+    }
+    return 0;
 }
 
 int ss_check_start(jvmtiEnv *jvmti_env)

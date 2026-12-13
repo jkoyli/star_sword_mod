@@ -24,7 +24,8 @@ public final class Attacker {
         if (args.length < 2) {
             System.err.println("usage: java -jar attacker.jar <pid> <agentJar> [options]");
             System.err.println("  options: target=a.b.C,intercept=getHealth,descriptor=()F,"
-                    + "value=1.0,reapplySeconds=20,mode=replace|nop");
+                    + "value=1.0,reapplySeconds=20,stopAfterSeconds=0,"
+                    + "mode=replace|nop|replaceString|returnDefault");
             System.exit(2);
         }
         String pid = args[0];

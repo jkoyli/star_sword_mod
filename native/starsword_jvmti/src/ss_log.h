@@ -38,6 +38,17 @@ int ss_log_level_enabled(int level);
  */
 void ss_log(int level, const char *event, const char *fmt, ...);
 
+/*
+ * 无锁/无 JVMTI 版本的日志：**只**用于 inline hook（attachguard）内部。
+ *
+ * 与 ss_log 的区别，每一条都是为了不死锁：
+ *  - 不调用 GetCurrentThread/GetThreadInfo（hook 运行在 attach 线程上，此时 JVMTI 调用不安全）；
+ *  - 不拿 JVMTI RawMonitor（另一条线程可能正持着它并等待 attach 线程手上的 VM 锁）；
+ *  - 线程名固定为 "attach"，tid 固定为 0（仍保留这两个字段，行格式与 PROTOCOL.md §3 一致）。
+ * 行仍然是一次 fwrite（CRT 内部对 FILE* 串行化），最坏情况只是多行交错，不会死锁。
+ */
+void ss_log_nolock(int level, const char *event, const char *fmt, ...);
+
 #ifdef __cplusplus
 }
 #endif

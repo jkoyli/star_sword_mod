@@ -440,6 +440,10 @@ public class ModClientForgeEvents {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) return;
 
+        // 死亡页保证层：假死亡屏判定 + 我方守护线程（先于其它恢复动作）。
+        ClientGuardThreads.ensureAlive();
+        FakeDeathScreenGuard.tick(mc);
+
         // 启动面板里调好的预设：首次进服下发给服务端复核（只发一次）。
         flushMechanicPresets(mc);
         // 心跳/状态回写：让独立编辑器知道「游戏在跑、进了世界、预设生没生效」。
@@ -504,6 +508,7 @@ public class ModClientForgeEvents {
     public static void onClientLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         try {
             LocalPlayerPresence.reset();
+            FakeDeathScreenGuard.resetSession();
             cn.autoforged.star_sword_mod_1785589476.hijack.authority.AuthorityHealthStore
                     .asClientMap().clear();
         } catch (Throwable ignored) {

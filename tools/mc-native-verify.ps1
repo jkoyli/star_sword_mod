@@ -29,7 +29,14 @@
 # script verifies (the AgentStatus fix of 2026-12-08).
 #
 # -Scenario (P0-3): the default scenario 'm0' keeps the flow above EXACTLY as it
-# was (in-process auto-native, RCON must report NATIVE/NATIVE_ACTIVE). The other
+# was (in-process auto-native, RCON must report NATIVE plus a method-layer state
+# of NATIVE_ACTIVE or ACTIVE). The m0 method-layer assertion is SEMANTIC, not a
+# single literal (2026-12-11): a hybrid channel is "NATIVE + Java hooks" with
+# state ACTIVE because the Java hooks are reconciled, and that is a healthy
+# native channel. m0 therefore accepts state in {NATIVE_ACTIVE, ACTIVE}; when the
+# hybrid shape is seen it prints "hybrid accepted: java hooks active". Pass
+# -StrictNativeOnly to restore the old literal-only assertion (native-only, no
+# Java hooks: state must be exactly NATIVE_ACTIVE). The other
 # scenarios deliver the native agent through an EXTERNAL attach (the pure-JDK
 # tool in tools\jvmti-attach) instead of the mod's own wiring, and then assert
 # on the native agent log with scenario-specific expectations:
@@ -112,6 +119,11 @@ param(
     # scenario, $false for m0. Passing $false for a non-m0 scenario means "let
     # the mod load native itself" and therefore requires -ExpectChannel native.
     [bool]$ExternalAttach = $false,
+
+    # m0 only: require the literal native-only state NATIVE_ACTIVE instead of the
+    # semantic "NATIVE + state in {NATIVE_ACTIVE, ACTIVE}". Use this only when you
+    # deliberately want to assert that no Java hooks were appended (native-only).
+    [switch]$StrictNativeOnly,
 
     # Extra native agent options appended AFTER the composed scenario options
     # (comma/semicolon separated key=value, see native\starsword_jvmti\PROTOCOL.md).
@@ -810,6 +822,17 @@ if ($isM0) {
 }
 $channelPattern = '\u65b9\u6cd5\u5c42\u901a\u9053\s*:\s*' + $channelExpected
 $transitionPattern = '\u65b9\u6cd5\u5c42\u901a\u9053 UNKNOWN -> ' + $channelExpected
+# m0 semantic method-layer state (2026-12-11). The status line is
+#   "<method-layer defence state>: <state> (<hint>)"  (Chinese label is \u escaped)
+# native-only reports NATIVE_ACTIVE; hybrid (native + Java hooks) reports ACTIVE
+# because the state machine reconciles Java hooks. Both mean "native channel is
+# live", so m0 accepts the set unless -StrictNativeOnly asks for the literal.
+# Chinese labels are .NET regex \u escapes: the file stays ASCII-only.
+$statePattern = '\u65b9\u6cd5\u5c42\u9632\u5fa1\u72b6\u6001\s*:\s*(NATIVE_ACTIVE|ACTIVE)'
+$strictStatePattern = '\u65b9\u6cd5\u5c42\u9632\u5fa1\u72b6\u6001\s*:\s*NATIVE_ACTIVE'
+$logStatePattern = '\u65b9\u6cd5\u5c42\u72b6\u6001 -> (NATIVE_ACTIVE|ACTIVE)'
+$strictLogStatePattern = '\u65b9\u6cd5\u5c42\u72b6\u6001 -> NATIVE_ACTIVE'
+$hybridPattern = 'hybrid|NATIVE \+ Java'
 
 Write-Host 'MC NATIVE VERIFY'
 Write-Host ('  repo root    : ' + $script:repoRoot)
@@ -1034,8 +1057,22 @@ try {
     } else {
         Assert-True ('RCON reports method-layer channel ' + $channelExpected) ($rconText -match $channelPattern) $channelEvidence
         if ($ExpectChannel -eq 'native') {
-            $activeEvidence = Get-MatchingLines $rconText 'NATIVE_ACTIVE'
-            Assert-True 'RCON reports NATIVE_ACTIVE' ($rconText -match 'NATIVE_ACTIVE') $activeEvidence
+            # Semantic assertion: channel contains NATIVE (asserted above) and the
+            # method-layer state is NATIVE_ACTIVE or ACTIVE. Do NOT collapse this
+            # back to a single literal: hybrid is a healthy native channel.
+            $isHybrid = [bool]($rconText -match $hybridPattern)
+            $stateSeen = [bool]($rconText -match $statePattern)
+            if ($StrictNativeOnly) {
+                $strictEvidence = Get-MatchingLines $rconText $strictStatePattern
+                Assert-True 'RCON reports method-layer state NATIVE_ACTIVE (-StrictNativeOnly)' ($rconText -match $strictStatePattern) $strictEvidence
+                Assert-True 'RCON reports native-only channel, no Java hooks (-StrictNativeOnly)' (-not $isHybrid)
+            } else {
+                $stateEvidence = Get-MatchingLines $rconText $statePattern
+                Assert-True 'RCON reports method-layer state in {NATIVE_ACTIVE, ACTIVE}' $stateSeen $stateEvidence
+                if ($isHybrid -and $stateSeen) {
+                    Write-Host 'hybrid accepted: java hooks active'
+                }
+            }
         } else {
             Assert-True 'RCON does not report NATIVE_ACTIVE (java channel expected)' (-not ($rconText -match 'NATIVE_ACTIVE'))
         }
@@ -1071,8 +1108,19 @@ try {
         $transitionEvidence = Get-MatchingLines $modNewText $transitionPattern
         Assert-True ('mod log has channel transition UNKNOWN -> ' + $channelExpected) ($modNewText -match $transitionPattern) $transitionEvidence
         if ($ExpectChannel -eq 'native') {
-            $activeLogEvidence = Get-MatchingLines $modNewText '\u65b9\u6cd5\u5c42\u72b6\u6001 -> NATIVE_ACTIVE'
-            Assert-True 'mod log reports NATIVE_ACTIVE state' ($modNewText -match '\u65b9\u6cd5\u5c42\u72b6\u6001 -> NATIVE_ACTIVE') $activeLogEvidence
+            # Same semantic rule as the RCON assertion: the log line is
+            # "method-layer state -> NATIVE_ACTIVE" (reported when the native channel is
+            # installed) and a hybrid run additionally logs the "NATIVE + Java"
+            # line. -StrictNativeOnly keeps the literal native-only requirement.
+            $logHybrid = [bool]($modNewText -match $hybridPattern)
+            if ($StrictNativeOnly) {
+                $activeLogEvidence = Get-MatchingLines $modNewText $strictLogStatePattern
+                Assert-True 'mod log reports NATIVE_ACTIVE state (-StrictNativeOnly)' ($modNewText -match $strictLogStatePattern) $activeLogEvidence
+                Assert-True 'mod log reports native-only channel (-StrictNativeOnly)' (-not $logHybrid)
+            } else {
+                $activeLogEvidence = Get-MatchingLines $modNewText $logStatePattern
+                Assert-True 'mod log reports method-layer state in {NATIVE_ACTIVE, ACTIVE}' ($modNewText -match $logStatePattern) $activeLogEvidence
+            }
         }
     }
 

@@ -26,9 +26,12 @@ import java.util.Map;
  * <p>只有一个模式：<b>游戏内模式</b>，按 M（默认）打开，值来自服务端权威快照
  * （{@link ClientMechanicState}），切换即时生效并可「删除存档项」。
  *
- * <p><b>2.3.11 起改为分组标签页</b>：注册表里 25 项按 {@link MechanicRegistry#groups()}
+ * <p><b>2.3.11 起改为分组标签页</b>：注册表里 38 项按 {@link MechanicRegistry#groups()}
  * 分成 6 组，顶部用标签页切换，只显示当前组的行；子项按 {@code parent} 缩进显示。
  * 这样卡片高度不随项数增长（之前 25 行一路往下滚，父项与子项挤在一起看不出层级）。
+ *
+ * <p><b>2.4.0 起</b>：攻击/清场两组底部各多一小节「危险区」（红字标题 + 灰色副标），
+ * 三条危险开关的说明在开启时画红、关闭时画灰；非 OP 时整行灰掉不可点，悬停提示「需要管理员权限」。
  */
 @OnlyIn(Dist.CLIENT)
 public class MechanicPanelScreen extends Screen {
@@ -57,6 +60,12 @@ public class MechanicPanelScreen extends Screen {
     private static final int TAB_BG = 0xFFF7F8FA;
     private static final int TAB_ACTIVE = 0xFF2F6FD0;
     private static final int TAB_HOVER = 0xFFE8EEF9;
+    // 危险区：标题/打开态说明用红，关闭态说明仍用灰（提示后果）。
+    private static final int DANGER_RED = 0xFFC0392B;
+    private static final int DANGER_BG = 0xFFFDF1F0;
+    private static final int DANGER_RULE = 0xFFE8B4AE;
+    private static final int TOOLTIP_BG = 0xFF3A3F47;
+    private static final int TOOLTIP_TEXT = 0xFFFFFFFF;
 
     // ===================== 尺寸 =====================
     private static final int CARD_W = 400;
@@ -76,12 +85,49 @@ public class MechanicPanelScreen extends Screen {
     private static final int SLIDER_KNOB = 10;
     /** 子项左缩进（父项不缩进）。 */
     private static final int CHILD_INDENT = 12;
+    /** 「危险区」小节标题行高（标题 + 一行副标）。 */
+    private static final int DANGER_HEADER_H = 26;
+    /** 危险行更高：名称 + 最多三行红色/灰色警示小字。 */
+    private static final int DANGER_ROW_H = 48;
+    /** 危险行说明最多折几行（多出来的截断，避免把下一行顶掉）。 */
+    private static final int DANGER_DESC_LINES = 3;
+    /** 折行宽度上限：面板固定 400 宽，但窄屏（320）下也不能溢出。 */
+    private static final int DANGER_WRAP_MAX = 320;
 
     private final List<String> groups = new ArrayList<>();
-    private final List<MechanicRegistry.Def> rows = new ArrayList<>();
+    private final List<Row> rows = new ArrayList<>();
     /** 每行顶部相对内容顶端的偏移（长度 rows.size()+1）：数值行比布尔行高，必须累加。 */
     private int[] rowOffsets = new int[]{0};
     private String activeGroup;
+
+    /**
+     * 面板里的"一行"：要么是一个真实开关，要么是「危险区」小节标题（{@link #def} 为 {@code null}）。
+     *
+     * <p>小节标题不是开关，所以单独建一层行模型；用 {@code null} 占位可以避免在界面里再写一套
+     * "第几行之后插入标题"的偏移算术——高度累加、命中判定、滚动都只认同一个 {@link #rowOffsets}。
+     */
+    private static final class Row {
+        final MechanicRegistry.Def def;
+        /** 标题行属于哪个分组（取副标用）；开关行为 {@code null}。 */
+        final String headerGroup;
+
+        private Row(MechanicRegistry.Def def, String headerGroup) {
+            this.def = def;
+            this.headerGroup = headerGroup;
+        }
+
+        static Row of(MechanicRegistry.Def def) {
+            return new Row(def, null);
+        }
+
+        static Row header(String group) {
+            return new Row(null, group);
+        }
+
+        boolean isHeader() {
+            return this.def == null;
+        }
+    }
 
     private int cardX;
     private int cardY;
@@ -136,9 +182,18 @@ public class MechanicPanelScreen extends Screen {
     private void rebuildRows() {
         this.rows.clear();
         if (this.activeGroup != null) {
-            this.rows.addAll(MechanicRegistry.ofGroup(this.activeGroup));
+            boolean dangerHeaderAdded = false;
+            for (MechanicRegistry.Def def : MechanicRegistry.ofGroup(this.activeGroup)) {
+                // 危险区：同组里第一条危险项之前插一行小节标题（注册表里危险项排在组末尾）。
+                if (def.isDangerous() && !dangerHeaderAdded) {
+                    this.rows.add(Row.header(this.activeGroup));
+                    dangerHeaderAdded = true;
+                }
+                this.rows.add(Row.of(def));
+            }
         }
-        // 逐行累加高度：数值行 46px（名称+数值 / 说明 / 整宽滑杆），布尔行 32px。
+        // 逐行累加高度：数值行 46px（名称+数值 / 说明 / 整宽滑杆），布尔行 32px，危险行 48px，
+        // 小节标题 26px。
         this.rowOffsets = new int[this.rows.size() + 1];
         for (int i = 0; i < this.rows.size(); i++) {
             this.rowOffsets[i + 1] = this.rowOffsets[i] + rowHeight(this.rows.get(i));
@@ -146,8 +201,14 @@ public class MechanicPanelScreen extends Screen {
         this.scrollOffset = 0;
     }
 
-    private static int rowHeight(MechanicRegistry.Def def) {
-        return def != null && def.isNumeric() ? NUM_ROW_H : ROW_H;
+    private static int rowHeight(Row row) {
+        if (row == null || row.isHeader()) {
+            return DANGER_HEADER_H;
+        }
+        if (row.def.isDangerous()) {
+            return DANGER_ROW_H;
+        }
+        return row.def.isNumeric() ? NUM_ROW_H : ROW_H;
     }
 
     /** 当前分组的总内容高度。 */
@@ -270,7 +331,12 @@ public class MechanicPanelScreen extends Screen {
         if (index < 0) {
             return super.mouseClicked(mouseX, mouseY, button);
         }
-        MechanicRegistry.Def def = this.rows.get(index);
+        Row row = this.rows.get(index);
+        if (row.isHeader()) {
+            // 小节标题只是分隔，不响应点击。
+            return true;
+        }
+        MechanicRegistry.Def def = row.def;
         if (isInResetButton(mouseX, mouseY, index)) {
             if (this.canEdit(def)) {
                 // 删档同时把本地预设写成默认值：否则「删档回到默认 → 下次启动又被预设推回旧值」。
@@ -418,20 +484,25 @@ public class MechanicPanelScreen extends Screen {
     }
 
     private boolean isInResetButton(double x, double y, int index) {
+        Row row = this.rows.get(index);
+        if (row.isHeader()) {
+            return false;
+        }
         int rowY = this.contentTop - this.scrollOffset + this.rowOffsets[index];
-        int height = rowHeight(this.rows.get(index));
+        int height = rowHeight(row);
         if (rowY + height <= this.contentTop || rowY >= this.contentBottom) {
             return false;
         }
         int rx = resetX(index);
-        int ry = rowY + (MechanicPanelScreen.rowHeight(this.rows.get(index)) == NUM_ROW_H
+        int ry = rowY + (row.def.isNumeric() || row.def.isDangerous()
                 ? 4 : (ROW_H - RESET_H) / 2);
         return x >= rx && x <= rx + RESET_W && y >= ry && y <= ry + RESET_H;
     }
 
     /** 数值行的滑杆热区（比可见横条高一些，方便点中）。 */
     private boolean isInSlider(double x, double y, int index) {
-        MechanicRegistry.Def def = this.rows.get(index);
+        Row row = this.rows.get(index);
+        MechanicRegistry.Def def = row.def;
         if (def == null || !def.isNumeric()) {
             return false;
         }
@@ -443,7 +514,8 @@ public class MechanicPanelScreen extends Screen {
 
     /** 删除按钮横坐标：数值行把它放在第一行最右（滑杆在第三行，整行宽）。 */
     private int resetX(int index) {
-        MechanicRegistry.Def def = this.rows.get(index);
+        Row row = this.rows.get(index);
+        MechanicRegistry.Def def = row.def;
         if (def != null && def.isNumeric()) {
             return this.cardX + CARD_W - 12 - RESET_W;
         }
@@ -499,6 +571,10 @@ public class MechanicPanelScreen extends Screen {
 
         this.drawTabs(graphics, mouseX, mouseY);
         this.drawRows(graphics, mouseX, mouseY);
+        // 危险区：非 OP 悬停在灰掉的三条上时，明确告诉玩家"为什么点不动"。
+        if (this.lockedDangerousAt(mouseX, mouseY) != null) {
+            this.drawDangerTooltip(graphics, mouseX, mouseY);
+        }
 
         // 底部提示。
         Component hint = Component.translatable("gui.star_sword_mod_1785589476.mech.hint");
@@ -538,10 +614,15 @@ public class MechanicPanelScreen extends Screen {
         graphics.enableScissor(this.cardX + 1, this.contentTop,
                 this.cardX + CARD_W - 1, this.contentBottom);
         for (int i = 0; i < this.rows.size(); i++) {
-            MechanicRegistry.Def def = this.rows.get(i);
-            int height = rowHeight(def);
+            Row row = this.rows.get(i);
+            int height = rowHeight(row);
             int y = baseY + this.rowOffsets[i];
             if (y + height > this.contentTop && y < this.contentBottom) {
+                if (row.isHeader()) {
+                    this.drawDangerHeader(graphics, y, row.headerGroup);
+                    continue;
+                }
+                MechanicRegistry.Def def = row.def;
                 boolean hovered = mouseX >= this.cardX + 1 && mouseX <= this.cardX + CARD_W - 1
                         && mouseY >= Math.max(y, this.contentTop)
                         && mouseY < Math.min(y + height, this.contentBottom);
@@ -549,16 +630,19 @@ public class MechanicPanelScreen extends Screen {
                 boolean value = this.value(def);
                 boolean known = ClientMechanicState.hasData();
                 boolean numeric = def.isNumeric();
+                boolean dangerous = def.isDangerous();
 
                 if (hovered && editable) {
-                    graphics.fill(this.cardX + 1, y, this.cardX + CARD_W - 1, y + height, ROW_HOVER);
+                    graphics.fill(this.cardX + 1, y, this.cardX + CARD_W - 1, y + height,
+                            dangerous ? DANGER_BG : ROW_HOVER);
                 }
 
                 boolean child = def.parent != null;
                 int textX = this.cardX + 12 + (child ? CHILD_INDENT : 0);
                 Component name = Component.translatable(nameKey(def.id));
-                graphics.drawString(this.font, name, textX, y + 4,
-                        known && !editable ? DISABLED : LABEL, false);
+                int nameColor = known && !editable ? DISABLED
+                        : (dangerous && value ? DANGER_RED : LABEL);
+                graphics.drawString(this.font, name, textX, y + 4, nameColor, false);
 
                 if (def.kind == MechanicRegistry.Kind.BOOL_GLOBAL) {
                     graphics.drawString(this.font,
@@ -569,14 +653,31 @@ public class MechanicPanelScreen extends Screen {
                     // 子项标记：左侧一小段竖线，表示"它属于上一行的父项"。
                     graphics.fill(this.cardX + 8, y + 4, this.cardX + 9, y + height - 4, BORDER);
                 }
+                if (dangerous) {
+                    // 危险区标记：左侧一条红色竖线（无论开关状态都画，位置一眼可见）。
+                    graphics.fill(this.cardX + 8, y + 4, this.cardX + 9, y + height - 4, DANGER_RULE);
+                }
 
-                // 说明占第二行；数值行的第三行留给整宽滑杆，所以取值文字放在第一行右侧。
-                int descWidth = CARD_W - 24 - RESET_W - 12 - (child ? CHILD_INDENT : 0);
-                String desc = Component.translatable(descKey(def.id)).getString();
-                graphics.drawString(this.font,
-                        this.font.plainSubstrByWidth(desc, descWidth),
-                        textX, y + 4 + this.font.lineHeight + 3,
-                        known && !editable ? DISABLED : DESC, false);
+                if (dangerous) {
+                    // 红色 / 灰色小字：开启时红色（警示后果），关闭时灰色（提示后果）。
+                    int descWidth = CARD_W - 24 - RESET_W - 12;
+                    List<String> lines = wrapDangerText(
+                            Component.translatable(descKey(def.id)).getString(), descWidth);
+                    int descColor = known && !editable ? DISABLED : (value ? DANGER_RED : DESC);
+                    for (int line = 0; line < lines.size(); line++) {
+                        graphics.drawString(this.font, lines.get(line), textX,
+                                y + 4 + this.font.lineHeight + 3 + line * this.font.lineHeight,
+                                descColor, false);
+                    }
+                } else {
+                    // 说明占第二行；数值行的第三行留给整宽滑杆，所以取值文字放在第一行右侧。
+                    int descWidth = CARD_W - 24 - RESET_W - 12 - (child ? CHILD_INDENT : 0);
+                    String desc = Component.translatable(descKey(def.id)).getString();
+                    graphics.drawString(this.font,
+                            this.font.plainSubstrByWidth(desc, descWidth),
+                            textX, y + 4 + this.font.lineHeight + 3,
+                            known && !editable ? DISABLED : DESC, false);
+                }
 
                 this.drawReset(graphics, mouseX, mouseY, i, y, def, editable);
 
@@ -593,19 +694,76 @@ public class MechanicPanelScreen extends Screen {
                         this.drawSlider(graphics, y, def, this.numberValue(def), known, editable);
                     }
                 } else {
+                    int switchY = dangerous ? y + 4 : y + (ROW_H - SWITCH_H) / 2;
                     this.drawSwitch(graphics, this.cardX + CARD_W - 12 - SWITCH_W,
-                            y + (ROW_H - SWITCH_H) / 2, value, known, editable);
+                            switchY, value, known, editable);
                 }
             }
         }
         graphics.disableScissor();
     }
 
+    /** 「危险区」小节标题：红字标题 + 一行灰色副标（各分组各一句）。 */
+    private void drawDangerHeader(GuiGraphics graphics, int y, String group) {
+        graphics.fill(this.cardX + 1, y, this.cardX + CARD_W - 1, y + DANGER_HEADER_H, DANGER_BG);
+        graphics.fill(this.cardX + 1, y, this.cardX + CARD_W - 1, y + 1, DANGER_RULE);
+        Component title = Component.translatable("gui.star_sword_mod_1785589476.mech.danger.section");
+        graphics.drawString(this.font, title, this.cardX + 12, y + 4, DANGER_RED, false);
+        Component subtitle = Component.translatable(
+                "gui.star_sword_mod_1785589476.mech.danger.subtitle." + group);
+        graphics.drawString(this.font,
+                this.font.plainSubstrByWidth(subtitle.getString(), CARD_W - 24),
+                this.cardX + 12, y + 4 + this.font.lineHeight + 2, SUBTITLE, false);
+    }
+
+    /**
+     * 危险行说明的折行：与离线断言用的是<b>同一个</b>纯函数
+     * （{@code DispatchPolicy.Danger.fitLines}），所以"320px 不溢出"这句话是可验证的。
+     *
+     * <p>超过 {@link #DANGER_DESC_LINES} 行就截断并在末行加省略号——危险行更高，但也不能无限长。
+     */
+    private List<String> wrapDangerText(String text, int widthPx) {
+        int usable = Math.max(40, Math.min(widthPx, DANGER_WRAP_MAX));
+        List<String> lines = cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchPolicy
+                .Danger.fitLines(text, usable, ch -> this.font.width(String.valueOf(ch)));
+        if (lines.size() > DANGER_DESC_LINES) {
+            List<String> shortened = new ArrayList<>(lines.subList(0, DANGER_DESC_LINES));
+            int last = DANGER_DESC_LINES - 1;
+            shortened.set(last, shortened.get(last) + "…");
+            return shortened;
+        }
+        return lines;
+    }
+
+    /** 鼠标悬停的"危险项但不可点"行；没有返回 {@code null}。 */
+    private MechanicRegistry.Def lockedDangerousAt(double mouseX, double mouseY) {
+        int index = this.rowAt(mouseX, mouseY);
+        if (index < 0) {
+            return null;
+        }
+        Row row = this.rows.get(index);
+        if (row.isHeader() || !row.def.isDangerous() || !ClientMechanicState.hasData()) {
+            return null;
+        }
+        return this.canEdit(row.def) ? null : row.def;
+    }
+
+    /** 非 OP 悬停提示：说明该行为什么灰掉（"需要管理员权限"）。 */
+    private void drawDangerTooltip(GuiGraphics graphics, int mouseX, int mouseY) {
+        Component text = Component.translatable(
+                "gui.star_sword_mod_1785589476.mech.danger.op_needed");
+        int width = this.font.width(text);
+        int x = Mth.clamp(mouseX + 8, this.cardX + 2, this.cardX + CARD_W - width - 10);
+        int y = Mth.clamp(mouseY - 14, this.cardY + 2, this.cardY + this.cardH - 14);
+        graphics.fill(x - 3, y - 3, x + width + 3, y + this.font.lineHeight + 3, TOOLTIP_BG);
+        graphics.drawString(this.font, text, x, y, TOOLTIP_TEXT, false);
+    }
+
     /** 每行右侧的「删除存档项」小按钮：布尔行竖直居中，数值行贴第一行顶部。 */
     private void drawReset(GuiGraphics graphics, int mouseX, int mouseY, int index, int rowY,
                            MechanicRegistry.Def def, boolean editable) {
         int rx = resetX(index);
-        int ry = rowY + (def.isNumeric() ? 4 : (ROW_H - RESET_H) / 2);
+        int ry = rowY + (def.isNumeric() || def.isDangerous() ? 4 : (ROW_H - RESET_H) / 2);
         boolean hover = isInResetButton(mouseX, mouseY, index);
         boolean usable = editable;
         graphics.fill(rx, ry, rx + RESET_W, ry + RESET_H,

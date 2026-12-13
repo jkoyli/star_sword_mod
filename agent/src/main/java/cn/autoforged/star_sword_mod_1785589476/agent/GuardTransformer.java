@@ -102,7 +102,8 @@ public final class GuardTransformer implements ClassFileTransformer {
      */
     private static final Set<String> NO_METHOD = ConcurrentHashMap.newKeySet();
 
-    private record CachedPatch(long inputHash, long rulesHash, byte[] patched) {
+    private record CachedPatch(long inputHash, long rulesHash, byte[] patched,
+                               long patchedHash, boolean redefineSafe) {
     }
 
     private static final String DAMAGE_SOURCE = Rules.DAMAGE_SOURCE;
@@ -310,8 +311,7 @@ public final class GuardTransformer implements ClassFileTransformer {
     }
 
     /** 最近一轮里所有类实际应用成功的规则 id。 */
-    public static Set<String> appliedKeys() {
-        Set<String> all = new LinkedHashSet<>();
+    public static Set<String> appliedKeys() {        Set<String> all = new LinkedHashSet<>();
         for (Set<String> perClass : APPLIED.values()) {
             all.addAll(perClass);
         }
@@ -347,6 +347,29 @@ public final class GuardTransformer implements ClassFileTransformer {
         return false;
     }
 
+    /**
+     * 最近一轮为这个类产出的、<b>结构安全</b>的字节；没有则返回 {@code null}。
+     *
+     * <p>watchdog 的修复路径用它做 {@code redefineClasses}：redefine 不经过 transformer 链，
+     * 因此晚于我们注册的 transformer（对手的独立 java agent）不会参与同一次修复。
+     *
+     * <p>只有在 {@link #transform} 里比对过"输入/输出结构指纹相同"的补丁才会被返回；
+     * 结构不同的补丁不能 redefine，调用方应退回"重挂 + retransform"。
+     */
+    public static byte[] redefinableBytes(String binaryName) {
+        CachedPatch cached = PATCH_CACHE.get(binaryName);
+        if (cached == null || !cached.redefineSafe() || cached.patched() == null
+                || cached.patched().length == 0) {
+            return null;
+        }
+        return cached.patched().clone();
+    }
+
+    /** 该类的最近补丁是否通过了 redefine 的结构前置检查（无补丁时为 {@code false}）。 */
+    public static boolean isRedefinable(String binaryName) {
+        return redefinableBytes(binaryName) != null;
+    }
+
     @Override
     public byte[] transform(Module module, ClassLoader loader, String className,
                             Class<?> classBeingRedefined, ProtectionDomain protectionDomain,
@@ -360,6 +383,7 @@ public final class GuardTransformer implements ClassFileTransformer {
         if (!targets.contains(binaryName)) {
             return null;
         }
+        AgentDiagnostics.noteRequested(binaryName);
         try {
             return transformTarget(module, loader, binaryName, classBeingRedefined, classfileBuffer);
         } catch (Throwable t) {
@@ -389,10 +413,22 @@ public final class GuardTransformer implements ClassFileTransformer {
             CachedPatch cached = PATCH_CACHE.get(binaryName);
             // 缓存键必须同时含"输入字节"和"规则表指纹"：同一份类字节配不同规则表（watchdog 重建的
             // 实例、灰度规则集、测试用自定义表）会产出不同补丁，只按类名+输入哈希会张冠李戴。
-            if (cached != null && cached.inputHash() == inputHash && cached.rulesHash() == rulesHash) {
-                AgentLog.info("  reusing cached patch for " + binaryName
-                        + " (" + bytes.length + " bytes)");
-                return cached.patched();
+            if (cached != null && cached.rulesHash() == rulesHash) {
+                if (cached.patchedHash() == inputHash) {
+                    // 输入已经是我方上一次的产出（redefine 之后的 retransform 基线就是它）。
+                    // 再插一遍 = 同一个 HEAD 钩子执行两次，必须原样放行。
+                    AgentLog.info("  input already carries our patch for " + binaryName
+                            + ", leaving it untouched");
+                    AgentDiagnostics.noteAlreadyInjected(binaryName);
+                    return null;
+                }
+                if (cached.inputHash() == inputHash) {
+                    AgentLog.info("  reusing cached patch for " + binaryName
+                            + " (" + bytes.length + " bytes)");
+                    AgentDiagnostics.noteReused(binaryName);
+                    AgentDiagnostics.noteOutput(binaryName, cached.patched());
+                    return cached.patched();
+                }
             }
         }
 
@@ -401,6 +437,7 @@ public final class GuardTransformer implements ClassFileTransformer {
         if (mode == Mode.PROBE) {
             reportMethods(ctClass, binaryName);
             ctClass.detach();
+            AgentDiagnostics.noteNoInjection(binaryName);
             return null;
         }
 
@@ -410,6 +447,7 @@ public final class GuardTransformer implements ClassFileTransformer {
             AgentLog.warn("  bridge " + BRIDGE_CLASS + " not visible from " + describe(loader)
                     + ", skipping injection");
             ctClass.detach();
+            AgentDiagnostics.noteNoInjection(binaryName);
             return null;
         }
 
@@ -474,13 +512,23 @@ public final class GuardTransformer implements ClassFileTransformer {
         if (injected == 0) {
             APPLIED.remove(binaryName);
             ctClass.detach();
+            AgentDiagnostics.noteNoInjection(binaryName);
             return null;
         }
 
         byte[] patched = ctClass.toBytecode();
         ctClass.detach();
-        PATCH_CACHE.put(binaryName, new CachedPatch(inputHash, rulesHash, patched));
+        // redefineClasses 的结构前置检查：只改方法体才允许走 redefine 写回。
+        boolean redefineSafe = ClassStructure.sameStructure(bytes, patched);
+        if (!redefineSafe) {
+            AgentLog.warn("  patch for " + binaryName + " changes class structure"
+                    + " (fields/methods/signature/inheritance); redefine is disabled for this class,"
+                    + " repair falls back to re-register + retransform");
+        }
+        PATCH_CACHE.put(binaryName, new CachedPatch(inputHash, rulesHash, patched,
+                hash(patched), redefineSafe));
         APPLIED.put(binaryName, appliedHere);
+        AgentDiagnostics.noteOutput(binaryName, patched);
 
         if (Boolean.getBoolean("starsword.guard.dump")) {
             Path dir = Paths.get(System.getProperty("java.io.tmpdir"), "ss-agent-dump");

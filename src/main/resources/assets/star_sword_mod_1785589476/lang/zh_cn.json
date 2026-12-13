@@ -210,5 +210,15 @@
   "gui.star_sword_mod_1785589476.mech.attack_root_sever_remove_entity": "断根后移除实体",
   "gui.star_sword_mod_1785589476.mech.attack_root_sever_remove_entity.desc": "断根成功后顺手用「清列表」档把实体也从世界移除（否则只是断掉外置引用）",
   "gui.star_sword_mod_1785589476.mech.attack_root_sever_only_when_survives": "仅存活时断根",
-  "gui.star_sword_mod_1785589476.mech.attack_root_sever_only_when_survives.desc": "只在目标还活着/未被移除时动手；已经死了就跳过，省掉重手段"
+  "gui.star_sword_mod_1785589476.mech.attack_root_sever_only_when_survives.desc": "只在目标还活着/未被移除时动手；已经死了就跳过，省掉重手段",
+  "gui.star_sword_mod_1785589476.mech.danger.section": "危险区",
+  "gui.star_sword_mod_1785589476.mech.danger.subtitle.attack": "处置本次攻击命中的实体类；只对本次进程生效，重启恢复",
+  "gui.star_sword_mod_1785589476.mech.danger.subtitle.clear": "放宽移除层；不影响血量/死亡/存在性，不可撤销",
+  "gui.star_sword_mod_1785589476.mech.danger.op_needed": "需要管理员权限",
+  "gui.star_sword_mod_1785589476.mech.attack_dispatch_hollow": "攻击时打空目标类（方法层）",
+  "gui.star_sword_mod_1785589476.mech.attack_dispatch_hollow.desc": "对命中实体的运行时类做 redefine：方法体→默认返回。只对本次进程生效，重启恢复；会连带废掉该类所属模组的全部功能。",
+  "gui.star_sword_mod_1785589476.mech.attack_dispatch_swapcontainer": "攻击时重建目标所在容器",
+  "gui.star_sword_mod_1785589476.mech.attack_dispatch_swapcontainer.desc": "替换该维度实体容器以打断「把我加回来」型自愈。共享结构，其它模组也受影响；重启恢复。",
+  "gui.star_sword_mod_1785589476.mech.attack_remove_including_players": "移除不豁免玩家",
+  "gui.star_sword_mod_1785589476.mech.attack_remove_including_players.desc": "移除不再跳过玩家（含受保护玩家）。可能导致对方客户端卡死/掉线、与复活类模组冲突，不可撤销（需重启或重进）。仅建议测试服使用。"
 }

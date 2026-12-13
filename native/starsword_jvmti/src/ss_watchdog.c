@@ -14,6 +14,7 @@
  *  - watchdog=0（默认）不创建线程，不改变旧行为。
  */
 #include "ss_watchdog.h"
+#include "ss_jvmti.h"
 #include "ss_log.h"
 #include "ss_util.h"
 
@@ -22,6 +23,10 @@
 
 static int s_total_retransformed = 0;
 static int s_total_failed = 0;
+
+/* 本线程实际要做的两件事；由 ss_watchdog_start 决定（tablewatch 复用同一线程）。 */
+static volatile int s_wd_active = 0;
+static volatile int s_tw_active = 0;
 
 static JNIEnv *ss_wd_get_env(void)
 {
@@ -172,16 +177,53 @@ static void ss_watchdog_tick(jvmtiEnv *jvmti_env, JNIEnv *env)
 
 static void JNICALL ss_watchdog_thread(jvmtiEnv *jvmti_env, JNIEnv *env, void *arg)
 {
+    long long next_wd = 0;
+    long long next_tw = 0;
+    long long now = 0;
+
     (void)arg;
 
+    now = ss_now_ms();
+    if (s_wd_active) {
+        next_wd = now + (long long)g_ss_opts.watchdog_ms;
+    }
+    if (s_tw_active) {
+        next_tw = now + (long long)g_ss_opts.tablewatch_ms;
+    }
+
     while (!g_ss.shutting_down) {
-        ss_sleep_ms((unsigned int)g_ss_opts.watchdog_ms);
-        if (g_ss.shutting_down) {
+        long long target = 0;
+        long long wait = 0;
+
+        now = ss_now_ms();
+        if (s_wd_active && s_tw_active) {
+            target = (next_wd < next_tw) ? next_wd : next_tw;
+        } else if (s_wd_active) {
+            target = next_wd;
+        } else if (s_tw_active) {
+            target = next_tw;
+        } else {
             break;
         }
-        ss_watchdog_tick(jvmti_env, env);
+        wait = target - now;
+        if (wait > 0) {
+            /* 分片睡眠：VM 退出时最多等 100ms；不持任何 RawMonitor。 */
+            ss_sleep_ms((unsigned int)((wait > 100) ? 100 : wait));
+            continue;
+        }
+
+        now = ss_now_ms();
+        if (s_tw_active && now >= next_tw) {
+            /* 只读比对：只记 jvmti.table.changed / restored，绝不改表。 */
+            ss_jvmti_tablewatch_check(jvmti_env);
+            next_tw = now + (long long)g_ss_opts.tablewatch_ms;
+        }
+        if (s_wd_active && now >= next_wd) {
+            ss_watchdog_tick(jvmti_env, env);
+            next_wd = now + (long long)g_ss_opts.watchdog_ms;
+        }
     }
-    if (!g_ss.shutting_down) {
+    if (!g_ss.shutting_down && s_wd_active) {
         ss_log(SS_LEVEL_INFO, "watchdog.done",
                "ticks=%lld retransformed=%lld failed=%lld",
                g_ss.watchdog_ticks, g_ss.watchdog_retransforms, g_ss.watchdog_failures);
@@ -193,17 +235,41 @@ int ss_watchdog_start(jvmtiEnv *jvmti_env)
     JNIEnv *env = NULL;
     jthread thread_obj = NULL;
     jvmtiError err = JVMTI_ERROR_NONE;
+    int wd_active = 0;
+    int tw_active = 0;
 
-    if (g_ss_opts.watchdog_ms <= 0) {
+    wd_active = (g_ss_opts.watchdog_ms > 0) ? 1 : 0;
+    tw_active = (g_ss_opts.tablewatch_ms > 0) ? 1 : 0;
+
+    if (!wd_active && !tw_active) {
         ss_log(SS_LEVEL_DEBUG, "watchdog.disabled", "reason=notConfigured");
         return 0;
     }
-    if (g_ss_patch_count <= 0) {
-        ss_log(SS_LEVEL_WARN, "watchdog.disabled", "reason=noPatchEntries");
-        return -1;
+    if (wd_active && g_ss_patch_count <= 0) {
+        if (!tw_active) {
+            ss_log(SS_LEVEL_WARN, "watchdog.disabled", "reason=noPatchEntries");
+            return -1;
+        }
+        ss_log(SS_LEVEL_WARN, "watchdog.disabled",
+               "reason=noPatchEntries action=tablewatchOnly");
+        wd_active = 0;
     }
-    if (!g_ss.caps_retransform) {
-        ss_log(SS_LEVEL_WARN, "watchdog.disabled", "reason=noRetransformCapability");
+    if (wd_active && !g_ss.caps_retransform) {
+        if (!tw_active) {
+            ss_log(SS_LEVEL_WARN, "watchdog.disabled", "reason=noRetransformCapability");
+            return -1;
+        }
+        ss_log(SS_LEVEL_WARN, "watchdog.disabled",
+               "reason=noRetransformCapability action=tablewatchOnly");
+        wd_active = 0;
+    }
+    if (tw_active && !ss_jvmti_snapshot_active()) {
+        /* 没有快照就没有比对基准；不自动重建快照（会掩盖持续篡改）。 */
+        ss_log(SS_LEVEL_WARN, "jvmti.tablewatch.disabled",
+               "reason=noSnapshot action=skip");
+        tw_active = 0;
+    }
+    if (!wd_active && !tw_active) {
         return -1;
     }
     if (jvmti_env == NULL) {
@@ -214,22 +280,34 @@ int ss_watchdog_start(jvmtiEnv *jvmti_env)
         return 0;
     }
     g_ss.watchdog_thread_started = 1;
+    s_wd_active = wd_active;
+    s_tw_active = tw_active;
 
     env = ss_wd_get_env();
     thread_obj = ss_wd_new_thread_obj(env);
     if (thread_obj == NULL) {
         g_ss.watchdog_thread_started = 0;
+        s_wd_active = 0;
+        s_tw_active = 0;
         ss_log(SS_LEVEL_WARN, "watchdog.disabled", "reason=newThreadObjectFailed");
         return -1;
     }
 
-    ss_log(SS_LEVEL_INFO, "watchdog.start", "intervalMs=%d entries=%d mode=RunAgentThread",
-           g_ss_opts.watchdog_ms, g_ss_patch_count);
+    if (wd_active) {
+        ss_log(SS_LEVEL_INFO, "watchdog.start", "intervalMs=%d entries=%d mode=RunAgentThread",
+               g_ss_opts.watchdog_ms, g_ss_patch_count);
+    }
+    if (tw_active) {
+        ss_log(SS_LEVEL_INFO, "jvmti.tablewatch.start",
+               "intervalMs=%d slots=%d", g_ss_opts.tablewatch_ms, ss_jvmti_slot_count());
+    }
 
     err = (*jvmti_env)->RunAgentThread(jvmti_env, thread_obj, ss_watchdog_thread, NULL,
                                       JVMTI_THREAD_NORM_PRIORITY);
     if (err != JVMTI_ERROR_NONE) {
         g_ss.watchdog_thread_started = 0;
+        s_wd_active = 0;
+        s_tw_active = 0;
         ss_log(SS_LEVEL_WARN, "watchdog.disabled",
                "reason=runAgentThreadFailed err=%d", (int)err);
         return -1;

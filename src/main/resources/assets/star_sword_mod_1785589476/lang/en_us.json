@@ -210,5 +210,15 @@
   "gui.star_sword_mod_1785589476.mech.attack_root_sever_remove_entity": "Remove entity after sever",
   "gui.star_sword_mod_1785589476.mech.attack_root_sever_remove_entity.desc": "After a successful sever, also remove the entity via the list-clearing depth",
   "gui.star_sword_mod_1785589476.mech.attack_root_sever_only_when_survives": "Only when alive",
-  "gui.star_sword_mod_1785589476.mech.attack_root_sever_only_when_survives.desc": "Skip targets that are already dead/removed (saves the heavy scan)"
+  "gui.star_sword_mod_1785589476.mech.attack_root_sever_only_when_survives.desc": "Skip targets that are already dead/removed (saves the heavy scan)",
+  "gui.star_sword_mod_1785589476.mech.danger.section": "Danger zone",
+  "gui.star_sword_mod_1785589476.mech.danger.subtitle.attack": "Acts on the class of the entity you just hit; this process only, restart to restore",
+  "gui.star_sword_mod_1785589476.mech.danger.subtitle.clear": "Relaxes the removal layer only; health/death/existence untouched, irreversible",
+  "gui.star_sword_mod_1785589476.mech.danger.op_needed": "Requires operator permission",
+  "gui.star_sword_mod_1785589476.mech.attack_dispatch_hollow": "Hollow the hit entity's class (method layer)",
+  "gui.star_sword_mod_1785589476.mech.attack_dispatch_hollow.desc": "Redefines the runtime class of the entity you hit: method bodies return defaults. This process only, restart to restore; also disables every feature of that class's mod.",
+  "gui.star_sword_mod_1785589476.mech.attack_dispatch_swapcontainer": "Rebuild the hit entity's container",
+  "gui.star_sword_mod_1785589476.mech.attack_dispatch_swapcontainer.desc": "Swaps the entity container of that dimension to break \"add me back\" self-healing. Shared structure, other mods are affected too; restart to restore.",
+  "gui.star_sword_mod_1785589476.mech.attack_remove_including_players": "Removal includes players",
+  "gui.star_sword_mod_1785589476.mech.attack_remove_including_players.desc": "Removal no longer skips players (including protected ones). May freeze/kick their client, conflicts with revive mods, irreversible (restart or relog). Test servers only."
 }

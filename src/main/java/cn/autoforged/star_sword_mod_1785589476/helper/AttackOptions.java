@@ -97,6 +97,38 @@ public final class AttackOptions {
      */
     public static final String PROP_CLEAR_XP = "star_sword.attack.clearXp";
 
+    // ===================== 按玩家：危险区（默认全关） =====================
+
+    // 危险区三条**不提供** `-D...` 启动默认值：默认值在结构上恒为 false，
+    // 只能由面板（或等价的机制写入入口）在 OP 校验通过后打开。
+    // 理由：这三条一旦能被启动参数打开，"默认全关 / 默认要 OP"就不再是硬约束。
+
+    /**
+     * 危险区①：攻击时对<b>命中实体的运行时类</b>做方法层打空（{@code redefine}：方法体→默认返回）。
+     *
+     * <p><b>恒默认关闭</b>，且默认要求 OP level ≥ 2（{@code -Dstar_sword.mechanic.dangerousOpLevel}）。
+     * 只对本次进程生效，重启恢复；它会连带废掉该类所属模组的全部功能，所以必须逐类日志。
+     */
+    public static final String ID_DISPATCH_HOLLOW = "attack_dispatch_hollow";
+
+    /**
+     * 危险区②：攻击时重建目标所在维度的实体容器（{@code ContainerSwap}）。
+     *
+     * <p><b>恒默认关闭</b>。用来打断"把我加回来"型自愈；容器是<b>共享结构</b>，其它模组也会看到新容器，
+     * 只对本次进程生效，重启恢复。
+     */
+    public static final String ID_DISPATCH_SWAP = "attack_dispatch_swapcontainer";
+
+    /**
+     * 危险区③：移除时不再跳过玩家（含受保护玩家）。
+     *
+     * <p><b>恒默认关闭</b>。打开后只放宽 {@code RemovalPolicy} 的玩家豁免这一层，
+     * 血量 / 死亡 / 存在性恢复逻辑<b>一律不动</b>；关闭立即恢复豁免（无需重启）。
+     * 可能导致对方客户端卡死/掉线、与复活类模组冲突，且不可撤销（需重启或重进）。
+     */
+    public static final String ID_REMOVE_INCLUDING_PLAYERS = "attack_remove_including_players";
+
+
     // ===================== 按玩家：数值项 =====================
 
     /**
@@ -478,6 +510,10 @@ public final class AttackOptions {
             truthy(System.getProperty(PROP_BYTECODE_HEALTH, "false"));
     private static final boolean SHADOW_WRITE_DEFAULT =
             truthy(System.getProperty(PROP_SHADOW_WRITE, "false"));
+    // 危险区三条：默认值写死 false，不读任何系统属性（否则"默认全关"就只是默认值而不是约束）。
+    private static final boolean DISPATCH_HOLLOW_DEFAULT = false;
+    private static final boolean DISPATCH_SWAP_DEFAULT = false;
+    private static final boolean REMOVE_INCLUDING_PLAYERS_DEFAULT = false;
     private static final boolean STAR_DAMAGE_DEFAULT =
             truthy(System.getProperty(PROP_STAR_DAMAGE, "false"));
     private static final double BLADE_DAMAGE_DEFAULT_VALUE =
@@ -514,6 +550,10 @@ public final class AttackOptions {
     private static final Map<UUID, Double> STAR_DAMAGE_VALUE = new ConcurrentHashMap<>();
     private static final Map<UUID, Double> BLADE_DAMAGE = new ConcurrentHashMap<>();
     private static final Map<UUID, Double> MAX_HEALTH_VALUE = new ConcurrentHashMap<>();
+    // 危险区三条：默认全关（{@link #DISPATCH_HOLLOW_DEFAULT} 等都是 false）。
+    private static final Map<UUID, Boolean> DISPATCH_HOLLOW = new ConcurrentHashMap<>();
+    private static final Map<UUID, Boolean> DISPATCH_SWAP = new ConcurrentHashMap<>();
+    private static final Map<UUID, Boolean> REMOVE_INCLUDING_PLAYERS = new ConcurrentHashMap<>();
 
     // ===================== 运行期镜像（全局） =====================
     private static volatile boolean getHealth = GET_HEALTH_DEFAULT;
@@ -633,6 +673,66 @@ public final class AttackOptions {
         }
         CLEAR_XP.put(playerId, enabled);
         ModLog.log(ModLog.ATTACK, "AttackOptions 运行期切换 玩家=" + playerId + " 清场清经验球=" + enabled);
+    }
+
+    // ===================== 按玩家：危险区三条（默认全关） =====================
+
+    /** 危险区①：该玩家攻击命中后，是否对命中实体的运行时类做方法层打空。 */
+    public static boolean dispatchHollow(@Nullable UUID playerId) {
+        return playerId == null ? DISPATCH_HOLLOW_DEFAULT
+                : DISPATCH_HOLLOW.getOrDefault(playerId, DISPATCH_HOLLOW_DEFAULT);
+    }
+
+    public static void setDispatchHollow(@Nullable UUID playerId, boolean enabled) {
+        if (playerId == null) {
+            return;
+        }
+        DISPATCH_HOLLOW.put(playerId, enabled);
+        ModLog.log(ModLog.ATTACK, "AttackOptions 运行期切换 玩家=" + playerId
+                + " 危险区:攻击打空目标类=" + enabled);
+    }
+
+    /** 危险区②：该玩家攻击命中后，是否重建目标所在维度的实体容器。 */
+    public static boolean dispatchSwapContainer(@Nullable UUID playerId) {
+        return playerId == null ? DISPATCH_SWAP_DEFAULT
+                : DISPATCH_SWAP.getOrDefault(playerId, DISPATCH_SWAP_DEFAULT);
+    }
+
+    public static void setDispatchSwapContainer(@Nullable UUID playerId, boolean enabled) {
+        if (playerId == null) {
+            return;
+        }
+        DISPATCH_SWAP.put(playerId, enabled);
+        ModLog.log(ModLog.ATTACK, "AttackOptions 运行期切换 玩家=" + playerId
+                + " 危险区:攻击重建容器=" + enabled);
+    }
+
+    /** 危险区③：该玩家是否要求"移除不豁免玩家"。 */
+    public static boolean removeIncludingPlayers(@Nullable UUID playerId) {
+        return playerId == null ? REMOVE_INCLUDING_PLAYERS_DEFAULT
+                : REMOVE_INCLUDING_PLAYERS.getOrDefault(playerId, REMOVE_INCLUDING_PLAYERS_DEFAULT);
+    }
+
+    public static void setRemoveIncludingPlayers(@Nullable UUID playerId, boolean enabled) {
+        if (playerId == null) {
+            return;
+        }
+        REMOVE_INCLUDING_PLAYERS.put(playerId, enabled);
+        ModLog.log(ModLog.ATTACK, "AttackOptions 运行期切换 玩家=" + playerId
+                + " 危险区:移除不豁免玩家=" + enabled);
+    }
+
+    /** 危险区三条的启动默认值（自检/日志用；面板默认关由注册表与镜像共同保证）。 */
+    public static boolean dispatchHollowDefault() {
+        return DISPATCH_HOLLOW_DEFAULT;
+    }
+
+    public static boolean dispatchSwapContainerDefault() {
+        return DISPATCH_SWAP_DEFAULT;
+    }
+
+    public static boolean removeIncludingPlayersDefault() {
+        return REMOVE_INCLUDING_PLAYERS_DEFAULT;
     }
 
     // ===================== 按玩家：数值项读写 =====================
@@ -982,6 +1082,10 @@ public final class AttackOptions {
             case "attack_star_damage_value" -> STAR_DAMAGE_VALUE.remove(playerId);
             case "attack_blade_damage" -> BLADE_DAMAGE.remove(playerId);
             case "attack_projectile_splash" -> PROJECTILE_SPLASH.remove(playerId);
+            // 危险区三条：删档 = 回到"默认关"，运行期镜像一并清掉。
+            case "attack_dispatch_hollow" -> DISPATCH_HOLLOW.remove(playerId);
+            case "attack_dispatch_swapcontainer" -> DISPATCH_SWAP.remove(playerId);
+            case "attack_remove_including_players" -> REMOVE_INCLUDING_PLAYERS.remove(playerId);
             default -> {
             }
         }
@@ -996,6 +1100,9 @@ public final class AttackOptions {
                 + " 清场硬摘除=" + CLEAR_HARD_REMOVE_DEFAULT
                 + " 清场清掉落物=" + CLEAR_ITEMS_DEFAULT
                 + " 清场清经验球=" + CLEAR_XP_DEFAULT
+                + " | 危险区默认: 打空目标类=" + DISPATCH_HOLLOW_DEFAULT
+                + " 重建容器=" + DISPATCH_SWAP_DEFAULT
+                + " 移除不豁免玩家=" + REMOVE_INCLUDING_PLAYERS_DEFAULT
                 + " 范围半径=" + AREA_RADIUS_DEFAULT
                 + " 投射物溅射=" + PROJECTILE_SPLASH_DEFAULT
                 + " 投射物速度=" + PROJECTILE_SPEED

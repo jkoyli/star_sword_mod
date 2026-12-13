@@ -27,6 +27,15 @@ public final class AgentLog {
     /** 与 {@code ModLog.PROP_ACTIVE} 同一个属性名（agent 不能依赖 mod 的类）。 */
     static final String ACTIVE_PROP = "star_sword.log.active";
 
+    /**
+     * 自本类首次加载（= agent 首次落日志，通常就是 attach 的那一刻）起的单调起点。
+     *
+     * <p>为什么用 {@link System#nanoTime()} 而不是墙上时钟：真机验收要做"间隔"判定
+     * （R-EOL-7/8/12），墙上时钟会被校时/NTP 跳变打断，单调时钟不会。起点放在静态字段
+     * 初始化里，保证同一进程内只有一个起点，且早于任何日志行。
+     */
+    private static final long START_NANOS = System.nanoTime();
+
     private static final String PREFIX = "[ss-agent] ";
 
     /** 独立日志文件：{cwd}/logs/starsword-agent.log。 */
@@ -77,6 +86,25 @@ public final class AgentLog {
     /** Suppress {@link #info(String)} console output (used around watchdog rounds). */
     public static void setQuiet(boolean value) {
         quiet = value;
+    }
+
+    /** 自 attach 起经过的毫秒数（单调，永不为负）。 */
+    public static long sinceAttachMillis() {
+        long elapsedNanos = System.nanoTime() - START_NANOS;
+        if (elapsedNanos < 0L) {
+            return 0L;
+        }
+        return elapsedNanos / 1_000_000L;
+    }
+
+    /**
+     * 追加到日志行尾的 {@code sinceAttach=<n>ms} 字段。
+     *
+     * <p>只用于需要"时序可判定"的行（watchdog started / round / probe 及其
+     * tamper、retry backoff 触发行），其它日志格式保持原样。
+     */
+    public static String sinceAttach() {
+        return "sinceAttach=" + sinceAttachMillis() + "ms";
     }
 
     public static void info(String message) {

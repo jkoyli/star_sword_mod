@@ -49,7 +49,19 @@ public final class ContainerSwap {
         if (server == null) {
             return new Result(false, "no-server");
         }
-        ServerLevel level = server.overworld();
+        return swapEntities(server.overworld());
+    }
+
+    /**
+     * 交换<b>指定维度</b>的 {@code ServerLevel.entityTickList}。
+     *
+     * <p>危险区（{@code attack_dispatch_swapcontainer}）要重建的是"目标所在维度"的容器，
+     * 不是永远主世界：跨维度目标在别的 {@code ServerLevel} 上，换错维度等于没换。
+     */
+    public static Result swapEntities(ServerLevel level) {
+        if (level == null) {
+            return new Result(false, "no-level");
+        }
         Field field = ReflectionHelper.findFieldCompat(ServerLevel.class, "f_143243_", "entityTickList");
         if (field == null) {
             field = findField(ServerLevel.class, EntityTickList.class);
@@ -74,7 +86,8 @@ public final class ContainerSwap {
             if (field.get(level) != replacement) {
                 throw new IllegalStateException("field did not change");
             }
-            ModLog.log(ModLog.AGENT, "swap.done target=entities copied=" + entities.size()
+            ModLog.log(ModLog.AGENT, "swap.done target=entities dimension=" + level.dimension().location()
+                    + " copied=" + entities.size()
                     + " old=" + original.getClass().getName()
                     + " new=" + replacement.getClass().getName()
                     + " 提示：这是共享结构，其它模组看到的是新容器；重启服务器恢复");

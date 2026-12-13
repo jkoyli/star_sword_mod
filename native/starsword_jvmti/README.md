@@ -184,6 +184,9 @@ java -agentpath:<绝对路径>/starsword_jvmti.dll=<options> ...
 | `jniopsRepeat` | `0` | M4：多时刻快照轮间隔毫秒（`0` 或 `100..600000`）；`0` = 只执行一轮（默认，行为与旧版一致） |
 | `jniopsRepeatCount` | `1` | M4：同一 attach 内总执行次数（`1..64`，含第一轮）；仅在 `jniopsRepeat>0` 时生效 |
 | `watchdog` | `0` | M5：防覆盖周期毫秒（`0` 或 `100..3600000`）；0 = 不创建常驻线程、行为不变；见 §11.7 |
+| `snapshot` | `1` | JVMTI 表私有快照：GetEnv 成功后 `memcpy` 整张 `jvmtiInterface_1_`，写类/查类/注册回调优先走副本；`0` = 全部走原 env；失败 fail-open（只记 WARN）；见 §11.12 |
+| `snapshottest` | `none` | **取证开关**：`getversion` 时在同一函数内短暂替换 `GetVersionNumber` 槽并完整还原；发布形态不得开启；见 §11.12 |
+| `tablewatch` | `0` | 只读表变化观测：`0` 或 `100..3600000` 毫秒；复用 watchdog 常驻线程逐槽比对"当前表 vs 快照"，只记 `jvmti.table.changed/restored`，绝不修表；见 §11.12 |
 | `baselineDir` | **空** | M-E：类字节基线目录（`manifest.tsv` + `<点号内部名>.class`）；空 = 不加载基线、行为不变；见 §11.8 |
 | `verify` | `0` | M-E：周期完整性检测间隔毫秒（`0` 或 `500..3600000`）；0 = 不创建检测线程、行为不变 |
 | `restore` | `1` | M-E：检测到 drift 时是否用基线整类字节自动恢复；`0` = 只检测不恢复（对照/取证模式） |
@@ -211,6 +214,8 @@ invariants=C:\tmp\spec\invariants.tsv,invariantms=2000
 1. 解析 options -> 打开独立日志 -> SHA-256 自测 -> 扫描 patchDir（默认空，记 `patch.disabled`）
    -> 初始化 dumpDir（默认空，记 `dump.disabled`；配置了则递归建目录并记 `dump.config`）；
 2. `GetEnv(JVMTI_VERSION_1_2)`（失败：`agent.getenv ok=0`，attach 返回 10）；
+2.5. **立即取 JVMTI 表快照**（`snapshot=1` 默认）：`memcpy` + 校验 6 个关键槽；
+   可选 `snapshottest=getversion` 做一次"锁表后快照仍可用"的取证自测；记 `jvmti.snapshot` / `jvmti.version`；
 3. `CreateRawMonitor` 串行化日志与 dump 文件写入（各自一把锁；失败降级为无锁，不致命）；
 4. `GetPotentialCapabilities` -> 逐位 `AddCapabilities`（每条 `caps.add`，缺能力写 `caps.degraded`）；
 5. `SetEventCallbacks` + `Enable(ClassFileLoadHook/VMInit/VMDeath)`；
@@ -660,6 +665,30 @@ fieldwatch=net.minecraft.world.entity.Entity:f_146795_/removalReason,
 fieldguard=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:watchedEntities
 fieldreport=cn.autoforged.star_sword_mod_1785589476.helper.NativeFieldGuard:noteNativeRestore
 ```
+## 11.12 JVMTI 函数表私有快照（snapshot / snapshottest / tablewatch）
+
+> 解决：对手把全局 `jvmtiInterface_1_` 的槽位换成 proxy 后，我方仍能完成"写类 / 查类 / 注册回调"。
+> **只借"备份全表"这一步**：不锁表、不换槽、不做 proxy、不返回假成功。
+
+- 取点：`GetEnv` 成功后、`SetEventCallbacks` 之前（此时表里还是 JVM 原生指针）。
+- 覆盖：`RetransformClasses` / `RedefineClasses`（包装预留、当前无调用点）/ `GetBytecodes` /
+  `GetLoadedClasses` / `SetEventCallbacks` / `GetVersionNumber`。
+- 失败回退：快照返回 `NOT_AVAILABLE`/`WRONG_PHASE` 时用原 env 重试一次，记
+  `jvmti.snapshot.fallback`（限频）；重试失败如实返回错误。
+- 不缓存：`DisposeEnvironment`、`RawMonitor*` 永远走原 env（锁身份/生命周期绑定）。
+- `tablewatch>0`：复用 watchdog 常驻 agent 线程，周期逐槽 `memcmp`；只记
+  `jvmti.table.changed` / `jvmti.table.restored`，**不写表、不改指针、不自动重建快照**。
+- `snapshottest=getversion`：仅取证。同一函数内 `VirtualProtect` → 换 `GetVersionNumber` 槽 →
+  原 env 期望 `err`、快照期望 `ok` → 还原 → 恢复保护；全程 SEH。发布形态必须保持 `none`。
+- **边界**：快照只对"锁表发生在我方取快照之后"有效；若对手先锁表，快照里拿到的是 proxy。
+  因此要与启动期 `-agentpath` / 先手 attach 配套（见 `docs/jvmti-native.md`）。
+
+```powershell
+# 三组：on+shield（证明锁表后快照仍可用）/ off（fail-open）/ tablewatch（稳态安静）
+powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-snapshot-selftest.ps1 -Build
+# 期望最后一行：SS_JYMTI SNAPSHOT SELFTEST OK
+```
+
 ## 12. 线程安全与热路径纪律
 
 - **ClassFileLoadHook 会被多线程并发调用**：日志写入与"每类限流表"都在 JVMTI `RawMonitor` 内；
@@ -1014,6 +1043,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-ticktrigger-s
 # 期望：SS_JYMTI TICKTRIGGER SELFTEST OK (9 checks)
 ```
 
+### 13.12 JVMTI 表快照端到端（snapshot + shield + tablewatch）
+
+```powershell
+# 默认 build-snap\starsword_jvmti.dll；-Build 现场用 gcc 重建（不覆盖 build-e6）
+powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-snapshot-selftest.ps1 -Build
+# 期望：SS_JYMTI SNAPSHOT SELFTEST OK (N checks)
+#   a) snapshot=on,snapshottest=getversion -> jvmti.snapshot taken=1 + jvmti.shield TEST ok=1 direct=err snapshot=ok
+#   b) snapshot=off -> 无 jvmti.snapshot.* / jvmti.shield，agent 仍正常（fail-open）
+#   c) snapshot=on,tablewatch=500 -> 稳态无 jvmti.table.changed
+```
+
 ## 14. 崩溃隔离与回退约定
 - **native 崩溃 = 整个 JVM 崩溃**：所有 JVMTI 调用检查返回值；入口/回调只做最小动作；不在 hook 内做重活；
   不使用 `SuspendThread`/`StopThread`。
@@ -1197,3 +1237,143 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-watchdog-self
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-verify-selftest.ps1 -Injection startup
 powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-invariant-selftest.ps1 -Injection startup
 ```
+
+---
+
+## ⑩ attachguard（运行期附加守卫；Phase B：`block` 可选，默认 `audit`）
+
+### 一句话
+
+在 `instrument.dll!Agent_OnAttach` 上装**一个** inline hook：每次有运行期 Java agent
+附加进来就记录并判豁免。默认 `audit` 永远放行；`block` 只拒绝未豁免的 Java agent jar
+（返回非 0，attach 侧看到真实失败），**绝不默认拒绝**。
+`/starsword agent status` 的 `attachguard:` 行显示 native 是否真的武装、trust 条目数、
+自检结果，以及固定覆盖边界。
+
+### 档位
+
+| 档位 | 行为 |
+| --- | --- |
+| `audit`（默认） | 装 hook、记录每次 attach、**永远放行** |
+| `log` | 记录并放行；未豁免记 `attachguard.pass reason=untrusted(dryrun)` |
+| `block` | 未豁免（`sskey` 与 trust 路径都未命中）→ 返回 `JNI_ERR` + `attachguard.blocked` |
+| `off` | 不装 hook（panic）；`-Dstar_sword.attachguard=off` 命令行命中也会强制 off |
+
+**入口边界（实测，必须记住）**：运行期 **native 库**（`loadAgentPath`/`loadAgentLibrary`）
+由 AttachListener 自己 `GetProcAddress("Agent_OnAttach")` 到**那个 DLL**，不经过
+`instrument.dll`；本 hook 接的是**运行期 Java agent jar**（`loadAgent` / 运行期
+`-javaagent`）——那正是 echoes 的 `EchoEarlyAttach` 那条路。native DLL 附加仍可进来
+（这是能力上限，见 `docs/jvmti-native.md`）。`tools/jvmti-attach --lib` 在 block 档下
+仍然成功，是**已知未覆盖**，不是守卫失效。
+
+### 选项（PROTOCOL.md §2.2 同源）
+
+- `attachguard=off|audit|log|block`（默认 `audit`）
+- `attachguardwait=<毫秒>`（默认 3000，0..30000）：等 `instrument.dll` 的上限；
+  超时后只尝试**一次**显式 `LoadLibrary`，仍失败 → 不武装（fail-open）。
+- `attachguardstatus=<路径>`：武装/自检失败/摘除时写一行状态（默认放日志同目录 `attachguard.status`）。
+- `attachguard.trust=<TSV>`：Java 归一化的 `<sha256>\t<规范化绝对路径>`；native **只按路径
+  匹配、不算 SHA**（防误伤，不是防伪造）。缺失/空/坏格式 ⇒ `attachguard.trust.unavailable`，
+  只剩 sskey。
+- `attachguardready=<路径>`（默认 `config/star_sword/.attachguard-ready`）/
+  `attachguardreadywait=<毫秒>`（默认 10000，0..60000）：⑩-C 的就绪文件 + 延迟武装。
+- `sskey=<hex>` / `sskeyfile=<路径>`：豁免凭据（与 trust 路径是 OR 关系）。
+
+### 就绪文件 + 延迟武装（⑩-C，启动期 `-agentpath` + block）
+
+`-agentpath` 的 native 在 Java premain 之前 arm，此时 trust TSV/sskey/自检都不存在。
+现在流程：
+
+1. Java 在 **TSV + sskey + 自检**完成后原子写
+   `config/star_sword/.attachguard-ready`：`ts=<epoch ms>\nkey=<sskey>\nmode=<block|audit>`。
+2. native 遇到 `attachguard=block` 但还没有就绪文件时，**先按 audit 语义装 hook**
+   （记录不拒绝），后台每 200ms 轮询就绪文件。
+3. 读到 `ts` 不早于本进程启动 + `mode=block` + 自检通过 ⇒ **只把 mode 提升为 block**
+   （同一个 hook，不重装/不重打补丁），记
+   `attachguard.promoted mode=block source=ready-file`。
+4. 缺失 / skew（ts 早于进程启动）/ 超时 / `mode=audit` / 自检失败 ⇒ **保持 audit** +
+   `attachguard.degraded reason=ready-timeout|ready-audit|selfcheck-fail:...`，
+   **不拒绝（fail-open）**。panic 仍有效（`-Dstar_sword.attachguard=off` 不装 hook）。
+
+状态文件格式新增 `request=<请求档位>` 与 `ready=<pending|applied>`；状态行三态：
+`block armed` / `block requested -> audit degraded(ready-timeout)` /
+`block unavailable(selfcheck-fail:…)`。
+
+### 拒绝即产出候选行（⑩-C）
+
+`attachguard.blocked` 行带 `path="<规范化绝对路径>"` 与
+`candidate=logs/attach-rejected.jsonl`；Java 侧 `TrustCandidate` 读日志尾、异步算 SHA，
+追加可直接粘贴进 `trust.jsonl` 的单行 JSON。**native 只多记路径字段，不改
+`ss_attachguard_is_trusted()` 判据；工具绝不自动信任。**
+
+### 武装前自检（硬门）
+
+武装前用同一套 `ss_attachguard_is_trusted()` 跑模拟调用：
+helper 的 sskey、trust TSV 前 4 条路径的 `<path>=` 与 `<path>=mode=reclaim` 变体、
+空 options / 外来路径负向。任一"应当豁免却没豁免" ⇒ **不武装**：
+`attachguard.selfcheck.fail reason=<vector> action=doNotArm`，状态
+`armed=0 reason=selfcheck-fail:<vector>`。运行期 block 档下无 key 且无 trust 时仍拒绝武装
+（否则第一条 reclaim 就被自己锁死）；**启动期 `-agentpath` 是例外**：它先按 audit 装 hook
+并等就绪文件（见上节），超时降级而不是"不武装"。这是 fail-open：不武装/降级 = 不拦截。
+
+### 典型日志
+
+```text
+event=attachguard.trust.load file=... entries=2 match=path-only sha=java-async
+event=attachguard.selfcheck.ok vectors=8 identity=sskey+trust trustEntries=2
+event=attachguard.init mode=block key=present trustEntries=2 waitMs=3000
+event=attachguard.armed target=instrument.dll!Agent_OnAttach mode=block patch=atomic8 ...
+event=attachguard.audit call=1 trusted=0 trust=none options=<...> truncated=0
+event=attachguard.blocked options=<剥壳后> source=unknown rc=-1 truncated=0
+event=attachguard.pass rc=0 trusted=1 reason=sskey
+```
+
+装不上/自检不过时**不会假装成功**：
+
+```text
+event=attachguard.unavailable reason=module-not-loaded action=failOpen
+event=attachguard.unavailable reason=symbol-not-found action=failOpen
+event=attachguard.unavailable reason=prologue-unsupported action=failOpen
+event=attachguard.unavailable reason=selfcheck-fail:no-trusted-identity action=doNotArm
+```
+
+### MinHook 的用法（为什么只借一半）
+
+`MH_CreateHook` 只**构建 trampoline**（搬运目标函数前几条指令并接回），本身不写目标函数、
+不暂停线程。真正落补丁/摘补丁的 `MH_EnableHook`/`MH_DisableHook`/`MH_RemoveHook` 内部会挂起
+全进程线程——A5-5/A5-6 禁止，所以这三个 API 一个都不调用：
+
+- 补丁由本仓库自己构造 8 字节（`E9 rel32` + 原字节 `[5..8)`）并用 **`InterlockedExchange64`**
+  一次落下（要求目标函数 8 字节对齐，否则 `unavailable(reason=target-not-8byte-aligned)`）；
+- 还原是同一 8 字节的原子写回；**不释放 trampoline**（in-flight 调用不会跳进已释放内存）。
+
+### A5 纪律（由 `selfcheck.ps1 §11.11` 文本断言强制）
+
+- **A5-3**：引入 `MH_*` 的**那个文件**必须有 `__try/__except`（MSVC）或
+  `__try1/__except1`（MinGW）；MinGW 下 `#define asm __asm__`、函数
+  `noinline,noclone,optimize("O0")`（-O2 会把 SEH 元数据优化掉，实测崩）。
+  同一翻译单元只允许一次。
+- **A5-4**：写代码段的文件里必须真的出现 `InterlockedExchange64(` **调用**（不是注释）。
+- **A5-5/A5-6**：不调用 Freeze / SuspendThread / StopThread / TerminateThread。
+- **A5-2**：不 `FreeLibrary`（DLL 生命周期归 JVM）。
+
+### 自测
+
+```powershell
+# 离线：A5 + 默认值同源 + 全部历史断言
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selfcheck.ps1
+
+# 真 JVM：audit / block(拒绝) / block+trust / trust 缺失 / 自检失败不武装 / log / off / 默认档 + 长跑 + native 入口回归
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-attachguard-selftest.ps1 -SoakSeconds 600
+```
+
+> 构建需要 MinHook（`native/minhook`，vendored、只读、随 DLL 一起编译）。
+> 没有 cmake 时 `-DllPath` 指一个已构建的 DLL 即可。
+
+### 明确不做
+
+- 不 hook `GetEnv`、不 hook 注入 API、不碰全局 `jvmtiInterface_1_`（设计 §5.1/§7）。
+- 不按"空 options"判自己人（echoes 的已知 bug）；没有 `sskey` 也没有 trust 路径就永远不是自己人。
+- `sskey` **不是安全边界**：同用户能读凭据文件就能伪造；它只防我方 helper/reclaim 被误伤。
+- trust 的 native 路径匹配同样**不是防伪造**（复制同名 jar 到同一路径即可命中）；SHA 复核在
+  Java 侧异步做，只告警不回滚。

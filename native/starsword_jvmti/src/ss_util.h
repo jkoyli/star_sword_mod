@@ -66,6 +66,9 @@ int ss_read_file_all(const char *path, size_t max_bytes,
 
 int ss_file_exists(const char *path);
 
+/* 删除文件（UTF-8 路径，Windows 走 _wremove）；成功 0。 */
+int ss_remove_utf8(const char *path);
+
 /*
  * 递归创建目录（等价 mkdir -p）。UTF-8 路径；Windows 走 CreateDirectoryW。
  * 目录已存在视为成功。返回 0 = 目录可用；负数 = 失败（-1 参数非法，其它为实现错误码）。

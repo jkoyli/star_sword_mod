@@ -4,6 +4,7 @@ import cn.autoforged.star_sword_mod_1785589476.StarSwordMod;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.CommandExecutePacket;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.CommandTreeRequestPacket;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.CommandTreeSyncPacket;
+import cn.autoforged.star_sword_mod_1785589476.networking.packet.DeathTrapReportPacket;
 import cn.autoforged.star_sword_mod_1785589476.helper.LightningKind;
 import cn.autoforged.star_sword_mod_1785589476.helper.MechanicService;
 import cn.autoforged.star_sword_mod_1785589476.networking.packet.LightningStrikePacket;
@@ -42,7 +43,7 @@ public class ModMessages {
      *
      * <p>规则：<b>线格式一变，这里就 +1</b>。版本不一致会在协商阶段被拒绝（明确红叉），而不是连上后随机断线。
      */
-    private static final String PROTOCOL_VERSION = "2";
+    private static final String PROTOCOL_VERSION = "3";
 
     /**
      * 宽松协议模式（仅测试/灰度用）：接受任意版本号。
@@ -162,6 +163,13 @@ public class ModMessages {
                 LightningTintPacket::decode,
                 LightningTintPacket::handle);
 
+        // 追加式注册（保持既有 packet id 不变）：死亡页保证层的客户端计数上报。
+        channel.registerMessage(packetId++,
+                DeathTrapReportPacket.class,
+                DeathTrapReportPacket::encode,
+                DeathTrapReportPacket::decode,
+                DeathTrapReportPacket::handle);
+
         INSTANCE = channel;
     }
 
@@ -252,6 +260,19 @@ public class ModMessages {
 
     public static void sendToServer(Object msg) {
         INSTANCE.sendToServer(msg);
+    }
+
+    /** 客户端 -> 服务端：上报死亡页保证层计数（没有可发内容时静默）。 */
+    public static void sendDeathTrapReport(int fakeScreens, int closes, int panicUsed,
+                                           boolean noticeShown) {
+        if (INSTANCE == null) {
+            return;
+        }
+        try {
+            INSTANCE.sendToServer(new DeathTrapReportPacket(fakeScreens, closes, panicUsed, noticeShown));
+        } catch (Throwable ignored) {
+            // 断线/未连接：下次再报
+        }
     }
 
     public static void sendToPlayer(Object msg, ServerPlayer player) {

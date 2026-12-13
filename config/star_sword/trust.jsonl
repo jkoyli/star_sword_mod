@@ -1,0 +1,21 @@
+# config/star_sword/trust.jsonl
+#
+# Operator-maintained trust anchor for startup integrity (0) and the future S3'
+# reversible isolation. This is an OPERATIONAL allowlist, not a cryptographic
+# boundary. The signature slot is reserved and is NOT verified by this build.
+#
+# One flat JSON object per line:
+#   {"path":"mods/example.jar","sha256":"<64 lowercase hex>","note":"why trusted","addedBy":"operator","addedAt":"2026-12-12","sig":null}
+#
+# Rules:
+#   - path is relative to the game/server working directory, or absolute.
+#   - sha256 is the SHA-256 of the exact jar file; a changed hash means CHANGED
+#     and the jar is NOT trusted.
+#   - a missing file, or ANY malformed non-comment line, makes the whole anchor
+#     invalid: every lookup is UNKNOWN. There is no partial trust.
+#   - this file is intentionally empty. Do NOT auto-add entries (no TOFU).
+#     First run = UNKNOWN = observe. An operator must add reviewed lines.
+#   - lines starting with '#' or '//' are comments and are ignored.
+#
+# Generate candidate lines (print only; never writes this file):
+#   powershell -ExecutionPolicy Bypass -File tools/trust-report.ps1

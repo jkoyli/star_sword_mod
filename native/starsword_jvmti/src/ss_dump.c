@@ -30,8 +30,15 @@ typedef struct ss_dump_slot {
 static ss_dump_slot s_dump_slots[SS_DUMP_SLOT_COUNT];
 static char s_dump_dir[SS_MAX_PATH];
 static char s_index_path[SS_MAX_PATH + 32];
+static char s_applied_index_path[SS_MAX_PATH + 40];
 static int s_dump_active = 0;      /* 1 = dumpDir + dumpClasses 都已配置且目录可写 */
+static int s_dump_dir_ready = 0;   /* 1 = dumpDir 已创建（applied 取证只需要这一条） */
 static int s_dump_limit_warned = 0;/* maxDumpFiles 到顶只警告一次 */
+static int s_applied_limit_warned = 0;
+static long long s_applied_files = 0;
+
+/* applied.hex 只写前 4KB（人工分析足够；避免为 64KB 方法分配 128KB 栈）。 */
+#define SS_APPLIED_HEX_BYTES 4096u
 
 /* FNV-1a 32-bit：只用于限流表定位，不作为安全指纹（安全指纹一律 SHA-256） */
 static unsigned int ss_dump_name_hash(const char *s)
@@ -54,13 +61,22 @@ void ss_dump_reset(void)
     memset(s_dump_slots, 0, sizeof(s_dump_slots));
     s_dump_dir[0] = '\0';
     s_index_path[0] = '\0';
+    s_applied_index_path[0] = '\0';
     s_dump_active = 0;
+    s_dump_dir_ready = 0;
     s_dump_limit_warned = 0;
+    s_applied_limit_warned = 0;
+    s_applied_files = 0;
 }
 
 int ss_dump_enabled(void)
 {
     return s_dump_active;
+}
+
+int ss_dump_dir_ready(void)
+{
+    return s_dump_dir_ready;
 }
 
 int ss_dump_match(const char *dotted)
@@ -97,13 +113,8 @@ int ss_dump_init(void)
                "reason=noDumpDir note=set_dumpDir_and_dumpClasses_to_enable");
         return 0;
     }
-    if (g_ss_opts.dump_class_count <= 0) {
-        ss_log(SS_LEVEL_INFO, "dump.disabled",
-               "reason=noDumpClasses dir=%s note=no_class_will_be_dumped",
-               g_ss_opts.dump_dir);
-        return 0;
-    }
 
+    /* applied 取证只需要 dumpDir：先建目录，dumpClasses 是否配置只决定基线导出。 */
     ss_strlcpy(s_dump_dir, g_ss_opts.dump_dir, sizeof(s_dump_dir));
     rc = ss_mkdir_p(s_dump_dir);
     if (rc != 0) {
@@ -113,11 +124,24 @@ int ss_dump_init(void)
         return 0;
     }
     ss_path_join(s_index_path, sizeof(s_index_path), s_dump_dir, "dump-index.tsv");
+    ss_path_join(s_applied_index_path, sizeof(s_applied_index_path), s_dump_dir,
+                 "applied-index.tsv");
+    s_dump_dir_ready = 1;
+
+    if (g_ss_opts.dump_class_count <= 0) {
+        ss_log(SS_LEVEL_INFO, "dump.disabled",
+               "reason=noDumpClasses dir=%s note=no_class_will_be_dumped"
+               " (applied=%d)", s_dump_dir, g_ss_opts.apply_dump ? 1 : 0);
+        return 0;
+    }
+
     s_dump_active = 1;
     ss_log(SS_LEVEL_INFO, "dump.config",
-           "ok=1 dir=%s classes=%d maxPerClass=%d maxFiles=%d index=dump-index.tsv",
+           "ok=1 dir=%s classes=%d maxPerClass=%d maxFiles=%d index=dump-index.tsv"
+           " applied=%d",
            s_dump_dir, g_ss_opts.dump_class_count,
-           g_ss_opts.dump_max_per_class, g_ss_opts.dump_max_files);
+           g_ss_opts.dump_max_per_class, g_ss_opts.dump_max_files,
+           g_ss_opts.apply_dump ? 1 : 0);
     return 1;
 }
 
@@ -375,4 +399,194 @@ done:
                "name=%s sha12=%.12s mode=%s stage=%s rc=%d action=continue",
                dotted, sha, mode, fail_stage, detail);
     }
+}
+
+/* 追加一行到 applied-index.tsv；成功 0，失败负数。调用方必须持有 dump_lock。 */
+static int ss_dump_append_applied_index(const char *sha, const char *dotted,
+                                        const char *method, const char *desc,
+                                        size_t len, const char *file)
+{
+    FILE *f = ss_fopen_utf8(s_applied_index_path, "ab");
+    char line[SS_MAX_CLASS_NAME * 2 + 320];
+    int n = 0;
+
+    if (f == NULL) {
+        return -1;
+    }
+    n = snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\t%lu\t%s\n",
+                 sha, dotted, method, desc, (unsigned long)len, file);
+    if (n <= 0 || (size_t)n >= sizeof(line)) {
+        (void)fclose(f);
+        return -2;
+    }
+    if (fwrite(line, 1u, (size_t)n, f) != (size_t)n) {
+        (void)fclose(f);
+        return -3;
+    }
+    if (fflush(f) != 0) {
+        (void)fclose(f);
+        return -4;
+    }
+    if (fclose(f) != 0) {
+        return -5;
+    }
+    return 0;
+}
+
+int ss_dump_emit_applied(const char *dotted, const char *method, const char *desc,
+                         const unsigned char *bytecodes, size_t len,
+                         char *out_file, size_t out_file_size,
+                         char *out_sha, size_t out_sha_size)
+{
+    char sha[SS_SHA256_HEX_SIZE];
+    char base[SS_MAX_CLASS_NAME + 16];
+    char safe_method[SS_MAX_CLASS_NAME + 16];
+    char stem[SS_MAX_CLASS_NAME * 2 + 48];
+    char bin_name[SS_MAX_CLASS_NAME * 2 + 64];
+    char sidecar_name[SS_MAX_CLASS_NAME * 2 + 64];
+    char hex_name[SS_MAX_CLASS_NAME * 2 + 64];
+    char meta_name[SS_MAX_CLASS_NAME * 2 + 64];
+    char bin_path[SS_MAX_PATH + SS_MAX_CLASS_NAME * 2 + 96];
+    char sidecar_path[SS_MAX_PATH + SS_MAX_CLASS_NAME * 2 + 96];
+    char hex_path[SS_MAX_PATH + SS_MAX_CLASS_NAME * 2 + 96];
+    char meta_path[SS_MAX_PATH + SS_MAX_CLASS_NAME * 2 + 96];
+    char sidecar_text[SS_SHA256_HEX_SIZE + 4];
+    char meta[SS_MAX_CLASS_NAME * 2 + 512];
+    char hex[SS_APPLIED_HEX_BYTES * 2 + 1];
+    size_t hex_len = 0;
+    int locked = 0;
+    int rc_bin = -1;
+    int rc_sidecar = -1;
+    int rc_hex = -1;
+    int rc_meta = -1;
+    int rc_index = -1;
+    int overwrite = 0;
+    int success = 0;
+    int limit_hit = 0;
+    long long ordinal = 0;
+    const char *fail_stage = "request";
+    int fail_rc = 0;
+
+    if (out_file != NULL && out_file_size > 0u) {
+        out_file[0] = '\0';
+    }
+    if (out_sha != NULL && out_sha_size > 0u) {
+        out_sha[0] = '\0';
+    }
+    if (!s_dump_dir_ready) {
+        return 0;
+    }
+    if (dotted == NULL || method == NULL || desc == NULL || bytecodes == NULL || len == 0u) {
+        ss_log(SS_LEVEL_WARN, "dump.fail",
+               "name=%s method=%s mode=applied stage=request action=continue",
+               dotted == NULL ? "-" : dotted, method == NULL ? "-" : method);
+        return 0;
+    }
+
+    ss_dump_file_base(dotted, base, sizeof(base));
+    ss_dump_file_base(method, safe_method, sizeof(safe_method));
+    if (base[0] == '\0' || safe_method[0] == '\0') {
+        ss_log(SS_LEVEL_WARN, "dump.fail",
+               "name=%s method=%s mode=applied stage=fileName action=continue", dotted, method);
+        return 0;
+    }
+
+    ss_sha256_hex_of(bytecodes, len, sha);
+    if (snprintf(stem, sizeof(stem), "%s.%s.%.12s", base, safe_method, sha) <= 0
+        || strlen(stem) + 1u >= sizeof(stem)
+        || snprintf(bin_name, sizeof(bin_name), "%s.applied.bin", stem) <= 0
+        || snprintf(sidecar_name, sizeof(sidecar_name), "%s.applied.sha256", stem) <= 0
+        || snprintf(hex_name, sizeof(hex_name), "%s.applied.hex", stem) <= 0
+        || snprintf(meta_name, sizeof(meta_name), "%s.applied.meta", stem) <= 0) {
+        ss_log(SS_LEVEL_WARN, "dump.fail",
+               "name=%s method=%s mode=applied stage=fileName action=continue", dotted, method);
+        return 0;
+    }
+    ss_path_join(bin_path, sizeof(bin_path), s_dump_dir, bin_name);
+    ss_path_join(sidecar_path, sizeof(sidecar_path), s_dump_dir, sidecar_name);
+    ss_path_join(hex_path, sizeof(hex_path), s_dump_dir, hex_name);
+    ss_path_join(meta_path, sizeof(meta_path), s_dump_dir, meta_name);
+
+    if (g_ss.dump_lock != NULL && g_ss.jvmti != NULL) {
+        if ((*g_ss.jvmti)->RawMonitorEnter(g_ss.jvmti, g_ss.dump_lock) == JVMTI_ERROR_NONE) {
+            locked = 1;
+        }
+    }
+
+    if (s_applied_files >= (long long)g_ss_opts.dump_max_files) {
+        limit_hit = 1;
+        if (s_applied_limit_warned == 0) {
+            s_applied_limit_warned = 1;
+            ss_log(SS_LEVEL_WARN, "dump.limit",
+                   "maxDumpFiles=%d action=stopDumping mode=applied",
+                   g_ss_opts.dump_max_files);
+        }
+        goto done;
+    }
+
+    overwrite = ss_file_exists(bin_path);
+    rc_bin = ss_dump_write_bytes(bin_path, bytecodes, len);
+    if (rc_bin != 0) {
+        fail_stage = "bin";
+        fail_rc = rc_bin;
+        goto done;
+    }
+    fail_stage = "sidecar";
+    (void)snprintf(sidecar_text, sizeof(sidecar_text), "%s\n", sha);
+    rc_sidecar = ss_dump_write_text(sidecar_path, sidecar_text);
+    if (rc_sidecar != 0) {
+        fail_rc = rc_sidecar;
+        goto done;
+    }
+    fail_stage = "hex";
+    /* hex 只写前 4KB：人工对照用，不参与任何判定 */
+    hex_len = (len > (size_t)SS_APPLIED_HEX_BYTES) ? (size_t)SS_APPLIED_HEX_BYTES : len;
+    ss_hex_encode(bytecodes, hex_len, hex, sizeof(hex));
+    rc_hex = ss_dump_write_text(hex_path, hex);
+    if (rc_hex != 0) {
+        fail_rc = rc_hex;
+        goto done;
+    }
+    fail_stage = "meta";
+    (void)snprintf(meta, sizeof(meta),
+                   "class=%s\nmethod=%s\ndesc=%s\nlen=%lu\nsha256=%s\nhexBytes=%lu\n",
+                   dotted, method, desc, (unsigned long)len, sha, (unsigned long)hex_len);
+    rc_meta = ss_dump_write_text(meta_path, meta);
+    if (rc_meta != 0) {
+        fail_rc = rc_meta;
+        goto done;
+    }
+    fail_stage = "index";
+    rc_index = ss_dump_append_applied_index(sha, dotted, method, desc, len, bin_name);
+    if (rc_index != 0) {
+        fail_rc = rc_index;
+        goto done;
+    }
+    ordinal = ++s_applied_files;
+    success = 1;
+
+done:
+    if (locked) {
+        (void)(*g_ss.jvmti)->RawMonitorExit(g_ss.jvmti, g_ss.dump_lock);
+    }
+    if (success) {
+        if (out_file != NULL && out_file_size > 0u) {
+            ss_strlcpy(out_file, bin_name, out_file_size);
+        }
+        if (out_sha != NULL && out_sha_size > 0u) {
+            ss_strlcpy(out_sha, sha, out_sha_size);
+        }
+        ss_log(SS_LEVEL_INFO, "dump.file",
+               "name=%s method=%s desc=%s sha12=%.12s mode=applied len=%ld file=%s"
+               " overwrite=%d index=%lld",
+               dotted, method, desc, sha, (long)len, bin_name, overwrite, ordinal);
+    } else {
+        if (!limit_hit) {
+            ss_log(SS_LEVEL_WARN, "dump.fail",
+                   "name=%s method=%s desc=%s sha12=%.12s mode=applied stage=%s rc=%d"
+                   " action=continue",
+                   dotted, method, desc, sha, fail_stage, fail_rc);
+        }
+    }
+    return success;
 }

@@ -1,0 +1,40 @@
+# invariants-starsword.tsv -- own-channel health invariants (runnable sample; ASCII only, no BOM, TAB separated)
+#
+# Purpose: express "is our own method-layer channel still alive" as data (PROTOCOL 4.9), no native code.
+# Facts come from helper/InvariantFacts.java (all methods are read-only and return "na" on failure):
+#   declaredInjections() : AgentHooks.declaredInjectionCount() -- length of the rule table
+#   appliedInjections()  : AgentHooks.appliedInjectionCount()  -- rules that really landed in bytecode
+#   keyMethodBody()      : RawState.available() + AgentHooks.keyMethodBodyStamp()
+#
+# declared vs applied (two different failure surfaces):
+#   * declared catches rule-table changes and whole-table wipes. A single class that fails to
+#     transform does NOT change it.
+#   * applied catches single-class degradation and injection failure: when one class cannot be
+#     retransformed, its whole batch is suppressed, so applied drops while declared stays.
+#
+# Environment notes (why the expected values are written this way):
+#   * rawState depends on the runtime environment: offline there is no SRG mapping, so the vanilla
+#     fields do not resolve and RawState.available() is false. The regex on sword.keymethod.body
+#     pins only the "agentHooks=" suffix, so rawState=true and rawState=false are both accepted,
+#     while a real change of the stamp is still caught.
+#   * declared=24 depends only on the rule table (default mode=bridge, default targets); it does
+#     not depend on SRG mappings or OS. Other modes differ on purpose: probe=0, guard=1, and
+#     patch/native never report (the probe would read -1) -- this sample assumes default bridge.
+#   * applied=24 is the default-bridge + client baseline (all six target classes loaded).
+#     A dedicated server never loads LocalPlayer (local_player.getHealth / local_player.tickDeath),
+#     so its stable value is 22: adjust this row for your environment before treating a mismatch as
+#     a signal. If you only care about "whole channel wiped", use matcher=notEquals expected=0.
+#
+# Conventions:
+#   * The restore column is never filled in: detection only, no write-back (write-back is evaluated
+#     separately; only our own objects may ever be written).
+#   * We never monitor the service table / other mods' transformers / other threads / the global
+#     JVMTI table: we have no ITS, the service table is not our channel.
+#   * Startup transient: before the agent calls reportInjectionState both counters read -1, so a row
+#     may report drift once and then recover. A value stuck at -1 means "agent not attached or never
+#     reported" and must be treated as failure.
+#
+# name<TAB>probe<TAB>matcher<TAB>expected
+sword.injections.declared	callstatic class=cn.autoforged.star_sword_mod_1785589476.helper.InvariantFacts member=declaredInjections desc=()Ljava/lang/String;	equals	24
+sword.injections.applied	callstatic class=cn.autoforged.star_sword_mod_1785589476.helper.InvariantFacts member=appliedInjections desc=()Ljava/lang/String;	equals	24
+sword.keymethod.body	callstatic class=cn.autoforged.star_sword_mod_1785589476.helper.InvariantFacts member=keyMethodBody desc=()Ljava/lang/String;	regex	.*agentHooks=getHealthBody/isDeadOrDying/v1$

@@ -3,6 +3,7 @@ package cn.autoforged.star_sword_mod_1785589476.agent;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.management.ManagementFactory;
 import java.net.URL;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -96,6 +97,48 @@ public final class NativeChannel {
     /** 原生 agent 日志文件名（放在游戏 {@code logs/} 下，独立于游戏日志）。 */
     public static final String NATIVE_LOG_NAME = "star_sword_jvmti.log";
 
+    /**
+     * 默认 watchdog 修复间隔（秒）——<b>唯一来源</b>：
+     * {@link PocAgentBootstrap} 的 Java agent options 与 {@code tools/gen-launch-args.ps1}
+     * 启动期参数都由 {@link #javaAgentOptions} 拼装，禁止在别处再写一遍 15。
+     */
+    public static final String DEFAULT_WATCHDOG_SECONDS = "15";
+
+    /** 默认便宜探针周期（毫秒）——同上，唯一来源。 */
+    public static final String DEFAULT_WATCHDOG_PROBE_MILLIS = "1500";
+
+    /** 我方 agent jar 的文件名前缀（启动期 {@code -javaagent} 识别用）。 */
+    public static final String AGENT_JAR_PREFIX = "star_sword_agent";
+
+    /** 启动期进场识别结果（只从"已有信息"推断：JVM 输入参数里的 -agentpath/-javaagent）。 */
+    public static final class StartupEntry {
+        /** {@code -javaagent:<我方 agent jar>} 出现在启动参数里。 */
+        public final boolean javaAgent;
+        /**
+         * 启动期 native：{@code -agentpath:<我方 DLL>}，或 {@code -javaagent} 的 options
+         * 带非 off 的 {@code nativeattach=}（premain 里拉起 helper 早附加）。
+         */
+        public final boolean nativeAgentpath;
+
+        StartupEntry(boolean javaAgent, boolean nativeAgentpath) {
+            this.javaAgent = javaAgent;
+            this.nativeAgentpath = nativeAgentpath;
+        }
+
+        /** 是否检测到任意一种启动期进场。 */
+        public boolean any() {
+            return javaAgent || nativeAgentpath;
+        }
+
+        @Override
+        public String toString() {
+            return "javaAgent=" + javaAgent + " nativeAgentpath=" + nativeAgentpath;
+        }
+    }
+
+    /** 没有启动期进场。 */
+    public static final StartupEntry NO_STARTUP_ENTRY = new StartupEntry(false, false);
+
     /** 通道选择。 */
     public enum Request {
         /** 默认：能找到原生库就先 native，失败回退 java。 */
@@ -119,15 +162,18 @@ public final class NativeChannel {
         public final String libOptions;
         /** 人类可读的选择原因（写日志用）。 */
         public final String reason;
+        /** 当前平台是否支持 native 通道；{@code false} 时不应走到 attach。 */
+        public final boolean platformSupported;
 
         Plan(Request request, File lib, boolean tryNative, boolean javaFallback,
-             String libOptions, String reason) {
+             String libOptions, String reason, boolean platformSupported) {
             this.request = request;
             this.lib = lib;
             this.tryNative = tryNative;
             this.javaFallback = javaFallback;
             this.libOptions = libOptions == null ? "" : libOptions;
             this.reason = reason == null ? "" : reason;
+            this.platformSupported = platformSupported;
         }
     }
 
@@ -171,23 +217,58 @@ public final class NativeChannel {
      * @param options native agent options
      */
     public static Plan decide(Request request, File lib, String options) {
+        boolean supported = platformSupported();
         if (request == Request.JAVA) {
             return new Plan(request, null, false, false, "",
-                    "channel=java（运行者显式指定，只走 java agent）");
+                    "channel=java（运行者显式指定，只走 java agent）", supported);
         }
         if (request == Request.NATIVE) {
+            if (!supported) {
+                return new Plan(request, null, true, false, "",
+                        "channel=native 但当前平台不支持（NATIVE_LIB_MISSING），不会尝试 attach",
+                        false);
+            }
             return new Plan(request, lib, true, false, options,
                     lib == null
-                            ? "channel=native 但未找到原生库，native 尝试会失败且不回退"
-                            : "channel=native（运行者显式指定）");
+                            ? "channel=native 但未找到原生库（NATIVE_LIB_MISSING），不会尝试 attach"
+                            : "channel=native（运行者显式指定）",
+                    true);
         }
         // AUTO
+        if (!supported) {
+            // 平台不支持时即使碰巧找到了库也不加载：直接保持 java 通道（不误报为“被挡”）。
+            return new Plan(request, null, false, false, options,
+                    "channel=auto：当前平台不支持 native（NATIVE_LIB_MISSING），保持 java agent 通道",
+                    false);
+        }
         if (lib == null) {
             return new Plan(request, null, false, false, options,
-                    "channel=auto：未找到原生库，保持 java agent 通道（与旧版行为一致）");
+                    "channel=auto：未找到原生库（NATIVE_LIB_MISSING），保持 java agent 通道（与旧版行为一致）",
+                    true);
         }
         return new Plan(request, lib, true, true, options,
-                "channel=auto：找到原生库，先试 native，失败回退 java");
+                "channel=auto：找到原生库，先试 native，失败回退 java", true);
+    }
+
+    /**
+     * 当前平台是否支持 native 通道（Windows / Linux / macOS 的 x86_64 或 arm64）。
+     *
+     * <p>只做保守判定：未知 OS/架构一律视为不支持，让 {@link PocAgentBootstrap} 在
+     * 选通道阶段直接报 {@code NATIVE_LIB_MISSING}，不要等到 loadAgentPath 失败。
+     */
+    public static boolean platformSupported() {
+        return platformSupported(System.getProperty("os.name"), System.getProperty("os.arch"));
+    }
+
+    /** 同 {@link #platformSupported()}，参数显式传入（离线测试用）。 */
+    public static boolean platformSupported(String osName, String osArch) {
+        String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
+        String arch = osArch == null ? "" : osArch.toLowerCase(Locale.ROOT);
+        boolean knownOs = os.contains("win") || os.contains("mac") || os.contains("darwin")
+                || os.contains("linux");
+        boolean knownArch = arch.contains("x86_64") || arch.contains("amd64")
+                || arch.contains("x64") || arch.contains("aarch64") || arch.contains("arm64");
+        return knownOs && knownArch;
     }
 
     /** 按平台推导候选库名（先平台专用名，再常见变体）。 */
@@ -446,6 +527,12 @@ public final class NativeChannel {
         if (explicit != null) {
             return explicit;
         }
+        // 1b) 显式配置了路径但文件不存在：**不要**静默改用内嵌/搜索到的另一份。
+        //     否则"路径写错/文件被删"会被伪装成"加载成功"，A4 的"不存在"就永远报不出来。
+        //     交给 PocAgentBootstrap 用 configuredLibraryPath() 进阶梯真实尝试一次。
+        if (configuredLibraryPath() != null) {
+            return null;
+        }
         // 2) 显式目录（运行者覆盖：优先级高于分发内嵌库）
         File inExplicitDir = findLibraryIn(explicitDirs());
         if (inExplicitDir != null) {
@@ -537,6 +624,242 @@ public final class NativeChannel {
             sb.append(',').append(extra.trim());
         }
         return sb.toString();
+    }
+
+    /**
+     * Java agent options：<b>格式的唯一来源</b>（{@link PocAgentBootstrap} 运行时附加与
+     * {@code tools/gen-launch-args.ps1} 启动期参数都用这一个方法拼，禁止在别处再写一套）。
+     *
+     * <p>顺序固定为 {@code mode -> targets -> mapping -> nativeattach -> watchdog -> watchdogprobe}，
+     * 空值项整段省略（与旧版 PocAgentBootstrap 的输出逐字节一致）。
+     *
+     * @param mode          {@code bridge}（默认）/ {@code probe} / {@code guard} / {@code patch} / {@code native}
+     * @param targets       逗号分隔的目标类；空 = agent 内置默认
+     * @param mapping       离线 named→SRG 表路径；空 = 内置表
+     * @param watchdog      修复间隔秒；空 = {@value #DEFAULT_WATCHDOG_SECONDS}
+     * @param watchdogprobe 探针周期毫秒；空 = {@value #DEFAULT_WATCHDOG_PROBE_MILLIS}
+     * @param nativeattach  启动期 native 早附加（{@code auto} / {@code off} / DLL 路径）；空 = 不传该参数
+     */
+    public static String javaAgentOptions(String mode, String targets, String mapping,
+                                          String watchdog, String watchdogprobe, String nativeattach) {
+        StringBuilder options = new StringBuilder();
+        options.append("mode=").append(mode == null || mode.isBlank() ? "bridge" : mode.trim());
+        if (targets != null && !targets.isBlank()) {
+            options.append(",targets=").append(targets.trim());
+        }
+        if (mapping != null && !mapping.isBlank()) {
+            options.append(",mapping=").append(mapping.trim());
+        }
+        if (nativeattach != null && !nativeattach.isBlank()) {
+            options.append(",nativeattach=").append(nativeattach.trim());
+        }
+        options.append(",watchdog=").append(watchdog == null || watchdog.isBlank()
+                ? DEFAULT_WATCHDOG_SECONDS : watchdog.trim());
+        options.append(",watchdogprobe=").append(watchdogprobe == null || watchdogprobe.isBlank()
+                ? DEFAULT_WATCHDOG_PROBE_MILLIS : watchdogprobe.trim());
+        return options.toString();
+    }
+
+    /**
+     * 运行者显式配置的原生库路径——<b>即使文件不存在也返回</b>（绝对化）。
+     *
+     * <p>与 {@link #findLibrary(Path)} 的分工：search 只认"存在的文件"；显式配置了路径却不存在时，
+     * {@link PocAgentBootstrap} 会把它送进进场阶梯（tier 1/2）真实尝试一次，让失败原因可区分
+     * （{@code NATIVE_LIB_NOT_FOUND} vs {@code BLOCKED_BY_JVMVE}），而不是在选通道阶段就吞掉。
+     *
+     * @return 显式路径（{@code null} = 没有配置）
+     */
+    public static File configuredLibraryPath() {
+        String raw = AgentConfig.get(PROP_LIB);
+        if (raw == null || raw.isBlank()) {
+            raw = System.getenv(ENV_LIB);
+        }
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return new File(raw.trim()).getAbsoluteFile();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 当前 JVM 的启动期进场识别（读 {@code RuntimeMXBean.getInputArguments()}）。 */
+    public static StartupEntry startupEntry() {
+        try {
+            return detectStartup(ManagementFactory.getRuntimeMXBean().getInputArguments());
+        } catch (Throwable ignored) {
+            // 极早期/受限运行时拿不到 input arguments：按"没有启动期进场"处理（UNKNOWN 兜底）。
+            return NO_STARTUP_ENTRY;
+        }
+    }
+
+    /**
+     * 纯函数：从 JVM 输入参数里识别我方启动期进场（不启动进程、不读文件系统）。
+     *
+     * <p>只匹配"我方"路径：{@code -javaagent:} 的文件名含 {@value #AGENT_JAR_PREFIX}；
+     * {@code -agentpath:} 的路径含 {@value #LIB_BASE}。别的模组的启动参数一律不认，避免把
+     * 别人的进场方式当成我方进场（对方也只拦运行期 attach，不会拦启动参数）。
+     */
+    public static StartupEntry detectStartup(List<String> jvmArgs) {
+        boolean javaAgent = false;
+        boolean nativeAgentpath = false;
+        if (jvmArgs == null) {
+            return NO_STARTUP_ENTRY;
+        }
+        for (String raw : jvmArgs) {
+            if (raw == null) {
+                continue;
+            }
+            String arg = raw.trim();
+            if (arg.regionMatches(true, 0, "-javaagent:", 0, 11)) {
+                String rest = arg.substring(11);
+                int eq = rest.indexOf('=');
+                String path = eq < 0 ? rest : rest.substring(0, eq);
+                String options = eq < 0 ? "" : rest.substring(eq + 1);
+                if (looksLikeOurAgentJar(path)) {
+                    javaAgent = true;
+                    if (requestsNativeAttach(options)) {
+                        nativeAgentpath = true;
+                    }
+                }
+            } else if (arg.regionMatches(true, 0, "-agentpath:", 0, 11)) {
+                String rest = arg.substring(11);
+                int eq = rest.indexOf('=');
+                String path = eq < 0 ? rest : rest.substring(0, eq);
+                if (looksLikeOurNativeLib(path)) {
+                    nativeAgentpath = true;
+                }
+            }
+        }
+        return new StartupEntry(javaAgent, nativeAgentpath);
+    }
+
+    private static boolean looksLikeOurAgentJar(String path) {
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        String name = path.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        String base = (slash >= 0 ? name.substring(slash + 1) : name).toLowerCase(Locale.ROOT);
+        return base.contains(AGENT_JAR_PREFIX) && base.endsWith(".jar");
+    }
+
+    private static boolean looksLikeOurNativeLib(String path) {
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        String lower = path.replace('\\', '/').toLowerCase(Locale.ROOT);
+        return lower.contains(LIB_BASE) || lower.contains("star_sword_jvmti");
+    }
+
+    /** {@code nativeattach=auto|<dll>} 视为启动期 native；缺省/off/none 不算。 */
+    private static boolean requestsNativeAttach(String options) {
+        if (options == null || options.isBlank()) {
+            return false;
+        }
+        for (String segment : options.split("[,;]")) {
+            String trimmed = segment.trim();
+            if (!trimmed.toLowerCase(Locale.ROOT).startsWith("nativeattach=")) {
+                continue;
+            }
+            String value = trimmed.substring("nativeattach=".length()).trim();
+            if (value.isEmpty()) {
+                continue;
+            }
+            String lower = value.toLowerCase(Locale.ROOT);
+            return !("off".equals(lower) || "none".equals(lower) || "0".equals(lower)
+                    || "false".equals(lower));
+        }
+        return false;
+    }
+
+    /**
+     * helper 的 jcmd 回退命令行（tier 6）：
+     * {@code <jcmd> <pid> JVMTI.agent_load <dll> [options]}。
+     *
+     * @param jcmdExe jcmd 可执行文件（当前 JDK 的 {@code bin/jcmd}）
+     */
+    public static List<String> jcmdCommand(String jcmdExe, long pid, File lib, String options) {
+        List<String> command = new ArrayList<>();
+        command.add(jcmdExe);
+        command.add(Long.toString(pid));
+        command.add("JVMTI.agent_load");
+        command.add(lib.getAbsolutePath());
+        if (options != null && !options.isBlank()) {
+            command.add(options);
+        }
+        return command;
+    }
+
+    /**
+     * 工具入口：打印与运行时<b>完全一致</b>的 options 字符串，供
+     * {@code tools/gen-launch-args.ps1} 生成启动期参数（只输出到 stdout，不写文件）。
+     *
+     * <pre>
+     * java -cp &lt;mod jar&gt; ...NativeChannel --emit-options --game-dir &lt;dir&gt;
+     *      [--native-extra "k=v,k2=v2"] [--mode bridge] [--targets a.b.C]
+     *      [--mapping &lt;tsrg&gt;] [--watchdog 15] [--watchdogprobe 1500]
+     *      [--nativeattach auto|off|&lt;dll&gt;]
+     * </pre>
+     *
+     * <p>输出两行：{@code native.options=...} 与 {@code java.options=...}。运行期从不调用本方法。
+     */
+    public static void main(String[] args) {
+        Path gameDir = null;
+        String nativeExtra = null;
+        String mode = null;
+        String targets = null;
+        String mapping = null;
+        String watchdog = null;
+        String probe = null;
+        String nativeattach = null;
+        boolean emit = false;
+        for (int i = 0; i < args.length; i++) {
+            String key = args[i];
+            if (key == null) {
+                continue;
+            }
+            if ("--emit-options".equals(key)) {
+                emit = true;
+                continue;
+            }
+            if (i + 1 >= args.length) {
+                break;
+            }
+            String value = args[++i];
+            if (value != null && value.startsWith("--")) {
+                // 缺值：下一个 token 已经是另一个开关，不能把它吞成值（会造成参数串整体错位）。
+                i--;
+                continue;
+            }
+            switch (key) {
+                case "--game-dir" -> gameDir = Path.of(value);
+                case "--native-extra" -> nativeExtra = value;
+                case "--mode" -> mode = value;
+                case "--targets" -> targets = value;
+                case "--mapping" -> mapping = value;
+                case "--watchdog" -> watchdog = value;
+                case "--watchdogprobe" -> probe = value;
+                case "--nativeattach" -> nativeattach = value;
+                default -> {
+                    // 未知参数：跳过其值，保持工具可扩展
+                }
+            }
+        }
+        if (!emit) {
+            System.out.println("usage: NativeChannel --emit-options --game-dir <dir> "
+                    + "[--native-extra <opts>] [--mode <mode>] [--targets <a.b.C>] "
+                    + "[--mapping <tsrg>] [--watchdog <s>] [--watchdogprobe <ms>] "
+                    + "[--nativeattach auto|off|<dll>]");
+            return;
+        }
+        if (gameDir == null) {
+            gameDir = Path.of(System.getProperty("user.dir", "."));
+        }
+        System.out.println("native.options=" + defaultNativeOptions(gameDir, nativeExtra));
+        System.out.println("java.options=" + javaAgentOptions(mode, targets, mapping,
+                watchdog, probe, nativeattach));
     }
 
     /** helper 的 native 模式命令行：{@code <pid> --lib <file> --lib-options <options>}。 */

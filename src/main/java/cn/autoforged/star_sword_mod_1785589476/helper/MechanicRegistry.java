@@ -1,5 +1,6 @@
 package cn.autoforged.star_sword_mod_1785589476.helper;
 
+import cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchPolicy;
 import cn.autoforged.star_sword_mod_1785589476.sever.SeverOptions;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
@@ -108,10 +109,29 @@ public final class MechanicRegistry {
         /** 互斥组名；同组内同时只能有一个为开。 */
         public final String exclusive;
 
+        /**
+         * 是否属于面板「危险区」：默认关、需要额外权限、开启后画红色警示。
+         *
+         * <p>只有 {@link DispatchPolicy.Danger#IDS} 这三条为真。面板据此插入「危险区」小节标题，
+         * 并把说明行在开启时画成红色。
+         */
+        public final boolean dangerous;
+
+        /** 覆盖 {@link Kind#opLevel} 的最低权限等级；{@code -1} = 用 kind 自带的等级。 */
+        public final int opLevelOverride;
+
         Def(String id, Kind kind, boolean defaultValue,
             BooleanSupplier globalGetter, Consumer<Boolean> globalSetter,
             double defaultNumber, double numMin, double numMax, double numStep,
             String group, String parent, String exclusive) {
+            this(id, kind, defaultValue, globalGetter, globalSetter,
+                    defaultNumber, numMin, numMax, numStep, group, parent, exclusive, false, -1);
+        }
+
+        Def(String id, Kind kind, boolean defaultValue,
+            BooleanSupplier globalGetter, Consumer<Boolean> globalSetter,
+            double defaultNumber, double numMin, double numMax, double numStep,
+            String group, String parent, String exclusive, boolean dangerous, int opLevelOverride) {
             this.id = id;
             this.kind = kind;
             this.defaultValue = defaultValue;
@@ -124,6 +144,17 @@ public final class MechanicRegistry {
             this.group = group == null ? GROUP_ATTACK : group;
             this.parent = parent;
             this.exclusive = exclusive;
+            this.dangerous = dangerous;
+            this.opLevelOverride = opLevelOverride;
+        }
+
+        /** 改这一项所需的实际权限等级：危险项用配置值覆盖，其余走 {@link Kind#opLevel}。 */
+        public int opLevel() {
+            return this.opLevelOverride >= 0 ? this.opLevelOverride : this.kind.opLevel;
+        }
+
+        public boolean isDangerous() {
+            return this.dangerous;
         }
 
         public boolean isPlayerScoped() {
@@ -193,6 +224,11 @@ public final class MechanicRegistry {
                 AttackOptions.PROJECTILE_SPLASH_MIN, AttackOptions.PROJECTILE_SPLASH_MAX,
                 AttackOptions.PROJECTILE_SPLASH_STEP);
 
+        // 危险区（攻击栏）：默认关、默认要求 OP；处置目标 = 本次攻击命中的实体。
+        // 两者都必须潜行攻击才执行，且各自有"同玩家同类 30s 一次 / 每会话最多 3 次"的限频。
+        dangerousPlayer(DispatchPolicy.Danger.ID_HOLLOW, GROUP_ATTACK);
+        dangerousPlayer(DispatchPolicy.Danger.ID_SWAP, GROUP_ATTACK);
+
         // ===================== 清场（remove 三项互斥） =====================
 
         // 父：清场要不要真的移除生物。子：硬摘除（父关时子单独开也生效）。
@@ -217,6 +253,10 @@ public final class MechanicRegistry {
                 AttackOptions.removeFinishHooks(),
                 AttackOptions::removeFinishHooks,
                 AttackOptions::setRemoveFinishHooks);
+
+        // 危险区（移除栏）：只放宽 RemovalPolicy 的玩家豁免这一层。
+        // 血量 / 死亡 / 存在性恢复逻辑一律不动；关闭立即恢复豁免（无需重启）。
+        dangerousPlayer(DispatchPolicy.Danger.ID_REMOVE_PLAYERS, GROUP_CLEAR);
 
         // ===================== 血量直写 / 读取 =====================
 
@@ -290,6 +330,19 @@ public final class MechanicRegistry {
                                double def, double min, double max, double step) {
         DEFS.put(id, new Def(id, Kind.NUM_PLAYER, false, null, null,
                 def, min, max, step, group, parent, null));
+    }
+
+    /**
+     * 注册一条<b>危险区</b>玩家级布尔开关：默认关、默认要求 OP（{@code star_sword.mechanic.dangerousOpLevel}，
+     * 默认 2；设 0 = 任意玩家）。
+     *
+     * <p>规范上"默认关 + 需要 OP"写死在这里，任何单条注册都改不掉：
+     * {@code defaultValue} 恒为 {@code false}，权限恒为配置值。
+     */
+    private static void dangerousPlayer(String id, String group) {
+        DEFS.put(id, new Def(id, Kind.BOOL_PLAYER, false, null, null,
+                0.0D, 0.0D, 0.0D, 0.0D, group, null, null,
+                true, DispatchPolicy.Danger.opLevel()));
     }
 
     public static List<Def> all() {

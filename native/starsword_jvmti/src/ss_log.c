@@ -217,3 +217,41 @@ void ss_log(int level, const char *event, const char *fmt, ...)
 
     (void)ss_atomic_inc64(&g_ss.log_lines);
 }
+
+/*
+ * attachguard 专用：无 JVMTI、无 RawMonitor、无线程名查询的一次性写行。
+ * 为什么连 RawMonitor 也不拿：hook 运行在 attach 线程上，JVM 可能正持有内部锁等待它；
+ * 这条路径只允许"拼字符串 + 一次 fwrite"。
+ */
+void ss_log_nolock(int level, const char *event, const char *fmt, ...)
+{
+    char fields[SS_LOG_FIELDS_MAX];
+    char line[SS_LOG_LINE_MAX];
+    char ts[32];
+    va_list ap;
+
+    if (!ss_log_level_enabled(level)) {
+        return;
+    }
+    if (event == NULL) {
+        event = "unknown";
+    }
+    fields[0] = '\0';
+    if (fmt != NULL && fmt[0] != '\0') {
+        va_start(ap, fmt);
+        vsnprintf(fields, sizeof(fields), fmt, ap);
+        va_end(ap);
+    }
+    ss_now_iso8601_utc(ts, sizeof(ts));
+    if (fields[0] != '\0') {
+        snprintf(line, sizeof(line),
+                 "ts=%s level=%s tid=0 thread=\"attach\" event=%s %s\n",
+                 ts, ss_level_name(level), event, fields);
+    } else {
+        snprintf(line, sizeof(line),
+                 "ts=%s level=%s tid=0 thread=\"attach\" event=%s\n",
+                 ts, ss_level_name(level), event);
+    }
+    ss_log_write_raw(line);
+    (void)ss_atomic_inc64(&g_ss.log_lines);
+}

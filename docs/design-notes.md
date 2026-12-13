@@ -49,7 +49,12 @@
 * mixin 配置因此改为 `"required": false`——注入失败从「崩游戏」降级为「记一条 WARN + 进失败表」，
   是否可用由自检回答，而不是由崩溃回答；
 * 启动横幅会打印一行 `Mixin 注入自检通过：handler N 个全部在目标类里（…）`；有缺失时逐条列出缺哪个；
-* `/starsword agent status` 的末尾追加 `Mixin 注入自检` 与失败明细（最多 8 条）。
+* `/starsword agent status` 的末尾追加 `Mixin 注入自检` 与失败明细（最多 8 条）；
+* **登记覆盖**由 `tools/MixinCoverageTest.java` 静态断言：`mixins.json` 里的每个 mixin、源码里
+  每个 `@Inject`/`@ModifyVariable`/`@Accessor` handler 都必须在 `MixinProbe.EXPECTED` 里，
+  EXPECTED 也不能有过期项。`tools/mc-client-verify.ps1` 启动前会先跑它（`-SkipMixinCoverage`
+  显式跳过）。2026-12-13 的 `ScreenKeyMixin#keyPressed` 描述符缺陷就是被这条缺口漏掉的；
+  补登记后启动自检为 12 mixin / 33 handler，`Screen 1/1`、自报失败 0。
 
 三件套只允许引用 `java.*` / `sponge` / `asm` / `log4j`：它们在 MC 类加载之前就被 Mixin 装载，引一个
 `net.minecraft.*` 就是 `NoClassDefFoundError`。`MixinProbe` 是唯一可以碰 MC 的（它跑在加载完成之后）。

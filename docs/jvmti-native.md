@@ -15,7 +15,7 @@
 > - `watchdog=`（M5：防覆盖周期毫秒，可选，默认关闭）；
 > - attach 器的 `--marker`（目标进程就绪/重启完成标记，**无默认**，不配置就立即注入）。
 >
-> **状态：M0–M5 + M-E-a/b/c + E6-A/B（fieldwatch/fieldbackup/ticktrigger）。** 纯 Java 部分本机自测通过；原生库已用本机 GCC16/Ninja/CMake 构建成功，
+> **状态：M0–M5 + M-E-a/b/c + E6-A/B（fieldwatch/fieldbackup/ticktrigger）+ JVMTI 表私有快照（snapshot/tablewatch）。** 纯 Java 部分本机自测通过；原生库已用本机 GCC16/Ninja/CMake 构建成功，
 > 并在**普通 JDK 测试 JVM** 上完成真实 attach + 能力位 + hook 探针 + patch 应用 + 运行期回读 +
 > **M4 JNI 现场读写 + M5 防覆盖 + M-E 基线/不变量/恢复 + E6 字段写闸门/备份/冗余触发** 验证（不依赖游戏、不依赖任何模组）；M0/M1/M2 另已在真机 Forge 服
 > 服务端验证（见 §5.0）。E5 客户端存在性兜底见 §6 与交接 §0.1。
@@ -174,11 +174,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 ```powershell
 # 环境入口（说明）：<toolchain-src>\README.md
 # 真正的工具链：%LOCALAPPDATA%\native-toolchain（GCC16/Ninja/CMake，免安装）
-powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1"
-# 产物（dist 内嵌用这份）：native\starsword_jvmti\build-e6\starsword_jvmti.dll
+powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1" ^
+  -BuildDir "<repo>\native\starsword_jvmti\build-snap"
+# 产物（真机验收/取证用这份）：native\starsword_jvmti\build-snap\starsword_jvmti.dll
 #       （本机实测 213,445 B / sha256 f1a0d27d...2b04（0.4.0-e6，含 M-E-c + E6-A/B）；导出 Agent_OnLoad/Agent_OnAttach/JNI_OnLoad）
 #       注：工具链 out 里的旧版 DLL 已被本产物取代；每次重链接 sha 会变（PE 时间戳），功能看行为/自测
-# 也可用仓库内脚本：native\starsword_jvmti\build-win.ps1（MSVC）或 build-linux.sh（gcc/clang）
+# build-win.ps1 是 MSVC-only（找不到 cl.exe 会 exit 2）；本机用上面的 MinGW 脚本。
+# build-linux.sh 走 gcc/clang（Linux）。
+# 重建后校验：DLL 字符串包含 applydump / applydumppoll / applydump.request（旧 DLL 不认 applied 取证）。
 ```
 
 ### 5.3 attach 到目标进程
@@ -288,6 +291,138 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolc
 - **限制**：基线取"本行首探值"（首探前被篡改则以篡改值为基线）；restore 是写操作（`call*` 有副作用，只对可信数据/专用环境启用）；
   单次恢复不保证永久（对手可再劫持，需提高 max/缩短周期或上游 patchdir 阻断）；`value=baseline` 类型须与 probe 结果兼容。
 
+### 5.9 用 invariants 检查我方通道健康（数据文件，不写 native 代码）
+
+- **文件（ASCII 路径，可直接运行）**：[`native/starsword_jvmti/spec/invariants-starsword.tsv`](../native/starsword_jvmti/spec/invariants-starsword.tsv)；
+  [`_research/06-工具与代码/jvmti-对抗验收/invariants-starsword.tsv`](../_research/06-工具与代码/jvmti-对抗验收/invariants-starsword.tsv)
+  已改成"指向 ASCII 副本"的说明页（该目录名非 ASCII：`-agentpath` 传非 ASCII 路径会被启动器按系统 ANSI
+  代码页转换，native 按 UTF-8 解码后打不开，落 `invariant.disabled reason=badFile`）。
+- **事实方法**：`helper/InvariantFacts.java` 只暴露 `declaredInjections()` / `appliedInjections()` /
+  `keyMethodBody()` 等只读 `String`，全部 `try/catch` 包住、失败返回 `"na"`；`keyMethodBody()` =
+  `RawState.available()` + `AgentHooks.keyMethodBodyStamp()`，整类被"软空壳"后变 `false`/`null`。
+- **可判定项三条**：注入条数 == 基线（`declared`，抓规则表变化 / 整类掏空）、**真正生效的注入条数 == 基线**
+  （`applied`，抓单类降级与注入失败：某个类 retransform 失败 → 该类整批规则不进 applied，而 declared 不变）、
+  关键方法体指纹 == 基线。`hookCalls`/`serverTicks` 的**递增**无法用 matcher 集合表达（只有 equals/contains/
+  regex 等），所以不硬编；增长性由 Java 侧 `AgentStatus` 与 `invariant.tick` 的 `hookCallbacks` 健康计数观察。
+- **样例路径与 regex 说明**：样例固定放在 `native/starsword_jvmti/spec/` 这个 ASCII 路径下（非 ASCII 路径
+  会 `badFile`）；`sword.keymethod.body` 用 `matcher=regex` 且 expected 只钉
+  `.*agentHooks=getHealthBody/isDeadOrDying/v1$`，**不钉 `rawState=`**——离线无 SRG 映射时
+  `RawState.available()` 为 `false`、真机为 `true`，钉死一侧等于自己污染自己。
+- **restore 列一律不填**：本部分只检测、不自动写回（写回留给 ④ 评估）。也**不监控**服务表/别人的 transformer/
+  别人的线程/全局 JVMTI 表——我们没有 ITS，服务表不是我们的通道。
+- **冒烟**（不启游戏）：合成同包同签名 stub + `-agentpath:<dll>=invariants=<tsv>,invariantms=500`，日志应出现
+  `invariant.config entries=3`、`invariant.tick checks=3 ok=3 drift=0`；把 stub 的 applied 由 24 改成 23 →
+  `invariant.drift name=sword.injections.applied actual=string:23`（单类降级）；把 keyMethodBody 改成
+  `rawState=false;agentHooks=na` → `invariant.drift name=sword.keymethod.body`；`rawState=false` 与
+  `rawState=true` 两种取值下都不误报。
+
+### 5.10 进场方式（EntryMode）与"让启动期生效（推荐）"（2026-12-11，⑥）
+
+> 为什么这一节存在：⑩ 的 `attachguard` 只拦**运行期** `Agent_OnAttach`。启动期 `-agentpath`
+> / `-javaagent` 走的是 `Agent_OnLoad`，那时守卫还不存在。因此 **⑩ 之后，启动期是唯一可靠入口**；
+> 运行期 attach 只能作为兜底/热补，并且必须被 ⑩ 的豁免覆盖（见 §6.1 与 `ExemptionPolicy`）。
+
+`/starsword agent status` 现在多一行 `进场方式: <EntryMode>`，RUNTIME_ATTACH 时追加
+"建议改为启动期（见 docs §5.10），不影响当前功能"。
+
+| EntryMode | 触发条件 | 识别依据 | 优点 | 代价 / 风险 | ⑩ 之后是否仍可用 |
+| --- | --- | --- | --- | --- | --- |
+| `STARTUP_AGENTPATH` | 启动参数 `-agentpath:<我方 DLL>`，或 `-javaagent` 的 options 带非 `off` 的 `nativeattach=`（premain 里拉起 helper 早附加） | `StarSwordAgent` premain 的 `nativeattach` + `RuntimeMXBean.getInputArguments()` | native 在应用类加载前就位；不经过运行期 attach 入口，守卫拦不到；最早的 JVMTI 快照 | 需要能改启动参数（启动器/`user_jvm_args.txt`）；随包分发 DLL | **是（推荐）** |
+| `STARTUP_JAVAAGENT` | 启动参数 `-javaagent:<我方 agent jar>`，且未请求 native 早附加 | `StarSwordAgent` premain（`star_sword.agent.entry`）+ JVM 启动参数 | 方法层钩子最早安装；同样绕过 attach 守卫 | 只有 java 通道（反腐蚀弱于 native）；需要改启动参数 | **是（推荐）** |
+| `RUNTIME_ATTACH` | 模组自己起 helper 进程 attach（旧默认） | `PocAgentBootstrap` 上报 + agentmain | 不需要改启动参数；可在运行中补 | ⑩ 之后会被守卫拦截，除非命中豁免；多一个 JPLIS 环境 | 兜底（依赖豁免；失败要能区分"被拒绝"与"不存在"） |
+| `SELF_ATTACH` | 游戏进程内 `VirtualMachine.attach(self)`（档 5） | 需要 `-Djdk.attach.allowAttachSelf=true`；`PocAgentBootstrap` 上报 | 少一个外部进程；可绕开"外部 attach 被拒"的环境 | 必须由运行者加 JVM 参数；自附加的豁免必须覆盖，否则⑩ 自锁 | 兜底（同样依赖豁免） |
+| `UNKNOWN` | 拿不到任何进场事实（老版本 agent / 纯第三方工具） | — | — | 无法判断，不能据此做安全决策 | 否（只用于展示） |
+
+#### 让启动期生效（推荐）三步走
+
+1. **生成参数**（只打印，不写文件）：
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge-server -GameDir C:\mcv\server
+   powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge-client
+   ```
+
+   输出两行可直接粘贴的启动参数（`-agentpath:<绝对 DLL>=<options>` native 优先，
+   `-javaagent:<绝对 jar>=<options>` java 回退）。选项串由 Java 侧
+   `NativeChannel.defaultNativeOptions` / `NativeChannel.javaAgentOptions` 单点生成，
+   脚本不另写一套格式；路径按实际安装位置计算并校验存在。
+   档 5 需要时加 `-IncludeSelfAttach` 才会输出 `-Djdk.attach.allowAttachSelf=true`（默认注释）。
+
+2. **写进启动参数**：
+   - Forge 服务端：追加到 `<gameDir>/user_jvm_args.txt`（一行一个参数）；
+   - 客户端/启动器：粘到启动器"JVM 参数"框（HMCL/PCL 均可指定任意游戏目录，用 `-GameDir` 指定）。
+
+   > **启动期 `-javaagent` 的 `watchdog` 默认 `15`（2026-12-12 起）**。premain 的修复线程不再在
+   > mod 加载期动手：凡是 retransform / redefine / reclaim，都要求 `AgentHooks.serverTickCount()`
+   > 已 `> 0` 且相对上次采样**前进过**；加载期只探测，记一行限频的
+   > `repair.deferred phase=loading`。因此旧的规避手段（`-Watchdog 0`）不再需要——它会让启动期
+   > java 路线彻底失去自愈。需要显式关闭修复时仍可传 `-Watchdog 0`（探针也不再启动）。
+   > 判据是纯函数 `WatchdogGate.repairGate`，离线覆盖见 `tools/WatchdogGateTest.java`。
+   >
+   > **`jvmti.snapshot` 只有 `build-snap`（`0.5.0-snap`）库才有**；`dist` 内嵌的
+   > `0.4.0-e6` 是更早的产物（不含快照代码），用它时不要断言 snapshot 行。
+
+3. **重启并确认**：运行 `/starsword agent status`，应看到
+   - `进场方式: STARTUP_AGENTPATH`（或 `STARTUP_JAVAAGENT`）；
+   - native 日志（`logs/star_sword_jvmti.log`）有 `event=jvmti.snapshot taken=1`、
+     `event=agent.start mode=onload` 与 `event=agent.onload.ready`（启动期形态），
+     **没有** `attach.ladder tier=1/2/6` 这类 native helper 日志。
+
+> 同时给两行时（`-agentpath` + `-javaagent`），模组会在启动期采纳两条通道并**跳过**自己的运行期
+> helper attach（B3）——native 反腐蚀 + java 功能注入都齐全，且不给⑩ 增加自锁点。
+> 只给 `-agentpath` 时，native 在启动期由 JVM 加载；Java 钩子仍由模组在加载完成后运行期补挂
+> （日志里会有 `attach.ladder tier=3`，⑩ 之后需要豁免覆盖这条我方附加）。
+
+### 5.12 L0 契约探针的字节取证入口（2026-12-12，⑦；⑧ 升级为 applied 优先）
+
+**两种材料，不可混用：**
+
+| 来源 | 怎么来 | 能回答什么 |
+| --- | --- | --- |
+| `mode=applied`（**优先**） | native `applydump=1` 轮询 `<dumpdir>/applied-request.tsv`，对 (class, method, desc) 调 `GetBytecodes` | **最终生效字节**；L2 的合规指纹只能来自它（`PROTOCOL.md §4.13`） |
+| `mode=baseline`（回退） | 既有 `dumpdir`/`dumpclasses` + 一次 retransform，落 `ClassFileLoadHook` 收到的输入字节 | 只能看 **hook 链输入**（整类），看不到链尾输出 |
+
+模组侧 `helper/ContractProbeDump` 的规则：**先请求 applied**；native 没开 `applydump`、
+结果失败或 5s 超时才回退基线，并在日志与状态里明确标注 `source=baseline`。
+取证失败**不改变** L0 判定（只记 `contract.dump ok=0 reason=...`）。
+
+启用方式（native options，`-agentpath` 或 `config/star_sword/agent.properties` 的
+`star_sword.native.options` 均可）：
+
+```text
+dumpdir=<gameDir>/logs/contract-dump,applydump=1,applydumppoll=250,dumpclasses=net.minecraft.world.entity.LivingEntity
+```
+
+- `applydump=0`（默认）：不建线程，行为与 ⑦ 完全一致；
+- `applydumppoll` 默认 250ms（50..5000）；只是对请求文件做一次 stat；
+- `dumpclasses` 只影响基线整类导出，不是 applied 的前提；
+- applied 产物是**方法字节**（`.applied.bin/.sha256/.hex/.meta` + `applied-index.tsv`），
+  **不是**可直接 redefine 的整类文件；L2 写回载荷来自我方 transformer 缓存，
+  applied 用于"健康时指纹 + 被替换后证据"。
+
+判定可疑时日志顺序（真机 ⑦ 的基线路径仍然保留为回退）：
+
+```text
+[防御] contract.probe SEMANTIC_REPLACED item=getHealth detail=raw写入=13.0 getHealth()=1.0
+[防御] contract.dump request mode=applied item=getHealth class=… method=getHealth desc=()F token=…
+（native）event=dump.file … mode=applied len=5 sha12=43686cf53716 file=…
+[防御] contract.dump mode=applied ok=1 source=applied item=getHealth …（最终生效字节）
+```
+
+失败/未配置时：
+
+```text
+[防御] contract.dump mode=applied ok=0 item=getHealth reason=noDumpDir|timeout|…
+[防御] contract.dump ok=1 item=getHealth … mode=baseline source=baseline
+```
+
+- 限频：**每项每小时最多一次**（被替换证据与健康快照各一份，互不挤占）；再命中记
+  `contract.dump ok=0 reason=throttled`。
+- **已知边界**：基线 dump 的 sha 与 load 版本相同，恰好证明"基线没变、行为变了"=
+  替换发生在链上；applied 才能看到"最终生效字节"。**L2 回滚用的合规字节必须来自 applied
+  的健康快照；基线永远不能作为回滚来源。**
+
+
 ## 6. 验收标准（对齐目标档案 §7.5）
 
 | 里程碑 | 验收 | 当前 |
@@ -357,6 +492,100 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest
 > 而是给被该对抗实现拦掉的腿各修一条 native 通道，与 Java 组成双通道（行动原语 + 发现 + 判据 + 调度，
 > 不复刻玩法/UI/命令/网络）。设计与验收见交接文档 §8.4；触发条件是 M3 实测"哪些 Java 层真的被拦"。
 
+### 8.5 真机验收入口（2026-12-11）
+
+脚本：`tools/mc-watchdog-verify.ps1`（`-Scenario <name>`；`-Scenario all` 连跑；退出码 0/1/2；每场景自动恢复 mods 与 user_jvm_args）。
+场景：`s1-attach-timing`（R-EOL-7）/ `s2-idle`（R-EOL-8/11）/ `s3-single-overwrite`（R-EOL-8 检测延迟）/
+`s4-sustained-overwrite`（R-EOL-12）/ `s5-shelled`（② CLASS_SHELLED + R-EOL-9）/ `s6-invariants-baseline`（R-EOL-9/13）/
+`s7-compatibility`（第三方 mod 不被破坏的正面证据）。
+证据目录：`C:\mcv\logs\watchdog-verify\<timestamp>\<scenario>\`（含 `matrix.txt`）；结论与红项：
+[`2026-12-11-真机-①②③④验收.md`](../_research/04-证据/logs/2026-12-11-真机-①②③④验收.md)。
+基线通道仍用 `tools/mc-native-verify.ps1`（native-only 形态下断言 `NATIVE_ACTIVE`；hybrid 默认形态报 `ACTIVE`，属预期语义）。
+
+### 8.6 方法层修复路径与"修复有效性验证"（2026-12-11，⑤A）
+
+真机结论：**"重新注册以排到链尾"不可靠**。每个运行期加载的 java agent 各自拥有一个 JPLIS 环境
+（各自一张 transformer 表 + 各自一个 JVMTI `ClassFileLoadHook`），JVMTI 按**环境创建顺序**回调；
+`removeTransformer + addTransformer` 只在我方环境内部重排，排不到后附加 agent 之后。
+另经最小 JVM 实验确认：`Instrumentation.redefineClasses` **也会进入 `ClassFileLoadHook` 链**，
+且 hook 的返回值会被采纳——所以"redefine 绕过链序"的前提在 HotSpot 上不成立。
+
+**修复路径优先级（`StarSwordAgent` watchdog，失败才前进、成功则记住）：**
+
+| 顺序 | 路径 | 语义 |
+| --- | --- | --- |
+| 1 | `redefine` | 按方案 A 先试：用结构校验过的缓存字节 `redefineClasses`。对"后附加 agent"实测无效，3 探针未恢复即切换。 |
+| 2 | `reclaim` | 从目标 JVM 内拉起 helper → `loadAgent` 我方 agent jar，得到**创建更晚**的 JPLIS 环境（链尾）；打开 15s 修复窗口，从主环境 retransform 一次写回缓存字节。 |
+| 3 | `retransform` | 重挂 + retransform；若已有链尾 reclaim 环境，窗口内也能生效。 |
+
+边界：只处理我方 target 集合、只写我方产出字节；不遍历/删除/替换他人 transformer。
+reclaim transformer 只在 `armReclaim(window)` 窗口内生效（窗口外返回 `null`），否则会把对手每次
+retransform 都顺手治好、导致"持续覆盖"不可观测。`redefineClasses` 的结构前置检查见
+`agent/.../ClassStructure`（只改方法体：类访问/父类/接口/字段与方法签名全部一致）。
+
+**修复有效性验证（闭环，不只"没抛异常"）：**
+
+- 修复轮后观察 **3 个探针**；`hookCalls` 恢复增长 → `repair effective after N probe(s) ... path=... attempts=...`，清零 `repairAttempts`；
+- 未恢复 → `WARN repair ineffective after 3 probe(s) ...` + `reportTamper(..., INJECTION_OVERWRITTEN)` + **立即切下一路径**；
+- 连续 tamper：**检测即时、修复按 `repairInterval` 排程**（30→60→120s 递增），窗口外只打一行
+  `[tamper] detected but repair deferred: backoff remaining=...ms`。
+
+日志关键词：`[repair] tamper path=...`、`reclaim env installed (JPLIS environment created last, gate=closed)`、
+`reclaim write-back: retransformed=N window=15s`、`repair effective after N probe(s)`、
+`repair ineffective ... switching repair path`、`redefine failed for ... falling back`。
+真机证据与诊断过程：[`2026-12-11-真机-⑤A-修复不生效.md`](../_research/04-证据/logs/2026-12-11-真机-⑤A-修复不生效.md)。
+
+### 8.7 空闲语义、自适应探针与 reclaim 上限（2026-12-11，⑤B）
+
+真机 S2（0 玩家 5.5 分钟）暴露出 **`armed` 会话级语义把启动期 7 次 `getHealth` 调用永久当成
+"有需求"**，从而在 hook 冻结、tick 持续上涨时判了 4 次 tamper。⑤B 改为：
+
+- **需求窗口**（`demandwindow`，默认 120s）：窗口内至少**两次** `ADVANCING` 才算"当前有调用需求"；
+  单次启动期调用只是候选，不建立需求。
+- **停滞锁存**：在有需求期间开始累计 `STALLED` 后锁存，只有再次 `ADVANCING` 才解除；窗口过期、
+  修复动作都不解除。这堵住"先把 hook 卡住、再等窗口过期"的逃逸。
+- **自适应探针**：有需求/已锁存用 `watchdogprobe.active`（默认 500ms），否则用 `watchdogprobe`
+  （1500ms）。探针桥接句柄（`Class` + 两个 `Method`）按类加载器缓存，稳态每探针只剩 2 次反射调用、
+  零 `getAllLoadedClasses()`；失效条件=反射调用抛异常（换 loader / 方法被删改名 / 访问被改）。
+  探针仍是零 retransform / 零 redefine / 零 transformer 增删。
+- **reclaim 上限**（`reclaimmax`，默认 3，0=禁止）：只对"对手新环境导致重新尝试"计数；
+  到上限后 WARN 一次并上报 `RECLAIM_EXHAUSTED`（"对手环境持续晚于我方，重挂不可赢"），
+  退回 retransform。每次尝试一行 `[reclaim] attempt=i/n ok=... tookMs=... targets=...`。
+
+**判据修正**（性质断言不变，数值阈值按实测重写；详见
+[`2026-12-11-真机-⑤B-空闲与判据.md`](../_research/04-证据/logs/2026-12-11-真机-⑤B-空闲与判据.md)）：
+S1 首轮 `sinceAttach` 阈值 2000→5000ms（首轮含一次全量 retransform，实测 715ms；四次复现
+2129–2351ms，2s 落在抖动区间）；S3 检测窗口改为 `2×activeProbe + 1500ms`
+（自适应后 500×2+1500=2500ms）；S2 repair spacing 改为"相邻间隔单调不减且 ≥0.9×排程值"，
+不再与 15/30/60 精确对齐（采样相位不确定）。
+
+### 8.8 JVMTI 表快照：解决什么、不解决什么（2026-12-11）
+
+**解决什么**：对手（echoes 一类 L 通道）会把全局 `jvmtiInterface_1_` 的槽位换成 proxy，
+让后来者的 `RetransformClasses` / `RedefineClasses` / `SetEventCallbacks` 恒"假成功"或恒失败。
+native 侧在 **`GetEnv` 成功后、注册任何回调之前** `memcpy` 整张表到私有副本；之后这 6 类调用
+优先走副本：`RetransformClasses` / `RedefineClasses`（包装预留）/ `GetBytecodes` /
+`GetLoadedClasses` / `SetEventCallbacks` / `GetVersionNumber`。副本只读，**不写**全局表；
+失败只记 WARN 并回到原 env（fail-open）；`DisposeEnvironment` / `RawMonitor*` 永远走原 env。
+
+**只做什么 / 不做什么**：
+- 只做"备份全表 + 走副本"；**不锁表、不换槽、不做 proxy、不返回假成功、不清能力、不剔栈帧**。
+- `tablewatch=<ms>`（默认 0）复用 watchdog 常驻线程做**只读**逐槽比对；只在变化时记
+  `jvmti.table.changed changed=<n> slots=<...>`，恢复一致记 `jvmti.table.restored`。
+  **不自动重建快照**：持续篡改必须保持可见；要重建只能由外部重新 attach。
+- `snapshottest=getversion` 是取证开关（默认 none）：在同一函数内 `VirtualProtect` → 换
+  `GetVersionNumber` 槽 → 原 env 期望 `err`、快照期望 `ok` → 还原 → 恢复保护；全程 SEH。
+  **发布形态不得开启**。
+
+**不解决什么（最重要的一条）**：快照只对"**锁表发生在我方取快照之后**"有效。若对手先锁表，
+`memcpy` 拿到的已经是被换过的 proxy，副本同样不可用。因此本能力**不能单独当"反锁表"**，
+必须与 **B3 启动期 `-agentpath` / 先手 attach** 配套：让我方在对手进场前就完成 `GetEnv + 快照`。
+反过来，若我方是后手，正确的处置是重新找一个新的环境/进程（reclaim 或重启期注入），
+而不是在已被污染的副本上做"假成功"。
+
+事件与默认值见 `native/starsword_jvmti/PROTOCOL.md` §2.2 / §3.3 / §4.12；
+端到端自测：`selftest/run-snapshot-selftest.ps1`（on+shield / off / tablewatch 三组）。
+
 ## 9. 相关文档
 
 - **交接文档（当前版，下一会话从这里开始）**：[`handover-jvmti-native.md`](handover-jvmti-native.md)（历史全文：`archive/handover-jvmti-native-full-2026-12-09.md`）
@@ -367,3 +596,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-channel-selftest
 - 真机证据：[真机 native 通道](../_research/04-证据/logs/2026-12-08-真机-native通道验证.md)、
   [真机 M1/M2](../_research/04-证据/logs/2026-12-08-真机-M1-retransform与M2-补丁应用.md)
 - 现有 java agent 通道（降级路径）：[`agent/`](../agent/)（`Attacher.java` + `StarSwordAgent` + `build.gradle`）
+- ⑩ attachguard（运行期附加守卫，Phase B：`block` 可选、默认 `audit`）：
+  [`native/starsword_jvmti/README.md`](../native/starsword_jvmti/README.md) 的
+  "⑩ attachguard" 一节；设计口径见
+  [`共享契约保护-设计.md`](../_research/01-调研/05-攻击层级/共享契约保护-设计.md) §6.1/§6.3。
+  真机证据见
+  [`2026-12-12-真机-⑩PhaseB.md`](../_research/04-证据/logs/2026-12-12-真机-⑩PhaseB.md)
+  与 [`2026-12-12-真机-⑩C.md`](../_research/04-证据/logs/2026-12-12-真机-⑩C.md)。
+- ⑩-C 的两个落地：
+  **拒绝即产出候选**（`logs/attach-rejected.jsonl` 可直接粘贴；`trust-report.ps1 -Agents`
+  主动列候选）与 **就绪文件 + 延迟武装**（`config/star_sword/.attachguard-ready`，
+  native 先 audit 再按 `ts/key/mode` 提升为 block；缺失/skew/超时保持 audit，
+  fail-open）。启动期 `-agentpath` + `block` 因此可用；推荐同时给 `-javaagent` 让就绪文件
+  在 premain 就写出。
+
+### 9.1 attachguard 的能力边界（别写错）
+
+- 本守卫 hook 的是 `instrument.dll!Agent_OnAttach`，对应**运行期 Java agent jar**
+  （`loadAgent` / 运行期 `-javaagent`）。`block` 档的拒绝分支也只作用在这里。
+- **运行期 native 库**（`loadAgentPath` / `loadAgentLibrary`）由 AttachListener 直接对
+  目标 DLL 调 `Agent_OnAttach`，**不经过**这个入口 ⇒ 本守卫记录不到、也拦不住。
+  `tools/jvmti-attach --lib` 在 block 档下仍成功，这是**已知未覆盖**，不是守卫失效。
+- **进程注入**（`WriteProcessMemory` + `CreateRemoteThread` / APC / 映射）完全不经过 JVMTI
+  attach 入口 ⇒ **挡不了**；本仓库不实现注入 API 守卫（设计 §6.4）。
+- `sskey` 与 native 的 trust 路径匹配都只是"防误伤自己"的凭据/判据，**不是安全边界**：
+  同用户可以伪造 key，复制同名 jar 也可以命中路径。SHA 复核在 Java 侧异步做，只告警、
+  不回滚放行决定。
+- 状态行必须原样带 `covers=java-agent only; native loadAgentPath/-agentpath NOT covered`；
+  任何"防 native 注入 / 防注入"的表述都是夸大。

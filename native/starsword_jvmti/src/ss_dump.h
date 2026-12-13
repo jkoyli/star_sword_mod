@@ -40,6 +40,9 @@ int ss_dump_init(void);
 /* 导出是否已启用（未初始化/未配置返回 0）。 */
 int ss_dump_enabled(void);
 
+/* dumpDir 是否已创建且可写（applied 取证只需要它，不需要 dumpClasses）。 */
+int ss_dump_dir_ready(void);
+
 /* 类名（点号内部名）是否命中 dumpClasses 前缀（"*" = 全部）。不做 IO。 */
 int ss_dump_match(const char *dotted);
 
@@ -50,6 +53,30 @@ int ss_dump_match(const char *dotted);
  */
 void ss_dump_emit(const char *dotted, const unsigned char *class_data,
                   size_t class_data_len, const char *mode);
+
+/*
+ * applied 取证：把 GetBytecodes 读到的"当前已应用的方法字节"落盘。
+ *
+ * 与 ss_dump_emit 的区别（不可混用）：
+ *  - ss_dump_emit 写的是 ClassFileLoadHook **收到的输入字节**（基线），整类；
+ *  - 本函数写的是运行期 GetBytecodes 返回的**方法 Code 字节**（applied），按方法。
+ *
+ * 产物（同目录）：
+ *   <类名>.<方法名>.<sha12>.applied.bin      方法字节码原始字节
+ *   ...applied.sha256                        上面文件的 SHA-256
+ *   ...applied.hex                           前 4KB 的十六进制（人工分析）
+ *   ...applied.meta                          class/method/desc/len/sha256
+ *   applied-index.tsv                        sha256<TAB>class<TAB>method<TAB>desc<TAB>len<TAB>file
+ *
+ * 安全：未配置 dumpDir / 超总文件上限 / 写失败都只记日志，不影响任何类字节。
+ *
+ * @param out_file 成功时写入落盘文件名（可为 NULL）；@param out_sha 成功时写入 SHA-256
+ * @return 1 = 成功落盘；0 = 未启用/超限/写失败（已记日志）
+ */
+int ss_dump_emit_applied(const char *dotted, const char *method, const char *desc,
+                         const unsigned char *bytecodes, size_t len,
+                         char *out_file, size_t out_file_size,
+                         char *out_sha, size_t out_sha_size);
 
 #ifdef __cplusplus
 }

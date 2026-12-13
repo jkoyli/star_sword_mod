@@ -3,6 +3,7 @@ package cn.autoforged.star_sword_mod_1785589476.mixin;
 import cn.autoforged.star_sword_mod_1785589476.client.LocalPlayerPresence;
 import cn.autoforged.star_sword_mod_1785589476.client.ModClientForgeEvents;
 import cn.autoforged.star_sword_mod_1785589476.client.RemovalPacketFilter;
+import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapSpec;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
 import cn.autoforged.star_sword_mod_1785589476.helper.ProtectedState;
 import cn.autoforged.star_sword_mod_1785589476.helper.SwordGuard;
@@ -11,7 +12,9 @@ import cn.autoforged.star_sword_mod_1785589476.hijack.authority.VanillaStateLock
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.PacketUtils;
+import net.minecraft.network.protocol.game.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerCombatKillPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.world.entity.Entity;
@@ -156,4 +159,64 @@ public abstract class ClientPacketListenerMixin {
             // 主线程上重新交给原版处理（过滤后的 id 不再命中受保护判据，不会递归）。
             starSword$self().handleRemoveEntities(new ClientboundRemoveEntitiesPacket(result.kept()));
         }
-    }}
+    }
+
+    /**
+     * <b>加速器 C2：客户端按 spec 丢包</b>（默认关）。
+     *
+     * <p>只丢 spec 里 {@code channel + packetId} 同时命中的那一类包；其它包（同通道的其它消息）
+     * 不受影响。通道名与包序号只存在于 spec 文件，{@code src/} 里没有它们。
+     *
+     * <p>在 HEAD 取消：包不会进入 Forge 的 {@code SimpleChannel} 派发，因此对应的客户端
+     * {@code setScreen}/engage 根本不会发生。
+     */
+    // [DEFENSE-MARK] 防御（加速器）：按 spec 丢弃指定自定义包。
+    @Inject(method = "handleCustomPayload", at = @At("HEAD"), cancellable = true)
+    private void starSword$dropAccelPacket(ClientboundCustomPayloadPacket packet, CallbackInfo ci) {
+        boolean capture = DeathTrapSpec.captureEnabled();
+        if (!capture && !DeathTrapSpec.dropConfigured()) {
+            return;
+        }
+        try {
+            String channel = packet.getIdentifier().toString();
+            FriendlyByteBuf data = new FriendlyByteBuf(packet.getData().copy());
+            int packetId = data.readVarInt();
+            int rest = Math.min(data.readableBytes(), DeathTrapSpec.MAX_PREFIX_BYTES);
+            byte[] prefix = new byte[Math.max(0, rest)];
+            if (prefix.length > 0) {
+                data.readBytes(prefix);
+            }
+            if (capture) {
+                // 抓包模式：只记日志、不丢包。运行者据此确认 id/前缀后，才在 spec 写 c2=on。
+                ModLog.logThrottled("deathtrap.accel.capture:" + channel + ":" + packetId, 20,
+                        ModLog.NETWORK,
+                        "deathtrap.accel.capture channel=" + channel
+                                + " id=" + packetId
+                                + " class-spec-configured=" + (DeathTrapSpec.packetClass().isEmpty() ? 0 : 1)
+                                + " size=" + data.readableBytes()
+                                + " head=" + toHex(prefix));
+            }
+            if (!capture && DeathTrapSpec.shouldDrop(channel, packetId, prefix)) {
+                ci.cancel();
+                ModLog.logThrottled("deathtrap.accel.drop-packet:" + channel, 20,
+                        ModLog.NETWORK,
+                        "deathtrap.accel.drop-packet channel=" + channel + " id=" + packetId
+                                + " prefixBytes=" + prefix.length);
+            }
+        } catch (Throwable ignored) {
+            // 解析失败 = 不丢（fail-open），绝不因为过滤而断线
+        }
+    }
+
+    private static String toHex(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return "-";
+        }
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
+    }
+}

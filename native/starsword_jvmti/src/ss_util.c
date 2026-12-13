@@ -335,6 +335,26 @@ FILE *ss_fopen_utf8(const char *path, const char *mode)
 #endif
 }
 
+int ss_remove_utf8(const char *path)
+{
+    if (path == NULL) {
+        return -1;
+    }
+#ifdef _WIN32
+    {
+        wchar_t wpath[SS_MAX_PATH * 2];
+        int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath,
+                                    (int)(sizeof(wpath) / sizeof(wpath[0])));
+        if (n <= 0) {
+            return -2;
+        }
+        return (_wremove(wpath) == 0) ? 0 : -3;
+    }
+#else
+    return (remove(path) == 0) ? 0 : -3;
+#endif
+}
+
 int ss_read_file_all(const char *path, size_t max_bytes,
                      unsigned char **out_data, size_t *out_len,
                      char *err, size_t err_size)

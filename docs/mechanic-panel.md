@@ -1,6 +1,6 @@
 # 机制面板（Mechanic Panel）
 
-> 适用版本：2.3.30（35 项） · 最后核对：2026-12-11
+> 适用版本：2.4.0（38 项） · 最后核对：2026-12-13
 
 游戏内实时查看并切换本模组机制开关的界面。开关状态**全部持久化**：攻击侧与玩家四项写玩家 NBT
 （跟存档、跨死亡克隆、跨重启），全服两项写世界存档。
@@ -19,6 +19,8 @@
 > **`2.3.25`**：移除深度由三档收敛为两档（`VANILLA(0)` / `LIST(1)`，旧 hardRemove 并入 LIST）；
 > **`2.3.30`**：面板项以 `MechanicRegistry` 为唯一来源，当前 **35 项 / 6 组**（含断根 4 项、
 > 清零模式、写血量层等）。
+> **`2.4.0`**：新增**危险区**三条（打空目标类 / 重建容器 / 移除不豁免玩家），当前 **38 项 / 6 组**；
+> 三条默认全关、默认要求 OP level ≥ 2，面板里单独一小节 + 红/灰警示（见下文「危险区」）。
 
 ## 两种打开方式（按「离游戏进程多远」排）
 
@@ -154,9 +156,9 @@ java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --uit
 > **快捷键已取消**：`Shift+Z`（防缴械）与 `Shift+C`（移除模式）两条快捷键已删除，
 > 这两个开关现在只能从面板切换；符咒右键仍然保留。
 
-## 面板里的 35 项（6 组标签页）
+## 面板里的 38 项（6 组标签页）
 
-当前 **35 项**按组分成 **6 个标签页**（顶部标签切换，只显示当前组的行）；项数以
+当前 **38 项**按组分成 **6 个标签页**（顶部标签切换，只显示当前组的行）；项数以
 `MechanicRegistry` 为唯一来源，2.3.11 起就是 6 组，之后只增项不增组。
 子项按 `parent` 缩进 12px 并带一条左侧竖线标记。这样卡片高度固定，不会因为项数增长变成一长条。
 
@@ -175,6 +177,8 @@ java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --uit
 | 攻击 | 远距离拾取 | 开关 | 按玩家 | 关 |
 | 攻击 | 范围半径 | 滑杆 1–512 格 | 按玩家 | 128 |
 | 攻击 | 投射物溅射 | 滑杆 0–512 格 | 按玩家 | 6 |
+| 攻击 | **危险区**：攻击时打空目标类（方法层） | 开关（红字警示） | 按玩家 op≥2 | 关 |
+| 攻击 | **危险区**：攻击时重建目标所在容器 | 开关（红字警示） | 按玩家 op≥2 | 关 |
 | 清场 | 清场移除 **（父 / 总闸）** | 开关 | 按玩家 | 关 |
 | 清场 | └ 清掉落物 | 开关 | 按玩家 | 关 |
 | 清场 | └ 清经验球 | 开关 | 按玩家 | 关 |
@@ -184,6 +188,7 @@ java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --uit
 | 清场 | └ 断根模式 | 滑杆两档 0/1 | 按玩家 | 1 执行断根（0=只报告） |
 | 清场 | └ 断根后移除实体 | 开关 | 按玩家 | 开 |
 | 清场 | └ 仅存活时断根 | 开关 | 按玩家 | 开 |
+| 清场 | **危险区**：移除不豁免玩家 | 开关（红字警示） | 按玩家 op≥2 | 关 |
 | 血量 | 直写血量 **（父）** | 开关 | 按玩家 | 关 |
 | 血量 | └ 写入血量值 | 输入框 0–2048 | 按玩家 | 0（=判死） |
 | 血量 | 血量上限 **（父）** | 开关 | 按玩家 | 关 |
@@ -225,6 +230,53 @@ java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --uit
 `AttackOptions.deathLock(uuid)` / `areaRadius(uuid)` / `projectileSplash(uuid)`。
 投射物速度与射程**没有面板项**，只有 `-Dstar_sword.attack.projectileSpeed/projectileRange`。
 
+## 危险区（3 项，默认全关 + 默认要 OP）
+
+面板在**攻击**与**清场**两个标签页各插入一小节「**危险区**」（红字标题 + 一行灰色副标），
+里面是三条"玩家可操控的处置能力"。它们与其它开关的区别是**三处硬约束**，都由
+`dispatch/DispatchPolicy.Danger`（纯函数）统一裁决，面板与服务端读同一份：
+
+| 面板项 | id | 默认 | 作用 | 后果 | 回退 |
+|---|---|---|---|---|---|
+| 攻击时打空目标类（方法层） | `attack_dispatch_hollow` | **关** | 对**本次命中实体**的运行时类做 `redefine`：方法体→默认返回 | 只对本次进程生效；**连带废掉该类所属模组的全部功能** | 重启服务器 |
+| 攻击时重建目标所在容器 | `attack_dispatch_swapcontainer` | **关** | 替换**目标所在维度**的实体容器（`EntityTickList`） | 共享结构，其它模组也看到新容器；用于打断"把我加回来"型自愈 | 重启服务器 |
+| 移除不豁免玩家 | `attack_remove_including_players` | **关** | 只放宽 `RemovalPolicy` 的**玩家豁免**分支 | 对方客户端可能卡死/掉线、与复活类模组冲突；不可撤销 | 关开关**立即**恢复；已发生的移除需重启/重进 |
+
+通用规则：
+
+* **默认全关**：三条 `defaultValue` 在 `MechanicRegistry.dangerousPlayer` 里写死为 `false`，
+  单条注册改不动；全关时攻击路径 0 动作、0 日志。
+* **默认要 OP**：新增配置 `-Dstar_sword.mechanic.dangerousOpLevel`（默认 **2**，`0` = 任意玩家，私服用）。
+  非 OP 在面板里**灰掉不可点**，悬停显示「需要管理员权限」；服务端在写入与执行时各校验一次
+  （不能只靠客户端置灰）。
+* **面板开关 = 命令行的 `--confirm`**，但触发判据一条都不少：必须**潜行攻击**
+  （`isShiftKeyDown`）；非潜行只记一条 `dispatch.auto.armed`（40t 限频）。
+* **目标 = 本次命中的实体**：`AttackTargets.last(playerId)` 记录最近命中的**非玩家**实体 UUID + 运行时类；
+  处置目标就是它的 `getClass()`（`-Dstar_sword.dispatch.scope=class|jar`，默认 `class`）。
+* **排除面**：玩家 / 我方受保护实体 / 平台类 / 我方类 ⇒ 只记 `dispatch.auto.skip reason=…`，不执行。
+* **限频**：同一玩家同一目标类 30s 内最多 1 次；每会话每玩家最多 3 次
+  （`-Dstar_sword.dispatch.maxPerSession`，0–100）。
+* **单一路径**：一律走 server 主线程 + `DispatchEngine`（队列 / 每 tick 20 类预算 / 平台与 launch 服务拒绝面），
+  不存在"攻击时直接 redefine"的第二条实现。
+* **逐类日志**：执行时每条 `dispatch.hollow class=… methods=… ok=1`，结束时打印
+  「本次处置只对当前进程生效；如需恢复请重启服务器」；容器重建打 `swap.done`。
+
+「移除不豁免玩家」的**行为边界**（刻意只放宽一层）：
+
+| 层 | 开关关闭 | 开关打开 |
+|---|---|---|
+| 移除理由白名单（`RemovalPolicy`） | 当前会话玩家：只放行 `UNLOADED_WITH_PLAYER` / `CHANGED_DIMENSION`，其余拒绝 | 当前会话玩家：**一律放行**，并记 `removal.player.removed reason=…` |
+| 旧实体（重生替换/重复登录清理） | 一律放行 | 一律放行（不变） |
+| 血量写入 / 死亡流程 / 存在性恢复 | 原判据 | **原判据（完全不动）** |
+| 开关生效时机 | — | 打开立刻放宽；关闭立刻恢复（无需重启）；玩家退服/停机自动收回 |
+
+打开/关闭各留一条审计：`removal.exempt.disabled player=…` / `removal.exempt.restored player=…`；
+`RemovalPolicy` 本身保持"零 Minecraft 依赖"，审计出口由 `MechanicPlayerState` 接到 `ModLog`。
+
+> **边界说明（刻意为之）**：这条只放宽「这次移除该不该被拒」这一层。看门狗的重挂载/存在性恢复、
+> 血量权威、死亡压制仍然按原逻辑跑——所以对受保护玩家可能出现"移除了又被加回来"。
+> 那是"不豁免玩家"没有、也不应该覆盖的部分；想连恢复一起压住属于另一条能力，不在本开关语义里。
+
 **死亡锁按玩家怎么实现**：锁在创建时记下归属玩家（`ModConstants.KILL_LOCK_OWNER`），
 每 tick 的压制按归属玩家的开关决定要不要继续；归属玩家关掉开关后，他的锁在一次 tick 内被释放。
 
@@ -265,12 +317,16 @@ java -jar mechanic-editor\build\libs\star_sword_mechanic_editor-java17.jar --uit
 悬停淡蓝）+ 深灰正文 + 蓝色开关滑轨；卡片四周只叠一层很淡的纱（`0x26` 黑），
 不整屏压暗，也不调用 `renderBackground`（保留世界画面）。字体一律不描边。
 行高 32px，子项左侧缩进 12px 并带一条 1px 竖线标记父子关系；**数值行 46px 三行**（名称+取值 / 说明 / 整宽滑杆），避免档位名称压住右侧「删档」按钮。
+**危险区**另有两档高度：小节标题行 26px（红字「危险区」+ 一行灰色副标），危险项行 48px
+（名称 + 最多三行红/灰警示小字，超出截断加省略号）；警示小字按同一个纯函数
+`DispatchPolicy.Danger.fitLines` 折行，宽度上限 320px（面板 400px 宽也不会溢出）。
 
 ## 权限与校验（服务端）
 
 1. 手持星辉剑（`ModConstants.isHoldingSword`）；
 2. 该开关存在（`MechanicRegistry.byId`）；
-3. `player.hasPermissions(kind.opLevel)` —— 玩家项 0，全局项 2；
+3. `player.hasPermissions(def.opLevel())` —— 玩家项 0，全局项 2，**危险区三项默认 2**
+   （`-Dstar_sword.mechanic.dangerousOpLevel`，0 = 任意玩家）；
 4. 同一玩家两次写入间隔 ≥ 80ms（防拖拽刷包）。
 
 任何一条不通过都会记 `ModLog.defense` 并丢弃，**不会**回发假状态。通过后回发全量快照，

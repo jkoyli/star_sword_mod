@@ -68,10 +68,41 @@ if(NOT SS_SOURCES)
 endif()
 list(SORT SS_SOURCES)
 
-add_library(starsword_jvmti SHARED ${SS_SOURCES})
+# MinHook（vendored，只读依赖，不改其源码）：只用于构建 inline hook 的 trampoline。
+# 为什么把源码编进同一个 DLL 而不是链接预编译 .lib：
+#   1) 本机只有 MinGW，没有 MSVC 的 .lib；源码编进 DLL 在两条工具链上都成立；
+#   2) 不会在运行期多出一个可被替换的 MinHook.dll（少一个加载点，少一个失败面）。
+# 注意：MinHook 的源码目录在 selfcheck 的扫描根（native/starsword_jvmti）之外，
+# 因此 A5 的"只用 C / 不 Freeze / 不 SuspendThread"文本断言不会把第三方代码算成我方代码；
+# 我方对 MinHook 的调用面由 selfcheck §11.11 的 attachguard 断言单独管住。
+set(SS_MINHOOK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../minhook")
+set(SS_MINHOOK_SOURCES
+    "${SS_MINHOOK_ROOT}/src/hook.c"
+    "${SS_MINHOOK_ROOT}/src/buffer.c"
+    "${SS_MINHOOK_ROOT}/src/trampoline.c"
+    "${SS_MINHOOK_ROOT}/src/hde/hde32.c"
+    "${SS_MINHOOK_ROOT}/src/hde/hde64.c")
+foreach(ss_mh_src ${SS_MINHOOK_SOURCES})
+    if(NOT EXISTS "${ss_mh_src}")
+        message(FATAL_ERROR
+            "找不到 MinHook 源码 ${ss_mh_src}：native/minhook 必须随仓库提供（只读依赖，不许改源码）。")
+    endif()
+endforeach()
+
+if(WIN32)
+    add_library(starsword_jvmti SHARED ${SS_SOURCES} ${SS_MINHOOK_SOURCES})
+else()
+    # 非 Windows 不编 MinHook（它只有 Windows 实现）；attachguard 在那里编译成 no-op。
+    add_library(starsword_jvmti SHARED ${SS_SOURCES})
+endif()
 
 # 头文件：JDK include 根 + 当前平台子目录（只添加存在的，跨平台只需一个 CMakeLists）
 target_include_directories(starsword_jvmti PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(WIN32)
+    target_include_directories(starsword_jvmti PRIVATE "${SS_MINHOOK_ROOT}/include")
+    # ss_hook.c 直接用 MinHook 的 HDE64 读目标函数前几条指令的长度（判断能否安全落 5 字节补丁）
+    target_include_directories(starsword_jvmti PRIVATE "${SS_MINHOOK_ROOT}/src/hde")
+endif()
 foreach(ss_inc_dir "include" "include/win32" "include/linux" "include/darwin")
     if(EXISTS "${SS_JDK_HOME}/${ss_inc_dir}")
         target_include_directories(starsword_jvmti PRIVATE "${SS_JDK_HOME}/${ss_inc_dir}")

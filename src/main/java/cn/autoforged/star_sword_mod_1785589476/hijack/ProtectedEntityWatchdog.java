@@ -189,6 +189,9 @@ public final class ProtectedEntityWatchdog {
 
     /** 每个服务器 tick 调用一次（必须早于玩家 tick，见类注释）。 */
     public static void tick(MinecraftServer server) {
+        // L0 共享契约探针：复用这个"已经存在的服务器 tick 入口"，不新增 tick 源，
+        // 也保证 reAttach 关掉时探针仍然工作（两者是独立防线）。它内部自带限频与"有玩家才跑"的门。
+        cn.autoforged.star_sword_mod_1785589476.helper.ContractProbe.tick(server);
         if (!ENABLED || server == null) {
             return;
         }

@@ -29,6 +29,12 @@ public final class MechanicPlayerState {
     private MechanicPlayerState() {
     }
 
+    static {
+        // 危险区③ 的审计出口：RemovalPolicy 刻意保持"零 Minecraft 依赖"（可离线断言），
+        // 日志由这里接到 ModLog。任何移除放行都会留下 removal.player.removed。
+        RemovalPolicy.setAudit(line -> ModLog.defense(line, null));
+    }
+
     /** 读取玩家当前值。 */
     public static boolean get(Player player, String id) {
         if (player == null) {
@@ -55,6 +61,10 @@ public final class MechanicPlayerState {
             case "attack_root_sever" -> SeverOptions.enabled(uuid);
             case "attack_root_sever_remove_entity" -> SeverOptions.removeEntity(uuid);
             case "attack_root_sever_only_when_survives" -> SeverOptions.onlyWhenSurvives(uuid);
+            // 危险区三条：与攻击侧其它项同源，读运行期镜像（闸门读的也是它）。
+            case "attack_dispatch_hollow" -> AttackOptions.dispatchHollow(uuid);
+            case "attack_dispatch_swapcontainer" -> AttackOptions.dispatchSwapContainer(uuid);
+            case "attack_remove_including_players" -> AttackOptions.removeIncludingPlayers(uuid);
             default -> data.getBoolean(persistKey(id));
         };
     }
@@ -125,6 +135,21 @@ public final class MechanicPlayerState {
                 data.putBoolean(persistKey(id), value);
                 SeverOptions.setOnlyWhenSurvives(uuid, value);
             }
+            // 危险区：NBT 是持久化真身，AttackOptions 表是闸门读的运行期镜像。
+            case "attack_dispatch_hollow" -> {
+                data.putBoolean(persistKey(id), value);
+                AttackOptions.setDispatchHollow(uuid, value);
+            }
+            case "attack_dispatch_swapcontainer" -> {
+                data.putBoolean(persistKey(id), value);
+                AttackOptions.setDispatchSwapContainer(uuid, value);
+            }
+            case "attack_remove_including_players" -> {
+                data.putBoolean(persistKey(id), value);
+                AttackOptions.setRemoveIncludingPlayers(uuid, value);
+                // 只放宽 RemovalPolicy 的玩家豁免这一层；血量/死亡/存在性逻辑一概不动。
+                RemovalPolicy.setExemptDisabled(uuid, value);
+            }
             default -> data.putBoolean(persistKey(id), value);
         }
     }
@@ -187,6 +212,21 @@ public final class MechanicPlayerState {
         }
         if (data.contains(NBT_REMOVE_DEPTH)) {
             AttackOptions.setRemoveDepth(uuid, RemoveDepth.fromCode((int) Math.round(data.getDouble(NBT_REMOVE_DEPTH))));
+        }
+        // 危险区三条：缺键不写（保持"默认关"）；存档里显式开过的要原样恢复，
+        // 否则重登后"面板显示开、闸门却按关跑"。
+        if (data.contains(persistKey("attack_dispatch_hollow"))) {
+            AttackOptions.setDispatchHollow(uuid, data.getBoolean(persistKey("attack_dispatch_hollow")));
+        }
+        if (data.contains(persistKey("attack_dispatch_swapcontainer"))) {
+            AttackOptions.setDispatchSwapContainer(uuid,
+                    data.getBoolean(persistKey("attack_dispatch_swapcontainer")));
+        }
+        if (data.contains(persistKey("attack_remove_including_players"))) {
+            boolean enabled = data.getBoolean(persistKey("attack_remove_including_players"));
+            AttackOptions.setRemoveIncludingPlayers(uuid, enabled);
+            // 存档里开着 = 本次会话继续放宽玩家豁免（关闭保存的则保持默认的"豁免"）。
+            RemovalPolicy.setExemptDisabled(uuid, enabled);
         }
     }
 
@@ -339,9 +379,16 @@ public final class MechanicPlayerState {
             // 攻击侧：NBT 与运行期镜像一起清，删完闸门立刻回落到启动默认值。
             case "attack_all_damage_types", "attack_death_lock", "attack_item_attraction",
                  "attack_clear_remove", "attack_clear_items",
-                 "attack_clear_xp" -> {
+                 "attack_clear_xp",
+                 "attack_dispatch_hollow", "attack_dispatch_swapcontainer" -> {
                 data.remove(persistKey(id));
                 AttackOptions.clear(uuid, id);
+            }
+            // 危险区③删档 = 回到"豁免玩家"：运行期放宽必须同时收回。
+            case "attack_remove_including_players" -> {
+                data.remove(persistKey(id));
+                AttackOptions.clear(uuid, id);
+                RemovalPolicy.setExemptDisabled(uuid, false);
             }
             default -> data.remove(persistKey(id));
         }

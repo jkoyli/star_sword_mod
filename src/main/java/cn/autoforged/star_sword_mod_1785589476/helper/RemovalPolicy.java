@@ -1,5 +1,10 @@
 package cn.autoforged.star_sword_mod_1785589476.helper;
 
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+
 /**
  * 移除理由白名单 —— 纯逻辑，不依赖 Minecraft 类型，便于离线验证。
  *
@@ -56,17 +61,37 @@ public final class RemovalPolicy {
     /**
      * 是否允许这次移除。
      *
+     * <p><b>危险区开关只放宽这一层</b>：{@code attack_remove_including_players} 打开时，当前会话玩家的
+     * 移除不再被理由白名单拦下；血量 / 死亡 / 存在性恢复（{@code PlayerDefense} 的其余闸门）一律不动。
+     * 开关关闭后立刻恢复原判据（不需要重启）。
+     *
      * @param reason            移除理由
      * @param liveSessionPlayer 被移除的实体是否就是当前会话里的那个玩家
      *                          （{@code PlayerList.getPlayer(uuid) == 该实体}）
      * @return true 放行；false 应当拒绝
      */
     public static boolean isAllowed(Reason reason, boolean liveSessionPlayer) {
+        return isAllowed(reason, liveSessionPlayer, exemptionDisabled());
+    }
+
+    /**
+     * 带"不豁免玩家"显式入参的重载（纯函数，可离线断言）。
+     *
+     * <p>与两参版本的区别只有一处：{@code includePlayers} 为真且是当前会话玩家时，直接放行。
+     * 这个分支刻意写在白名单<b>之前</b>且只覆盖"当前会话玩家"，旧实体（重生替换/重复登录清理）
+     * 仍然走原来的"不是当前会话实体就不拦"。
+     */
+    public static boolean isAllowed(Reason reason, boolean liveSessionPlayer, boolean includePlayers) {
         if (reason == null) {
             return true;
         }
         if (!liveSessionPlayer) {
             // 旧实体（重生替换 / 重复登录清理 / 离线残留）：原版在收拾现场，拦下来会留下同 UUID 幽灵。
+            return true;
+        }
+        if (includePlayers) {
+            // 危险开关：只放宽"移除"这一层，且在放行处留一条审计。
+            audit("removal.player.removed reason=" + reason);
             return true;
         }
         return switch (reason) {
@@ -77,6 +102,69 @@ public final class RemovalPolicy {
             // 死亡、主动 discard、区块卸载、以及任何未知理由：默认拒绝。
             default -> false;
         };
+    }
+
+    // ===================== 「移除不豁免玩家」危险开关 =====================
+
+    /** 会话内已打开"不豁免玩家"的玩家。非空即表示玩家豁免被放宽。 */
+    private static final Set<UUID> EXEMPT_DISABLED = ConcurrentHashMap.newKeySet();
+
+    /** 审计出口：由 {@code MechanicPlayerState} 装到 {@code ModLog}，本类保持零 Minecraft 依赖。 */
+    private static volatile Consumer<String> AUDIT;
+
+    /** 安装审计出口（重复安装以最后一次为准）。 */
+    public static void setAudit(Consumer<String> sink) {
+        AUDIT = sink;
+    }
+
+    /**
+     * 开关"不豁免玩家"。
+     *
+     * <p>按玩家记，但判据是"只要有一个人打开就放宽"——移除拦截是全局路径，拿不到"是谁要移除"。
+     * 关闭该玩家的开关后，若没有别人还开着，豁免立即恢复。
+     */
+    public static void setExemptDisabled(UUID player, boolean disabled) {
+        if (player == null) {
+            return;
+        }
+        boolean changed = disabled ? EXEMPT_DISABLED.add(player) : EXEMPT_DISABLED.remove(player);
+        if (!changed) {
+            return;
+        }
+        audit(disabled
+                ? "removal.exempt.disabled player=" + player
+                : "removal.exempt.restored player=" + player);
+    }
+
+    /** 当前是否有玩家打开了"不豁免玩家"（即玩家豁免被放宽）。 */
+    public static boolean exemptionDisabled() {
+        return !EXEMPT_DISABLED.isEmpty();
+    }
+
+    /** 打开了该项的玩家数（诊断/断言用）。 */
+    public static int exemptionDisabledCount() {
+        return EXEMPT_DISABLED.size();
+    }
+
+    /** 停机/换档清理：所有会话级放宽立即失效（等效"关闭开关，恢复豁免"）。 */
+    public static void clearExemptions() {
+        if (!EXEMPT_DISABLED.isEmpty()) {
+            int count = EXEMPT_DISABLED.size();
+            EXEMPT_DISABLED.clear();
+            audit("removal.exempt.restored all=1 count=" + count);
+        }
+    }
+
+    private static void audit(String line) {
+        Consumer<String> sink = AUDIT;
+        if (sink == null) {
+            return;
+        }
+        try {
+            sink.accept(line);
+        } catch (Throwable ignored) {
+            // 审计写日志失败绝不影响移除判据本身。
+        }
     }
 
     private RemovalPolicy() {

@@ -7,7 +7,10 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 管理员定向处置（dispatch）的<b>纯策略层</b>：目标分类、平台/我方拒绝、启动服务跳过、
@@ -211,5 +214,271 @@ public final class DispatchPolicy {
         byte[] bytes = target.getBytes(StandardCharsets.UTF_8);
         String sha = sha256(bytes);
         return target.length() <= 80 ? target : target.substring(0, 77) + "…(" + shortSha(sha) + ")";
+    }
+
+    // ===================== 危险区（面板可操控）：纯策略 =====================
+
+    /**
+     * 机制面板「危险区」三条开关的纯策略层：权限、目标筛选、潜行门、限频与文案折行。
+     *
+     * <p>为什么放在这里：本类<b>不依赖 Minecraft、不持有 {@code Class} 引用</b>，
+     * {@code tools/MechanicDangerousTest} 才能离线把整套判据断言一遍。危险能力最怕的不是
+     * "关不掉"，而是"面板上看着是关的、服务端却按开跑"——这类偏差只能在纯函数层拦住。
+     *
+     * <p>三条的能力边界（与 {@code MechanicRegistry} 注册项一一对应）：
+     * <ul>
+     *   <li>{@link #ID_HOLLOW}：对<b>命中实体</b>的运行时类做方法层打空，只对本次进程生效；</li>
+     *   <li>{@link #ID_SWAP}：重建目标所在维度的实体容器，打断"把我加回来"型自愈；</li>
+     *   <li>{@link #ID_REMOVE_PLAYERS}：只放宽 {@code RemovalPolicy} 的玩家豁免，不动血量/死亡/存在性。</li>
+     * </ul>
+     */
+    public static final class Danger {
+
+        /** 面板项 id：攻击时打空命中实体的运行时类（方法层）。 */
+        public static final String ID_HOLLOW = "attack_dispatch_hollow";
+        /** 面板项 id：攻击时重建目标所在维度的实体容器。 */
+        public static final String ID_SWAP = "attack_dispatch_swapcontainer";
+        /** 面板项 id：移除不再跳过玩家。 */
+        public static final String ID_REMOVE_PLAYERS = "attack_remove_including_players";
+
+        /** 三条的固定顺序（面板/测试都按它遍历，避免两边各写一份）。 */
+        public static final List<String> IDS = List.of(ID_HOLLOW, ID_SWAP, ID_REMOVE_PLAYERS);
+
+        /** 危险项的最低权限等级：默认 2；设为 0 = 任意玩家（私服）。 */
+        public static final String PROP_OP_LEVEL = "star_sword.mechanic.dangerousOpLevel";
+        /** 处置目标范围：{@code class}（默认，只打命中实体的运行时类）/ {@code jar}（整个来源）。 */
+        public static final String PROP_SCOPE = "star_sword.dispatch.scope";
+        /** 每会话每玩家最多执行几次。 */
+        public static final String PROP_MAX_PER_SESSION = "star_sword.dispatch.maxPerSession";
+
+        /** 默认最低权限：2（普通 OP）。 */
+        public static final int DEFAULT_OP_LEVEL = 2;
+        /** 默认每会话每玩家上限：3。 */
+        public static final int DEFAULT_MAX_PER_SESSION = 3;
+        /** 目标范围：只处置命中实体的运行时类（默认）。 */
+        public static final String SCOPE_CLASS = "class";
+        /** 目标范围：处置命中实体所在 jar 的全部类（需显式配置，风险更高）。 */
+        public static final String SCOPE_JAR = "jar";
+
+        /** 同一玩家同一目标类的冷却窗口。 */
+        public static final long CLASS_WINDOW_MS = 30_000L;
+        /** 非潜行攻击只记一条 {@code dispatch.auto.armed} 的间隔（tick）。 */
+        public static final int ARMED_LOG_TICKS = 40;
+
+        private Danger() {
+        }
+
+        /** 是不是危险区里的三项之一。 */
+        public static boolean isDangerous(String id) {
+            return id != null && IDS.contains(id);
+        }
+
+        /** 当前配置的最低权限等级（每次调用都读属性，方便自检脚本临时覆盖）。 */
+        public static int opLevel() {
+            return opLevel(System.getProperty(PROP_OP_LEVEL));
+        }
+
+        /** 解析权限配置：缺省/非法回落 2，钳到 0..4（0 = 任意玩家）。 */
+        public static int opLevel(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return DEFAULT_OP_LEVEL;
+            }
+            try {
+                int parsed = Integer.parseInt(raw.trim());
+                return Math.max(0, Math.min(4, parsed));
+            } catch (NumberFormatException ignored) {
+                return DEFAULT_OP_LEVEL;
+            }
+        }
+
+        /** 玩家权限等级是否够改/用危险项。 */
+        public static boolean permitted(int playerOpLevel) {
+            return permitted(opLevel(), playerOpLevel);
+        }
+
+        /**
+         * 权限矩阵：{@code required <= 0} 表示任何玩家都行（私服模式）；
+         * 否则要求玩家权限等级 ≥ 要求值。
+         */
+        public static boolean permitted(int required, int playerOpLevel) {
+            if (required <= 0) {
+                return true;
+            }
+            return playerOpLevel >= required;
+        }
+
+        /** 处置目标范围（{@code class} / {@code jar}）。 */
+        public static String scope() {
+            String raw = System.getProperty(PROP_SCOPE);
+            if (raw == null || raw.isBlank()) {
+                return SCOPE_CLASS;
+            }
+            String value = raw.trim().toLowerCase(Locale.ROOT);
+            return SCOPE_JAR.equals(value) ? SCOPE_JAR : SCOPE_CLASS;
+        }
+
+        /** 每会话每玩家上限：缺省 3，钳到 0..100（0 = 一次性都不许，用于"只留闸门"的保守配置）。 */
+        public static int maxPerSession() {
+            return maxPerSession(System.getProperty(PROP_MAX_PER_SESSION));
+        }
+
+        /** 解析每会话上限：缺省/非法回落 3，钳到 0..100。 */
+        public static int maxPerSession(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return DEFAULT_MAX_PER_SESSION;
+            }
+            try {
+                int parsed = Integer.parseInt(raw.trim());
+                return Math.max(0, Math.min(100, parsed));
+            } catch (NumberFormatException ignored) {
+                return DEFAULT_MAX_PER_SESSION;
+            }
+        }
+
+        /**
+         * 目标筛选：返回 {@code null} 表示可处置；否则返回跳过理由，调用方记
+         * {@code dispatch.auto.skip reason=<理由>}。
+         *
+         * <p>排除面（顺序即优先级）：玩家 → 我方受保护实体 → 平台类 → 我方类。
+         */
+        public static String skipReason(String className, boolean player, boolean protectedEntity) {
+            if (player) {
+                return "player";
+            }
+            if (className == null || className.isBlank()) {
+                return "unknown-class";
+            }
+            if (protectedEntity) {
+                return "protected-entity";
+            }
+            if (isPlatformClass(className)) {
+                return "platform-class";
+            }
+            if (isSelfClass(className)) {
+                return "self-class";
+            }
+            return null;
+        }
+
+        /** 潜行门：危险处置只认潜行攻击（防误触）。 */
+        public static boolean mustSneak(boolean sneaking) {
+            return sneaking;
+        }
+
+        /**
+         * 危险处置的限频器（会话级 + 同类 30s），纯静态、无 Minecraft 依赖。
+         *
+         * <p>两道闸门各自独立：{@code rejectReason} 只判断、不改状态；{@code commit} 在真正入队后才记账。
+         * 这样"计划为空/被拒"的一次尝试不会白吃掉一次配额。
+         */
+        public static final class Budget {
+
+            private static final Map<String, Long> LAST_AT = new ConcurrentHashMap<>();
+            private static final Map<UUID, Integer> USED = new ConcurrentHashMap<>();
+
+            private Budget() {
+            }
+
+            /** 被拒理由：{@code session-cap} / {@code class-window} / {@code no-player}；可放行返回 {@code null}。 */
+            public static String rejectReason(UUID player, String key, long nowMillis, int maxPerSession) {
+                if (player == null) {
+                    return "no-player";
+                }
+                int used = USED.getOrDefault(player, 0);
+                if (maxPerSession >= 0 && used >= maxPerSession) {
+                    return "session-cap";
+                }
+                Long last = LAST_AT.get(bucket(player, key));
+                if (last != null && nowMillis - last < CLASS_WINDOW_MS) {
+                    return "class-window";
+                }
+                return null;
+            }
+
+            /** 记账（只在真正入队/执行后调用）。 */
+            public static void commit(UUID player, String key, long nowMillis) {
+                if (player == null) {
+                    return;
+                }
+                USED.merge(player, 1, Integer::sum);
+                LAST_AT.put(bucket(player, key), nowMillis);
+            }
+
+            /** 判断 + 记账一步到位；被拒返回 false。 */
+            public static boolean tryAcquire(UUID player, String key, long nowMillis, int maxPerSession) {
+                if (rejectReason(player, key, nowMillis, maxPerSession) != null) {
+                    return false;
+                }
+                commit(player, key, nowMillis);
+                return true;
+            }
+
+            /** 该玩家本会话已用次数。 */
+            public static int used(UUID player) {
+                return player == null ? 0 : USED.getOrDefault(player, 0);
+            }
+
+            /** 玩家退服/停机清理。 */
+            public static void forget(UUID player) {
+                if (player == null) {
+                    return;
+                }
+                USED.remove(player);
+                LAST_AT.keySet().removeIf(k -> k.startsWith(player + "|"));
+            }
+
+            /** 全量清理（停机）。 */
+            public static void clearAll() {
+                USED.clear();
+                LAST_AT.clear();
+            }
+
+            private static String bucket(UUID player, String key) {
+                return player + "|" + (key == null ? "" : key);
+            }
+        }
+
+        /**
+         * 按像素宽度折行（纯函数）：每个字符的宽度由调用方给出（面板传真实字体度量，测试传固定值）。
+         *
+         * <p>不按单词折行——危险区文案是中文，按字符折行才能保证"任何一行都不超过给定宽度"。
+         * 单个字符本身就超宽时独占一行（宁可溢出 1 个字符，也不把字符丢掉）。
+         *
+         * <p>面板与 {@code tools/MechanicDangerousTest} 用的是<b>同一个</b>函数，所以
+         * "320px 不溢出"是断言出来的，不是肉眼估的。
+         */
+        public static List<String> fitLines(String text, int maxWidth,
+                                            java.util.function.ToIntFunction<Character> glyphWidth) {
+            List<String> lines = new ArrayList<>();
+            if (text == null || text.isEmpty()) {
+                lines.add("");
+                return lines;
+            }
+            if (maxWidth <= 0 || glyphWidth == null) {
+                lines.add(text);
+                return lines;
+            }
+            StringBuilder line = new StringBuilder();
+            int width = 0;
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == '\n') {
+                    lines.add(line.toString());
+                    line.setLength(0);
+                    width = 0;
+                    continue;
+                }
+                int charWidth = Math.max(0, glyphWidth.applyAsInt(c));
+                if (line.length() > 0 && width + charWidth > maxWidth) {
+                    lines.add(line.toString());
+                    line.setLength(0);
+                    width = 0;
+                }
+                line.append(c);
+                width += charWidth;
+            }
+            lines.add(line.toString());
+            return lines;
+        }
     }
 }

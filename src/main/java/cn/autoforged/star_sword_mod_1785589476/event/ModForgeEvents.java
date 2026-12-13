@@ -1,6 +1,9 @@
 package cn.autoforged.star_sword_mod_1785589476.event;
 
 import cn.autoforged.star_sword_mod_1785589476.StarSwordMod;
+import cn.autoforged.star_sword_mod_1785589476.dispatch.ContainerSwap;
+import cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchEngine;
+import cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchPolicy;
 import cn.autoforged.star_sword_mod_1785589476.helper.*;
 import cn.autoforged.star_sword_mod_1785589476.hijack.PlayerDefense;
 import cn.autoforged.star_sword_mod_1785589476.hijack.ProtectedEntityWatchdog;
@@ -113,7 +116,106 @@ public class ModForgeEvents {
         boolean isShift = player.isShiftKeyDown();
         ModLog.attack("onAttackEntity 左键近战 → StarSwordAttack.ray", player, livingTarget,
                 "shift=" + isShift + " 目标血量=" + livingTarget.getHealth());
+        // 危险区：先记录「最近命中」（面板处置的唯一目标来源），再走潜行门/限频/处置。
+        // 放在 ray 之前：处置目标就是这一下命中的实体，不能等它被击杀/移除后再去读。
+        if (!(livingTarget instanceof Player)) {
+            AttackTargets.recordHit(player.getUUID(), livingTarget.getUUID(), livingTarget.getClass());
+        }
+        maybeDangerousDispatch((ServerPlayer) player, livingTarget, isShift);
         StarSwordAttack.ray((ServerLevel) player.level(), (ServerPlayer) player, livingTarget, isShift);
+    }
+
+    /**
+     * 危险区触发入口：面板开关 = 命令行的 {@code --confirm}，但触发判据一条都不少。
+     *
+     * <p>判据顺序（任何一条不满足都只记日志、不执行）：
+     * <ol>
+     *   <li>对应开关开着（<b>默认全关</b>；全关时这里 0 动作、0 日志）；</li>
+     *   <li>服务端二次校验权限（不能只靠客户端置灰）；</li>
+     *   <li><b>必须潜行攻击</b>——非潜行只记 {@code dispatch.auto.armed}（40t 限频）；</li>
+     *   <li>目标筛选：玩家 / 我方受保护实体 / 平台类 / 我方类 ⇒ {@code dispatch.auto.skip reason=…}；</li>
+     *   <li>限频：同玩家同类 30s 一次、每会话每玩家最多 {@code maxPerSession}（默认 3）次；</li>
+     *   <li>执行一律交给 {@link DispatchEngine#enqueueForEntity}（server 主线程 + 每 tick 预算，不另起路径）。</li>
+     * </ol>
+     */
+    private static void maybeDangerousDispatch(ServerPlayer player, LivingEntity target, boolean sneaking) {
+        boolean hollow = AttackOptions.dispatchHollow(player.getUUID());
+        boolean swap = AttackOptions.dispatchSwapContainer(player.getUUID());
+        if (!hollow && !swap) {
+            // 默认全关 = 0 动作、0 日志：连"armed"都不打，避免把正常攻击刷成危险区噪声。
+            return;
+        }
+        int actualOp = MechanicService.permissionLevel(player);
+        if (!DispatchPolicy.Danger.permitted(actualOp)) {
+            ModLog.attackThrottled("dispatch.danger.op:" + player.getUUID(), ModLog.TICK_INTERVAL,
+                    "dispatch.auto.skip reason=no-permission（服务端二次校验）", player, target,
+                    "需要=" + DispatchPolicy.Danger.opLevel() + " 实际=" + actualOp);
+            return;
+        }
+        if (!DispatchPolicy.Danger.mustSneak(sneaking)) {
+            ModLog.attackThrottled("dispatch.auto.armed:" + player.getUUID(),
+                    DispatchPolicy.Danger.ARMED_LOG_TICKS,
+                    "dispatch.auto.armed 已就绪：本次不是潜行攻击，不执行", player, target,
+                    "hollow=" + hollow + " swap=" + swap);
+            return;
+        }
+        String className = target.getClass().getName();
+        boolean protectedEntity = target instanceof Player protectedPlayer
+                && SwordGuard.isProtected(protectedPlayer);
+        String skip = DispatchPolicy.Danger.skipReason(className, target instanceof Player,
+                protectedEntity);
+        if (skip != null) {
+            ModLog.attack("dispatch.auto.skip reason=" + skip, player, target, "class=" + className);
+            return;
+        }
+        int maxPerSession = DispatchPolicy.Danger.maxPerSession();
+        long now = System.currentTimeMillis();
+        if (hollow) {
+            // 处置目标必须来自「最近命中」表：表里没有/不是这一下，就不动手。
+            // （记录在上来就做了，这里对不上通常意味着记录被退服清理或别的入口覆盖过。）
+            AttackTargets.Last recorded = AttackTargets.last(player.getUUID());
+            if (recorded == null || !recorded.targetId().equals(target.getUUID())) {
+                ModLog.attack("dispatch.auto.skip reason=stale-target", player, target,
+                        "class=" + className + " 记录=" + (recorded == null ? "none" : recorded.targetId()));
+                return;
+            }
+            String reject = DispatchPolicy.Danger.Budget.rejectReason(player.getUUID(), className,
+                    now, maxPerSession);
+            if (reject != null) {
+                ModLog.attack("dispatch.auto.skip reason=" + reject, player, target,
+                        "class=" + className + " 本会话已用="
+                                + DispatchPolicy.Danger.Budget.used(player.getUUID())
+                                + "/" + maxPerSession + " 窗口=" + DispatchPolicy.Danger.CLASS_WINDOW_MS + "ms");
+            } else {
+                int job = DispatchEngine.enqueueForEntity("attack-sneak", target, false);
+                if (job > 0) {
+                    DispatchPolicy.Danger.Budget.commit(player.getUUID(), className, now);
+                }
+            }
+        }
+        if (swap) {
+            String dimension = target.level() instanceof ServerLevel serverLevel
+                    ? serverLevel.dimension().location().toString() : "unknown";
+            String swapKey = "swap:" + dimension;
+            String reject = DispatchPolicy.Danger.Budget.rejectReason(player.getUUID(), swapKey,
+                    now, maxPerSession);
+            if (reject != null) {
+                ModLog.attack("dispatch.auto.skip reason=" + reject, player, target,
+                        "target=swapcontainer dimension=" + dimension);
+            } else {
+                DispatchPolicy.Danger.Budget.commit(player.getUUID(), swapKey, now);
+                if (target.level() instanceof ServerLevel serverLevel) {
+                    ContainerSwap.Result result = ContainerSwap.swapEntities(serverLevel);
+                    ModLog.attack("dangerous.swapcontainer 已执行", player, target,
+                            "dimension=" + dimension + " ok=" + (result.ok ? 1 : 0)
+                                    + " detail=" + result.detail
+                                    + "；共享结构，重启服务器恢复");
+                } else {
+                    ModLog.attack("dispatch.auto.skip reason=no-server-level", player, target,
+                            "dimension=" + dimension);
+                }
+            }
+        }
     }
 
     // [DEFENSE-MARK] 防御 / [REVIVE-MARK] 复活：[RESPAWN-MARK] 重生：取消玩家死亡并强制复活 + 传回死亡点。
@@ -831,6 +933,12 @@ public class ModForgeEvents {
             ChannelTrend.resetOwner(serverPlayer.getUUID());
             // 机制面板的写入限频表同样按 UUID 维护，退服时清掉，避免表只增不减。
             MechanicService.forget(serverPlayer.getUUID());
+            // 危险区：最近命中 / 会话限频都是会话级；玩家一走，"不豁免玩家"的放宽也必须立即收回
+            // （存档里的开关下次登录会由 MechanicPlayerState.syncFromNbt 重新应用）。
+            java.util.UUID leftId = serverPlayer.getUUID();
+            AttackTargets.forget(leftId);
+            DispatchPolicy.Danger.Budget.forget(leftId);
+            RemovalPolicy.setExemptDisabled(leftId, false);
         }
     }
 
@@ -866,6 +974,9 @@ public class ModForgeEvents {
         OutgoingChannelGuard.clearSnapshot();
         // B1/B3：dispatch 队列/已处置记录/加载期下发全部撤销；active.tsv 用 PID 门自动失效。
         cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchEngine.clear();
+        // 危险区：会话级放宽与会话限频随进程结束一并归零（重启即恢复默认，不需要额外开关）。
+        RemovalPolicy.clearExemptions();
+        DispatchPolicy.Danger.Budget.clearAll();
     }
 
     /**

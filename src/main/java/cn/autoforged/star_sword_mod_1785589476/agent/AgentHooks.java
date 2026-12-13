@@ -44,10 +44,25 @@ public final class AgentHooks {
     private static final java.util.concurrent.atomic.AtomicLong HOOK_CALLS =
             new java.util.concurrent.atomic.AtomicLong();
 
+    /**
+     * Server tick 心跳：由 mod 侧每个 server tick 调 {@link #noteServerTick()} 加一。
+     *
+     * <p>watchdog 用它区分"钩子没被调用"与"游戏根本没在跑"：只有 tick 在涨、钩子不涨才算
+     * STALLED。没有这个信号，专用服无人上线 / 玩家挂机时钩子本来就不会被调用，探针会把
+     * 空闲误判成篡改（每两个探针一次全量 retransform）。
+     *
+     * <p>它只是活动信号，<b>不能替代篡改检测</b>：真正被覆盖时 tick 照样在涨。
+     */
+    private static final java.util.concurrent.atomic.AtomicLong SERVER_TICKS =
+            new java.util.concurrent.atomic.AtomicLong();
+
     // ---- 失败可见性：agent 上报的运行状态（由 ../helper/AgentStatus 读取并展示）----
 
     private static final java.util.concurrent.atomic.AtomicLong TAMPER_COUNT =
             new java.util.concurrent.atomic.AtomicLong();
+
+    /** 最近一次 tamper 的原因名（TRANSFORMER_REMOVED / INJECTION_OVERWRITTEN），空 = 未上报。 */
+    private static volatile String lastTamperReason = "";
     private static final java.util.concurrent.atomic.AtomicLong LAST_TAMPER_AT =
             new java.util.concurrent.atomic.AtomicLong();
     private static final java.util.concurrent.atomic.AtomicLong REPLAY_COUNT =
@@ -111,10 +126,163 @@ public final class AgentHooks {
         return mode.isEmpty() || "BRIDGE".equals(mode);
     }
 
-    /** 由 agent 在检测到“钩子计数停滞”时调用（反射调用，跨类加载器）。 */
+    /** Server tick 心跳 +1；由已有的 {@code TickEvent.ServerTickEvent} 处理器每 tick 调用一次。 */
+    public static void noteServerTick() {
+        SERVER_TICKS.incrementAndGet();
+    }
+
+    /** Server tick 心跳读数；agent 的探针通过与 {@link #hookCallCount()} 一起反射读取。 */
+    public static long serverTickCount() {
+        return SERVER_TICKS.get();
+    }
+
+    /**
+     * S3′ 的只读事实：L0 当前判为 {@code SEMANTIC_REPLACED} 的项数。
+     *
+     * <p>这是"攻击事实"的另一半（另一半是 watchdog 的 tamper）。它只读
+     * {@code ContractProbe} 的最近一轮判定，不触发探测、不写任何状态；
+     * {@code ContractProbe} 尚未初始化/读取失败时返回 0（fail-open，绝不猜）。
+     */
+    public static int contractReplacedCount() {
+        try {
+            return cn.autoforged.star_sword_mod_1785589476.helper.ContractProbe.abnormalCount();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    // ---- L0 取证的"请求槽"（只读事实 / 心跳之外唯一新增的跨类加载器信号）----
+
+    /**
+     * 待取证的类名（一次只挂一个）；由模组侧在 L0 判定可疑时写入，agent 的探针线程取走。
+     *
+     * <p><b>为什么需要它</b>：取证用的是<b>现成</b>的 native 能力（{@code dumpdir} +
+     * {@code dumpclasses}，由 native 的 {@code ClassFileLoadHook} 把收到的字节落盘）。那个 hook
+     * 只在类被（重新）变换时才有机会落盘，所以 Java 侧只需要"请求一次 retransform"。
+     * 模组侧拿不到 {@code Instrumentation}（只有类枚举桥接），agent 侧才有，因此信号只能这样走。
+     *
+     * <p><b>它不是处置</b>：这里只登记"下一次 retransform 时顺便取证"。是否真的执行由 agent 的
+     * 加载期门（{@code WatchdogGate.repairGate}）决定；判定为可疑本身不会触发任何写回。
+     * <b>不新增 native 代码</b>，也不需要模组侧引用 agent 的类。
+     */
+    private static final java.util.concurrent.atomic.AtomicReference<String> CONTRACT_DUMP_TARGET =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    /** 请求对 {@code className} 做一次"取证用"的 retransform（同 tick 内只保留最后一个）。 */
+    public static void requestContractDump(String className) {
+        if (className == null || className.isBlank()) {
+            return;
+        }
+        CONTRACT_DUMP_TARGET.set(className.trim());
+    }
+
+    /** 取走并清空待取证的类名；没有请求时返回 {@code null}。由 agent 反射调用。 */
+    public static String consumeContractDumpTarget() {
+        return CONTRACT_DUMP_TARGET.getAndSet(null);
+    }
+
+    // ---- L2 执行通道（模组侧决定计划，agent 侧执行写回） ----
+
+    /**
+     * reclaim 能力读数：由 agent 在每次 reclaim 尝试/成功后上报。
+     *
+     * <p>默认（从未上报）按"能力可用、未到上限"处理：agent 的 {@code reclaimmax} 默认 3，
+     * 第一次尝试前并没有耗尽。dryrun 需要这个读数来展示 {@code eligible}，
+     * 不能因为"还没试过"就把所有计划标成 noReclaim。
+     */
+    private static volatile boolean reclaimInstalled;
+    private static volatile int reclaimTries;
+    private static volatile int reclaimMax = 3;
+    private static volatile boolean reclaimExhausted;
+
+    /** 待执行的 L2 回滚请求（一次一个；{@code class\0method\0desc\0sha12} 编码）。 */
+    private static final java.util.concurrent.atomic.AtomicReference<String> CONTRACT_L2_REQUEST =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    /** agent 上报 reclaim 状态。 */
+    public static void reportReclaimState(boolean installed, int tries, int max, boolean exhausted) {
+        reclaimInstalled = installed;
+        reclaimTries = Math.max(0, tries);
+        reclaimMax = Math.max(0, max);
+        reclaimExhausted = exhausted;
+    }
+
+    /** 当前是否有 reclaim 能力且未到上限。 */
+    public static boolean reclaimAvailable() {
+        if (reclaimExhausted) {
+            return false;
+        }
+        return reclaimInstalled || reclaimTries < reclaimMax;
+    }
+
+    /** 当前 reclaim 状态摘要（状态行用）。 */
+    public static String reclaimStatus() {
+        return "installed=" + reclaimInstalled + " tries=" + reclaimTries + "/" + reclaimMax
+                + (reclaimExhausted ? " exhausted" : "");
+    }
+
+    /** 模组侧请求一次 L2 回滚；返回请求 token（用于日志关联）。 */
+    public static String requestContractL2Rollback(String className, String method,
+                                                   String desc, String sha12) {
+        String token = Long.toHexString(System.nanoTime());
+        String request = token + "\0" + (className == null ? "" : className) + "\0"
+                + (method == null ? "" : method) + "\0" + (desc == null ? "" : desc) + "\0"
+                + (sha12 == null ? "" : sha12);
+        CONTRACT_L2_REQUEST.set(request);
+        return token;
+    }
+
+    /** 取走 L2 回滚请求；没有返回 {@code null}。由 agent 反射调用。 */
+    public static String consumeContractL2Rollback() {
+        return CONTRACT_L2_REQUEST.getAndSet(null);
+    }
+
+    /** 打回"没执行"的请求时用（例如 agent 没有 reclaim 能力）。 */
+    public static void clearContractL2Rollback() {
+        CONTRACT_L2_REQUEST.set(null);
+    }
+
+    /** agent 侧 L2 写回结果（"ok:<detail>" / "fail:<reason>"）；空串 = 没有新结果。 */
+    private static final java.util.concurrent.atomic.AtomicReference<String> CONTRACT_L2_RESULT =
+            new java.util.concurrent.atomic.AtomicReference<>("");
+
+    /** agent 上报一次 L2 写回结果。 */
+    public static void reportContractL2Applied(boolean ok, String detail) {
+        CONTRACT_L2_RESULT.set((ok ? "ok:" : "fail:")
+                + (detail == null ? "" : detail));
+    }
+
+    /** 取走并清空 L2 写回结果；没有返回空串。 */
+    public static String consumeContractL2Result() {
+        String value = CONTRACT_L2_RESULT.getAndSet("");
+        return value == null ? "" : value;
+    }
+
+    /**
+     * 由 agent 在检测到“钩子计数停滞”时调用（反射调用，跨类加载器）。
+     *
+     * <p>保留旧签名：新版 agent 会先尝试 {@code (long, String)}，老 mod 侧没有该重载时
+     * 自动退回这里，避免 {@code NoSuchMethodException} 让上报静默丢失。
+     */
     public static void reportTamper(long stalledRounds) {
+        reportTamper(stalledRounds, "");
+    }
+
+    /**
+     * 带“被摘”原因的上报（{@code TRANSFORMER_REMOVED} / {@code INJECTION_OVERWRITTEN}）。
+     *
+     * <p>原因字符串由 agent 侧给出，这里只存不改：本类必须能被 MC-BOOTSTRAP 层加载，
+     * 不引用任何 {@code net.minecraft*} / Forge 类型；展示交给 {@code AgentStatus}。
+     */
+    public static void reportTamper(long stalledRounds, String reason) {
         TAMPER_COUNT.incrementAndGet();
         LAST_TAMPER_AT.set(System.currentTimeMillis());
+        lastTamperReason = reason == null ? "" : reason.trim();
+    }
+
+    /** 最近一次 tamper 原因名；空串 = 未上报（老版本 agent）。 */
+    public static String lastTamperReason() {
+        return lastTamperReason;
     }
 
     /** 由 agent 在每轮重放结束后调用。 */
@@ -147,6 +315,18 @@ public final class AgentHooks {
 
     public static int lastReplayClasses() {
         return LAST_REPLAY_CLASSES.get();
+    }
+
+    /**
+     * 只读事实：关键方法体的静态指纹分量（供 {@code InvariantFacts.keyMethodBody()} 拼装）。
+     *
+     * <p>它必须是一个<b>普通方法</b>而不是 {@code static final} 常量：整类被"软空壳"
+     * （方法体换成默认返回）时，这里的返回值会变成 {@code null}，指纹随之变化；
+     * 编译期常量会被内联进调用方，反而检测不到。方法本身无副作用、不引用任何
+     * {@code net.minecraft*} / Forge 类型。
+     */
+    public static String keyMethodBodyStamp() {
+        return "getHealthBody/isDeadOrDying/v1";
     }
 
     private AgentHooks() {
@@ -350,6 +530,28 @@ public final class AgentHooks {
      */
     public static int declaredInjectionCount() {
         return declaredInjections;
+    }
+
+    /**
+     * agent 真正应用成功的注入条数（= {@code GuardTransformer.appliedKeys()} 的规模）；还没上报时返回 {@code -1}。
+     *
+     * <p>与 {@link #declaredInjectionCount()} 的区别是<b>两个不同的故障面</b>：
+     * <ul>
+     *   <li>{@code declared} 只数规则表长度：规则表被增删、或整表被清空时会变，但"某个类 transform 失败、
+     *       该类整批规则被剔除"它<b>看不出来</b>（长度不变）；</li>
+     *   <li>{@code applied} 数的是真的写进字节码的规则：单类降级（一次 retransform 失败 → 该类整批不进
+     *       {@code APPLIED}）、目标方法不存在、注入片段异常，都会让这个数字变小。</li>
+     * </ul>
+     *
+     * <p>这里读的是 {@link #reportInjectionState} 同步过来的快照（agent 侧就是
+     * {@code GuardTransformer.appliedKeys()} 的规模），因此本方法<b>只读</b>：不触发重放、不改变覆盖语义。
+     * 上报之前与 {@code declared} 一样返回 {@code -1}，避免把"还没上报"误判成"全部丢失"。
+     */
+    public static int appliedInjectionCount() {
+        if (declaredInjections < 0) {
+            return -1;
+        }
+        return agentInjections.size();
     }
 
     /** 一行对账摘要：声明 / 已应用 / 方法不存在 / 已剔除。 */
@@ -886,4 +1088,202 @@ public final class AgentHooks {
         }
         return 20.0F;
     }
+    // ================= exitblock bridge =================
+
+    /** exitblock 的命中/拦截计数（agent 改写后的调用点运行时进入这里）。 */
+    private static final java.util.concurrent.atomic.AtomicLong EXITBLOCK_HITS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong EXITBLOCK_BLOCKED =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.Set<String> EXITBLOCK_CLASSES =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.Map<String, Long> EXITBLOCK_LAST_LOG =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final long EXITBLOCK_LOG_INTERVAL_MILLIS = 60_000L;
+
+    /** 当前档位：off / log / block。系统属性是唯一事实来源，panic 立即生效。 */
+    private static String exitBlockMode() {
+        String raw;
+        try {
+            raw = System.getProperty("star_sword.exitblock", "log");
+        } catch (Throwable ignored) {
+            return "log";
+        }
+        if (raw == null || raw.isBlank()) {
+            return "log";
+        }
+        String value = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (value) {
+            case "off", "0", "false", "no", "disable", "disabled", "panic" -> "off";
+            case "block", "1", "true", "yes", "on", "enforce" -> "block";
+            default -> "log";
+        };
+    }
+
+    private static void exitBlockRecord(String owner, String method, String call,
+                                        int arg, boolean constArg) {
+        boolean block;
+        String mode = exitBlockMode();
+        if ("off".equals(mode)) {
+            return;
+        }
+        block = "block".equals(mode);
+        EXITBLOCK_HITS.incrementAndGet();
+        if (owner != null) {
+            EXITBLOCK_CLASSES.add(owner);
+        }
+        if (block) {
+            EXITBLOCK_BLOCKED.incrementAndGet();
+        }
+        long now = System.currentTimeMillis();
+        Long last = owner == null ? null : EXITBLOCK_LAST_LOG.get(owner);
+        if (last != null && now - last < EXITBLOCK_LOG_INTERVAL_MILLIS) {
+            return;
+        }
+        if (owner != null) {
+            EXITBLOCK_LAST_LOG.put(owner, now);
+        }
+        String kind = block ? "exitblock.blocked" : "exitblock.hit";
+        String line = "[ss-agent] " + kind + " class=" + owner + " method=" + method
+                + " call=" + call + " arg=" + (constArg ? "const" : "var")
+                + " value=" + arg;
+        System.out.println(line);
+        try {
+            ModLog.log(ModLog.DEFENSE, kind + " class=" + owner + " method=" + method
+                    + " call=" + call + " arg=" + (constArg ? "const" : "var")
+                    + " value=" + arg + (block ? "（已中和，未退出 JVM）" : "（只记录，仍执行原退出）"));
+        } catch (Throwable ignored) {
+            // 日志系统未初始化时只保留 stdout 那一行
+        }
+    }
+
+    /** System.exit 的桥接：log 档记录后照常退出；block 档记录后返回。 */
+    public static void onExit(int code, String owner, String method, String call,
+                              boolean constArg) {
+        if ("off".equals(exitBlockMode())) {
+            System.exit(code);
+            return;
+        }
+        exitBlockRecord(owner, method, call, code, constArg);
+        if ("block".equals(exitBlockMode())) {
+            return;
+        }
+        System.exit(code);
+    }
+
+    /** Runtime.halt 的桥接（INVOKEVIRTUAL，$0 是 Runtime 实例）。 */
+    public static void onHalt(Runtime runtime, int code, String owner, String method, String call,
+                              boolean constArg) {
+        if ("off".equals(exitBlockMode())) {
+            if (runtime != null) {
+                runtime.halt(code);
+            }
+            return;
+        }
+        exitBlockRecord(owner, method, call, code, constArg);
+        if ("block".equals(exitBlockMode())) {
+            // 关窗/退出路径上的 halt：不能只中和后返回（会让 GLFW 先销毁、服务器仍在 tick）。
+            // 接管成功 = 保存世界 + 停集成服务器 + 我方类正常退出；失败/超时一律 fail-open。
+            cn.autoforged.star_sword_mod_1785589476.client.ExitBlockTakeover.Result takeover =
+                    cn.autoforged.star_sword_mod_1785589476.client.ExitBlockTakeover
+                            .takeover(code, owner, method, call);
+            if (takeover.outcome()
+                    == cn.autoforged.star_sword_mod_1785589476.client.ExitBlockTakeover
+                    .Outcome.CLEAN) {
+                try {
+                    ModLog.log(ModLog.DEFENSE, takeover.logLine());
+                } catch (Throwable ignored) {
+                    // 日志系统未初始化时 stdout 已有同样的一行
+                }
+                // 世界已保存、服务器已停。立即由我方类正常退出：不能再返回原版 close()，
+                // 否则窗口先销毁、渲染线程还会再 tick 一帧，仍可能撞上 GLFW Native NPE。
+                try {
+                    System.out.println("[ss-agent] exitblock.takeover exit=System.exit(0)"
+                            + " source=own-class sync=1");
+                    System.exit(0);
+                } catch (Throwable exitFailure) {
+                    // SecurityManager 等极端情况：退化为延迟退出，至少保证进程最终离开。
+                    cn.autoforged.star_sword_mod_1785589476.client.ExitBlockTakeover
+                            .scheduleExitAfterClean(100L);
+                }
+                return;
+            }
+            if (takeover.outcome()
+                    == cn.autoforged.star_sword_mod_1785589476.client.ExitBlockTakeover
+                    .Outcome.FAILED) {
+                String failOpen = takeover.logLine() + " failOpen=1 call=" + call
+                        + " (放行原始 Runtime.halt，绝不停在半关闭)";
+                System.out.println("[ss-agent] " + failOpen);
+                try {
+                    ModLog.log(ModLog.DEFENSE, failOpen);
+                } catch (Throwable ignored) {
+                    // stdout 已记录
+                }
+                if (runtime != null) {
+                    runtime.halt(code);
+                } else {
+                    Runtime.getRuntime().halt(code);
+                }
+                return;
+            }
+            // 非退出路径：业务代码里的 halt 维持原行为（中和 + 日志）。
+            return;
+        }
+        if (runtime != null) {
+            runtime.halt(code);
+        }
+    }
+
+    /** ProcessHandle.destroy 的桥接：block 档返回 false（未销毁）。 */
+    public static boolean onDestroy(ProcessHandle handle, String owner, String method, String call,
+                                    boolean constArg) {
+        if ("off".equals(exitBlockMode())) {
+            return handle != null && handle.destroy();
+        }
+        exitBlockRecord(owner, method, call, 0, constArg);
+        if ("block".equals(exitBlockMode())) {
+            return false;
+        }
+        return handle != null && handle.destroy();
+    }
+
+    /** ProcessHandle.destroyForcibly 的桥接：block 档返回 false（未销毁）。 */
+    public static boolean onDestroyForcibly(ProcessHandle handle, String owner,
+            String method, String call, boolean constArg) {
+        if ("off".equals(exitBlockMode())) {
+            return handle != null && handle.destroyForcibly();
+        }
+        exitBlockRecord(owner, method, call, 0, constArg);
+        if ("block".equals(exitBlockMode())) {
+            return false;
+        }
+        return handle != null && handle.destroyForcibly();
+    }
+
+    /** 状态行：档位 + 运行时命中 + 改写/扫描计数。scan 档必须显示"零改写"。 */
+    public static String describeExitBlock() {
+        String rewritten;
+        String scannedSites;
+        String scannedClasses;
+        try {
+            rewritten = System.getProperty("star_sword.exitblock.rewritten", "0");
+            scannedSites = System.getProperty("star_sword.exitblock.scannedSites", "0");
+            scannedClasses = System.getProperty("star_sword.exitblock.scannedClasses", "");
+        } catch (Throwable ignored) {
+            rewritten = "?";
+            scannedSites = "?";
+            scannedClasses = "";
+        }
+        int scannedClassCount = scannedClasses.isEmpty() ? 0 : scannedClasses.split("\\|").length;
+        String mode = exitBlockMode();
+        if ("scan".equals(mode)) {
+            return "scan（只读：命中 " + scannedClassCount + " 类/" + scannedSites
+                    + " 个调用点，改写 0 类）";
+        }
+        return mode + "（运行时命中 " + EXITBLOCK_CLASSES.size() + " 类/"
+                + EXITBLOCK_HITS.get() + " 次，拦截 " + EXITBLOCK_BLOCKED.get()
+                + " 次，改写 " + rewritten + " 类）";
+    }
+
 }

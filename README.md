@@ -122,6 +122,22 @@ powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge
 | `dist/` | 发布产物（`.JAR` + `.sha256` + 版本表） |
 | `config/` | 机制配置 JSON 示例 |
 
+## 机制面板：危险区（默认全关）
+
+按 `M` 打开机制面板，**攻击**与**清场**两个标签页底部各有一小节「危险区」。三条都是玩家可操控的
+处置能力，语义与回退见 [`docs/mechanic-panel.md`](docs/mechanic-panel.md#危险区3-项默认全关--默认要-op)：
+
+| 开关 | 默认 | 后果 | 回退 |
+|---|---|---|---|
+| 攻击时打空目标类（方法层）`attack_dispatch_hollow` | 关（op≥2） | 对命中实体的运行时类 `redefine`：连带废掉该类所属模组的全部功能，只对本次进程生效 | 重启服务器 |
+| 攻击时重建目标所在容器 `attack_dispatch_swapcontainer` | 关（op≥2） | 替换目标所在维度的实体容器，共享结构、其它模组也受影响 | 重启服务器 |
+| 移除不豁免玩家 `attack_remove_including_players` | 关（op≥2） | 移除不再跳过玩家；对方可能卡死/掉线、与复活类模组冲突，不可撤销 | 关开关立即恢复；已移除的需重启/重进 |
+
+- 三条都必须**潜行攻击**才执行（非潜行只记 `dispatch.auto.armed`），同玩家同类 30s 一次、每会话最多 3 次；
+- 权限：`-Dstar_sword.mechanic.dangerousOpLevel`（默认 2，0 = 任意玩家）；非 OP 在面板里灰掉，悬停提示「需要管理员权限」；
+- 「移除不豁免玩家」**只放宽移除这一层**，血量/死亡/存在性恢复逻辑完全不动；
+- 面板开关等价于命令行的 `--confirm`，执行仍逐类日志并提示「如需恢复请重启服务器」。
+
 ## 文档
 
 - **总索引**：[`docs/README.md`](docs/README.md)（按「入口 / 手册 / 主题 / 归档」分类，带状态列）
@@ -157,6 +173,7 @@ powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge
 | L3 关闭路径（状态 + 不执行） | 27（带 MC classpath 28） | `javac -encoding UTF-8 -d build\tools-l3 -cp "build\classes\java\main;agent\build\classes\java\main" tools\L3GateTest.java` → `java -cp "build\tools-l3;build\classes\java\main;agent\build\classes\java\main" L3GateTest` |
 | L3 基线结构证据（为何不可行） | 11 | 同上编译 `tools\L3BaselineTest.java` → `java ... L3BaselineTest` |
 | Mixin 覆盖自检（登记缺口） | 109 | `javac -encoding UTF-8 -d build\tools-test tools\MixinCoverageTest.java` → `java -cp build\tools-test MixinCoverageTest`（任何 `tools\mc-client-verify.ps1` 启动前也会先跑它） |
+| 危险区（面板三条危险能力） | 111 | `javac -encoding UTF-8 -cp build\classes\java\main -d build\tools-test tools\MechanicDangerousTest.java` → `java -cp "build\tools-test;build\classes\java\main" MechanicDangerousTest` |
 
 完整清单与真机验收项见 [`docs/handover-jvmti-native.md`](docs/handover-jvmti-native.md) §1 与
 [`native/README.md`](native/README.md)。

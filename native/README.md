@@ -47,10 +47,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 原生库构建（本机工具链已装好，免安装）：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1"
-# → %LOCALAPPDATA%\native-toolchain\out\starsword_jvmti\starsword_jvmti.dll
-# 或：native\starsword_jvmti\build-win.ps1（MSVC） / build-linux.sh（gcc/clang）
+# MinGW 路线（本机；build-win.ps1 是 MSVC-only，找不到 cl.exe 会 exit 2，不代表没有工具链）
+powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1" ^
+  -BuildDir "<repo>\native\starsword_jvmti\build-snap"
+# → native\starsword_jvmti\build-snap\starsword_jvmti.dll
+# 校验：字符串里应能找到 applydump / applydumppoll / applydump.request（2026-12-12 起的 build-snap）
 ```
+
+> `build-win.ps1` 只走 MSVC，找不到 `cl.exe` 会以 exit 2 结束；本机请用上面的 MinGW 脚本。
+> 重建 `build-snap` 是任务 0（applied 取证 / L2 回滚）的前置：旧 DLL 不认 `applydump`。
 
 最近一次集成记录：[`build-integration-check.txt`](build-integration-check.txt)。
 
@@ -95,3 +100,10 @@ native/patch  （运行者提供 target spec → 生成补丁字节；仓库只�
 6. 补丁仅支持"返回常量"（boolean/int），Code 子属性（行号/局部变量表）会清空（语义不变，调试信息退化）；版本漂移由 spec/manifest 的 SHA-256 双匹配拒绝。
 7. attach 器同机多 JVM 时自动发现可能歧义，生产请显式 `--pid` 或更窄的 `--match`。
 8. 工具链与本工具都**不携带任何真实目标**：spec、baseline、patchdir 均由运行者本地生成与保管（`native/` 下只有中性示例与合成测试夹具）。
+9. **⑩ attachguard 的能力边界**（默认 `audit`，只审计不拒绝）：只 hook
+   `instrument.dll!Agent_OnAttach`（= 运行期 Java agent jar）。运行期 **native 库**
+   （`loadAgentPath`/`loadAgentLibrary`）由 AttachListener 直接对目标 DLL 调
+   `Agent_OnAttach`，**不经过**这个入口；**进程注入也挡不了**。详见
+   [`starsword_jvmti/README.md`](starsword_jvmti/README.md) 的"⑩ attachguard"一节。
+10. `native/minhook` 是 vendored 依赖（MinHook v1.3.4，只读、不改源码）：只借它的
+    trampoline 构建能力；它的启用/禁用/删除 hook API 会暂停全进程线程，本仓库**不调用**。

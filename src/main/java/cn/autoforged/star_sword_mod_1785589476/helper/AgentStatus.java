@@ -2,6 +2,7 @@ package cn.autoforged.star_sword_mod_1785589476.helper;
 
 import cn.autoforged.star_sword_mod_1785589476.agent.AgentHooks;
 import cn.autoforged.star_sword_mod_1785589476.agent.HybridChannelPolicy;
+import cn.autoforged.star_sword_mod_1785589476.agent.NativeChannel;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.ForeignChannelGuard;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthAuthority;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthDataItemInstaller;
@@ -78,6 +79,139 @@ public final class AgentStatus {
         NATIVE
     }
 
+    /**
+     * 进场方式（EntryMode）：我方方法层通道是<b>怎么</b>进来的。
+     *
+     * <p>为什么要单独一个维度：通道（{@link Channel}）回答"现在是 native 还是 java"，
+     * 进场方式回答"它是不是启动期就进来了"。⑩ 的 attach 守卫只拦运行期
+     * {@code Agent_OnAttach}，启动期走 {@code Agent_OnLoad}（此时守卫还不存在）——
+     * ⑩ 之后启动期是唯一可靠入口，所以这条事实必须能从 {@code /starsword agent status} 读到。
+     *
+     * <p>识别依据只用已有信息（不新增 JVMTI 调用）：
+     * <ul>
+     *   <li>agent 侧在 premain/agentmain 入口把自己的判断写进系统属性
+     *       {@value #PROP_AGENT_ENTRY}（{@code StarSwordAgent}）；</li>
+     *   <li>模组侧补充读 {@code RuntimeMXBean.getInputArguments()}，识别"只有
+     *       {@code -agentpath}、没有 java agent"的纯启动期 native 形态；</li>
+     *   <li>档 5 进程内自附加由 {@code PocAgentBootstrap} 显式上报。</li>
+     * </ul>
+     */
+    public enum EntryMode {
+        /** 启动期 {@code -agentpath}（或 premain 的 {@code nativeattach=}）：native 在应用类加载前就位。 */
+        STARTUP_AGENTPATH,
+        /** 启动期 {@code -javaagent}，未请求 native 早附加。 */
+        STARTUP_JAVAAGENT,
+        /** 运行期外部 helper attach（上一版默认路径）。 */
+        RUNTIME_ATTACH,
+        /** 档 5：游戏进程内 {@code VirtualMachine.attach(self)}（需要 {@code -Djdk.attach.allowAttachSelf=true}）。 */
+        SELF_ATTACH,
+        /** 无法判断（老版本 agent / 没拿到任何进场事实）。 */
+        UNKNOWN
+    }
+
+    /**
+     * agent 侧写入的进场事实（{@code StarSwordAgent} 在 init 成功后设置）。
+     * 值与 {@link EntryMode} 同名；{@code STARTUP_AGENTPATH}/{@code STARTUP_JAVAAGENT}/{@code RUNTIME_ATTACH}。
+     */
+    public static final String PROP_AGENT_ENTRY = "star_sword.agent.entry";
+
+    /** agent 侧写入的"已初始化完成"事实（模组侧据此补一次 {@code AgentHooks.reportAttached()}）。 */
+    public static final String PROP_AGENT_ATTACHED = "star_sword.agent.attached";
+
+    /** agent 侧写入的运行模式（BRIDGE / PROBE / GUARD / PATCH / NATIVE / RECLAIM）。 */
+    public static final String PROP_AGENT_MODE = "star_sword.agent.mode";
+
+    /**
+     * 方法层/通道的<b>结构化失效原因</b>（A4：不把"被挡"报成"没装"）。
+     *
+     * <p>老版本 agent 不上报原因时，{@link #reportChannel} 把原因记为
+     * {@link #UNKNOWN}，展示与退出码语义保持兼容；{@code /starsword agent status}
+     * 会输出 {@code 失败原因: <枚举>（<说明>）exit=<n>}，没有失败时该行省略。
+     */
+    public enum FailureReason {
+        /** 没有失败。 */
+        NONE("无失败"),
+        /** 找不到可附加的 agent jar（内嵌资源缺失，或显式路径不存在）。 */
+        NO_AGENT_JAR("未找到可附加的 agent jar（内嵌资源缺失或显式路径不存在）"),
+        /** attach helper 进程 / Java 运行时缺失。 */
+        HELPER_MISSING("attach helper 进程或 Java 运行时缺失"),
+        /**
+         * helper 在硬上限内没有返回，已被 {@code destroyForcibly} 清理。
+         *
+         * <p>与 {@link #LOAD_LIB_FAILED}/{@link #ATTACH_DENIED} 分开：这两种是 "attach 试过并失败"，
+         * 本项是 "attach 进程根本没给出结果"。分开后 {@code agent status} 能直接回答
+         * "是 helper 卡住还是 attach 被拒"，不会再把超时归进笼统的 UNKNOWN。
+         */
+        HELPER_TIMEOUT("attach helper 在硬上限内未返回（已强杀）"),
+        /** {@code jdk.attach} 缺失，或自附加被运行时禁止。 */
+        ATTACH_DENIED("jdk.attach 缺失或自附加被禁止"),
+        /** 原生库 / java agent 加载失败（含 Agent_OnAttach 返回非 0）。 */
+        LOAD_LIB_FAILED("原生库或 agent 加载失败"),
+        /** native 侧 {@code GetEnv} 失败 / helper exit=10：JVMTI 环境被拒绝或阻断。 */
+        BLOCKED_BY_JVMTI("JVMTI GetEnv 被拒绝或被外部阻断（native exit=10）"),
+        /** 没有原生库，或当前平台不支持 native 通道。 */
+        NATIVE_LIB_MISSING("未找到原生库或当前平台不支持 native 通道"),
+        /** 运行者显式指定的原生库路径不存在（与"搜不到"分开：这是明确的配置错误）。 */
+        NATIVE_LIB_NOT_FOUND("显式指定的原生库路径不存在"),
+        /** native 已就绪，但追加 Java 钩子（功能层注入）失败。 */
+        HOOKS_APPEND_FAILED("native 已就绪，但追加 Java 钩子失败"),
+        /** 我方 transformer 实例已不在 {@code Instrumentation} 列表里。 */
+        TRANSFORMER_REMOVED("我方 transformer 已不在 Instrumentation 列表中"),
+        /** 我方 transformer 还在，但注入被后续 transformer / redefine 覆盖。 */
+        INJECTION_OVERWRITTEN("我方注入被后续 transformer 或 redefine 覆盖"),
+        /**
+         * reclaim 达到上限（{@code reclaimmax}）后对手仍持续创建更晚的 JPLIS 环境。
+         *
+         * <p>语义：JVMTI 的 {@code ClassFileLoadHook} 按环境创建顺序回调，对手每次后附加都会
+         * 排到我方新环境之后；继续"再挂一个环境"不可赢，故停止 reclaim（只保留 retransform）。
+         */
+        RECLAIM_EXHAUSTED("对手环境持续晚于我方，链尾重挂达到上限仍不可赢"),
+        /**
+         * 我方关键类方法被改成默认返回（"软空壳"）。
+         *
+         * <p>由 {@link InvariantFacts#keyMethodBody()} 的首次采样基线比对得出：正常时是固定的
+         * {@code rawState=true;agentHooks=...}，整类被掏空后会变成 {@code false}/{@code null}。
+         * 与 {@code NOT_ATTACHED}（根本没附加、方法体没被动过）是两回事；这里只报状态，
+         * <b>不自动写回</b>（自动恢复留到后续评估）。
+         */
+        CLASS_SHELLED("我方关键类方法被改成默认返回（软空壳；agent 可能已附加）"),
+        /**
+         * L0 行为探针判定"共享契约的语义被替换"（例如 {@code getHealth} 返回常量、
+         * {@code hurt} 被无条件取消）。
+         *
+         * <p>与上面的"我方注入被摘"是<b>不同维度</b>：{@code INJECTION_OVERWRITTEN} 说的是
+         * "我们的调用点没了"，这里说的是"原版方法的语义变了"——后者可能发生在我们的调用点
+         * 还在的情况下（对手保留锚点、改行为）。<b>只上报，不处置</b>（处置是 ⑧ 的 L2）。
+         * 明细项见 {@code /starsword agent status} 的 {@code 契约异常:} 行。
+         */
+        SEMANTIC_REPLACED("共享契约语义被替换（L0 行为探针判定；只上报不处置）"),
+        /** 未分类失败：保留原始 exit 供排查，不假装成功。 */
+        UNKNOWN("未分类失败（保留原始 exit 供排查）");
+
+        private final String description;
+
+        FailureReason(String description) {
+            this.description = description;
+        }
+
+        /** 给 {@code /starsword agent status} 显示的一句中文说明。 */
+        public String description() {
+            return description;
+        }
+
+        /** 按名字解析；agent 侧只传字符串（跨类加载器），未知/空值回落 {@link #UNKNOWN}。 */
+        public static FailureReason byName(String name) {
+            if (name == null || name.isBlank()) {
+                return UNKNOWN;
+            }
+            try {
+                return valueOf(name.trim().toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                return UNKNOWN;
+            }
+        }
+    }
+
     /** 采样间隔（tick）。20 tick = 1 秒。 */
     private static final int SAMPLE_TICKS = 20;
 
@@ -111,6 +245,31 @@ public final class AgentStatus {
     /** 通道状态最后一次更新时间（毫秒）。 */
     private static volatile long channelAt;
 
+    /** 没有 exit 可报时的哨兵值。 */
+    public static final int NO_EXIT = Integer.MIN_VALUE;
+
+    /** 结构化失效原因；{@link FailureReason#NONE} = 没有失败。 */
+    private static volatile FailureReason failureReason = FailureReason.NONE;
+    /** 失效原因的补充说明（可空）。 */
+    private static volatile String failureDetail = "";
+    /** 失败时保留的原始 exit；{@link #NO_EXIT} = 没有 exit 可报。 */
+    private static volatile int failureExit = NO_EXIT;
+
+    /** 关键方法体指纹的首次采样基线；{@code null} = 还没采到有效值。 */
+    private static volatile String keyMethodBaseline;
+
+    /** 当前是否已判定为 CLASS_SHELLED（用于只上报一次、恢复时清因）。 */
+    private static volatile boolean classShelled;
+
+    /** 模组侧显式上报的进场方式（档 5 自附加 / 运行期 attach）；{@code null} = 还没上报。 */
+    private static volatile EntryMode reportedEntryMode;
+    /** 进场方式的补充说明（写日志/展示用）。 */
+    private static volatile String entryModeDetail = "";
+    /** 进场方式最后一次上报时间（毫秒）；0 = 还没上报。 */
+    private static volatile long entryModeAt;
+    /** 启动期进场识别缓存（{@code RuntimeMXBean} 的输入参数在进程生命周期内不变）。 */
+    private static volatile NativeChannel.StartupEntry startupEntryCache;
+
     private AgentStatus() {
     }
 
@@ -132,6 +291,15 @@ public final class AgentStatus {
         hooksActive = channel == Channel.JAVA;
         channelDetail = detail == null ? "" : detail;
         channelAt = System.currentTimeMillis();
+        // 通道成功就清掉旧失败；通道失败但调用方没给原因（老版本 agent）时记 UNKNOWN，
+        // 绝不显示成"没有失败"。结构化原因由紧随其后的 reportFailure 覆盖。
+        if (channel == Channel.NONE || channel == Channel.UNKNOWN) {
+            if (failureReason == FailureReason.NONE) {
+                failureReason = FailureReason.UNKNOWN;
+            }
+        } else {
+            clearFailure();
+        }
         if (channel == Channel.NATIVE) {
             // native-only 时 Java 钩子计数不适用：立刻进入 NATIVE_ACTIVE，不等玩家 tick。
             // （若随后 reportHooks(true) 把混合通道标记上，状态会切回 Java 钩子对账。）
@@ -147,6 +315,65 @@ public final class AgentStatus {
         }
         ModLog.log(ModLog.AGENT, "方法层通道 " + previous + " -> " + channel
                 + (channelDetail.isEmpty() ? "" : "（" + channelDetail + "）"));
+    }
+
+    /** 通道成功/恢复时清空失败原因；{@link #reportChannel} 与 CLASS_SHELLED 恢复共用。 */
+    private static void clearFailure() {
+        failureReason = FailureReason.NONE;
+        failureDetail = "";
+        failureExit = NO_EXIT;
+    }
+
+    /**
+     * 记录结构化失效原因（不改变通道/状态机；调用方通常先 {@link #reportChannel} 报通道）。
+     *
+     * <p>这样 agent 侧运行期上报的 tamper 原因（{@code TRANSFORMER_REMOVED} /
+     * {@code INJECTION_OVERWRITTEN}）也能复用同一份展示，而不会把一条正常的 native 通道
+     * 误改成"未附加"。
+     */
+    public static void reportFailure(FailureReason reason, String detail) {
+        reportFailure(reason, detail, NO_EXIT);
+    }
+
+    /** 同 {@link #reportFailure(FailureReason, String)}，并保留 helper 的原始 exit。 */
+    public static void reportFailure(FailureReason reason, String detail, int exit) {
+        FailureReason next = reason == null || reason == FailureReason.NONE
+                ? FailureReason.UNKNOWN : reason;
+        failureReason = next;
+        failureDetail = detail == null ? "" : detail;
+        failureExit = exit;
+        ModLog.log(ModLog.AGENT, "方法层失败原因 -> " + next
+                + (exit == NO_EXIT ? "" : " exit=" + exit)
+                + (failureDetail.isEmpty() ? "" : "：" + failureDetail));
+    }
+
+    /** 当前记录的结构化失效原因；没有失败时为 {@link FailureReason#NONE}。 */
+    public static FailureReason failureReason() {
+        FailureReason recorded = failureReason;
+        if (recorded != FailureReason.NONE) {
+            return recorded;
+        }
+        // agent 运行期上报的 tamper 原因只到 AgentHooks（不反向依赖本类），这里按名字合并。
+        String tamperReason = AgentHooks.lastTamperReason();
+        if (!tamperReason.isBlank()) {
+            return FailureReason.byName(tamperReason);
+        }
+        // L0 行为探针：语义被替换是独立维度（注入可能还在），因此单独占一个原因名。
+        // 只上报，不处置；明细项见 describe() 的“契约异常:”行。
+        if (ContractProbe.abnormalCount() > 0) {
+            return FailureReason.SEMANTIC_REPLACED;
+        }
+        return FailureReason.NONE;
+    }
+
+    /** 失效原因明细（可能为空）。 */
+    public static String failureDetail() {
+        return failureDetail;
+    }
+
+    /** 失败时保留的原始 exit；没有时为 {@link #NO_EXIT}。 */
+    public static int failureExit() {
+        return failureExit;
     }
 
     /**
@@ -185,6 +412,67 @@ public final class AgentStatus {
         return channel == Channel.NATIVE && hooksActive;
     }
 
+    /**
+     * 由 {@code PocAgentBootstrap} 上报进场方式（档 5 自附加 / 运行期 attach / 启动期）。
+     *
+     * <p>启动期事实优先于运行期上报：premain 跑在模组类加载之前，若同时存在启动期
+     * {@code -agentpath} 和模组自己的 helper attach，真实进场方式仍是启动期。
+     */
+    public static void reportEntryMode(EntryMode mode, String detail) {
+        if (mode == null) {
+            return;
+        }
+        EntryMode previous = reportedEntryMode;
+        reportedEntryMode = mode;
+        entryModeDetail = detail == null ? "" : detail;
+        entryModeAt = System.currentTimeMillis();
+        if (previous != mode) {
+            ModLog.log(ModLog.AGENT, "进场方式 -> " + mode
+                    + (entryModeDetail.isEmpty() ? "" : "（" + entryModeDetail + "）"));
+        }
+    }
+
+    /**
+     * 当前进场方式（{@link EntryMode}）。只读已有事实，不发起任何 attach / JVMTI 调用。
+     *
+     * <p>优先级：启动期（agent 属性 / JVM 启动参数）&gt; 模组侧显式上报（自附加 / 运行期）
+     * &gt; agent 的 agentmain 属性 &gt; {@link EntryMode#UNKNOWN}。
+     */
+    public static EntryMode entryMode() {
+        String property = System.getProperty(PROP_AGENT_ENTRY, "").trim()
+                .toUpperCase(java.util.Locale.ROOT);
+        NativeChannel.StartupEntry startup = startupEntry();
+        if ("STARTUP_AGENTPATH".equals(property) || startup.nativeAgentpath) {
+            return EntryMode.STARTUP_AGENTPATH;
+        }
+        if ("STARTUP_JAVAAGENT".equals(property) || startup.javaAgent) {
+            return EntryMode.STARTUP_JAVAAGENT;
+        }
+        EntryMode explicit = reportedEntryMode;
+        if (explicit == EntryMode.SELF_ATTACH || explicit == EntryMode.RUNTIME_ATTACH) {
+            return explicit;
+        }
+        if ("RUNTIME_ATTACH".equals(property)) {
+            return EntryMode.RUNTIME_ATTACH;
+        }
+        return explicit == null ? EntryMode.UNKNOWN : explicit;
+    }
+
+    /** 进场方式的补充说明（可能为空）。 */
+    public static String entryModeDetail() {
+        return entryModeDetail;
+    }
+
+    /** 启动期进场识别：JVM 启动参数在进程内不变，只读一次。 */
+    private static NativeChannel.StartupEntry startupEntry() {
+        NativeChannel.StartupEntry cached = startupEntryCache;
+        if (cached == null) {
+            cached = NativeChannel.startupEntry();
+            startupEntryCache = cached;
+        }
+        return cached;
+    }
+
     /** 当前方法层通道。 */
     public static Channel channel() {
         return channel;
@@ -215,6 +503,9 @@ public final class AgentStatus {
             return;
         }
         lastSampleTick = tick;
+
+        // 通道健康：复用这 1 秒降采样时机，不新增 tick 回调。只读事实、只报状态，不自动修。
+        sampleKeyMethodBody();
 
         // native-only（仅反腐蚀）：方法层由原生 agent 接管，Java 侧钩子计数不适用（不注入 Java 字节码，
         // 钩子自然不会涨）。这条分支必须在"未附加"判定之前，否则会把正常工作的 native 通道
@@ -265,6 +556,46 @@ public final class AgentStatus {
         }
     }
 
+    /**
+     * 通道健康采样：首次拿到 {@link InvariantFacts#keyMethodBody()} 记为基线，之后每次比较。
+     *
+     * <p>不一致 → {@link FailureReason#CLASS_SHELLED}（"方法体被掏空"）；恢复一致 → 清回
+     * {@link FailureReason#NONE}。{@code "na"} 表示此刻无法判定（类未加载/反射失败），
+     * 既不当基线、也不当漂移，避免把"还没准备好"误报成"被掏空"。
+     *
+     * <p>只报状态，不写回、不重挂：自动修复留到后续评估。
+     */
+    private static void sampleKeyMethodBody() {
+        String current;
+        try {
+            current = InvariantFacts.keyMethodBody();
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (current == null || "na".equals(current)) {
+            return;
+        }
+        String baseline = keyMethodBaseline;
+        if (baseline == null) {
+            keyMethodBaseline = current;
+            ModLog.log(ModLog.AGENT, "通道健康基线: keyMethodBody=" + current);
+            return;
+        }
+        if (!baseline.equals(current)) {
+            if (!classShelled) {
+                classShelled = true;
+                reportFailure(FailureReason.CLASS_SHELLED,
+                        "keyMethodBody 基线=" + baseline + " 当前=" + current);
+            }
+        } else if (classShelled) {
+            classShelled = false;
+            if (failureReason == FailureReason.CLASS_SHELLED) {
+                clearFailure();
+            }
+            ModLog.log(ModLog.AGENT, "通道健康恢复: keyMethodBody 回到基线 " + baseline);
+        }
+    }
+
     private static void transition(State next, ServerPlayer player) {
         State previous = state;
         if (previous == next) {
@@ -305,14 +636,115 @@ public final class AgentStatus {
     /** {@code /starsword agent status} 里最多列出的失败条数。 */
     private static final int MAX_FAILURES_SHOWN = 8;
 
-    /** {@code /starsword agent status} 的多行输出。 */
+    /**
+     * 状态命令的<b>硬预算</b>：2s。
+     *
+     * <p>2026-12-12 真机：agent 被禁用时 {@code /starsword agent status} 可能 &gt;60s。原因不是
+     * 某一行算得慢，而是快照里混进了"可能永远不返回"的读取（agent 侧文件、桥、日志尾）。
+     * 现在整段 build 在独立的 daemon 线程上跑，调用方最多等 {@value #STATUS_BUDGET_MS}ms；
+     * 超时就用上一次成功快照（或最小安全快照）+ {@code stale=1}，绝不把 RCON/主线程挂住。
+     */
+    static final long STATUS_BUDGET_MS = 2_000L;
+
+    /** 上一次成功构建的快照；超时时原样返回（只打 stale 标记，不改数值）。 */
+    private static volatile List<String> cachedStatus;
+    private static volatile long cachedStatusAt;
+
+    /** {@code /starsword agent status} 的多行输出（2s 硬预算；超时返回缓存 + stale=1）。 */
     // [DEFENSE-MARK] 诊断：状态快照。
     public static List<String> describe() {
+        return describe(AgentStatus::buildStatusLines, STATUS_BUDGET_MS);
+    }
+
+    /**
+     * 带预算与缓存的状态快照（公开给离线反向验证：传入一个"永不返回"的 supplier 即可）。
+     *
+     * @param work     真正构建快照的读取；允许阻塞，但只会在 daemon 线程上阻塞
+     * @param budgetMs 调用方最多等待多久
+     */
+    public static List<String> describe(java.util.function.Supplier<List<String>> work, long budgetMs) {
+        DeathTrapPolicy.StatusBudget.Result result = DeathTrapPolicy.StatusBudget.run(budgetMs, work);
+        if (!result.timedOut() && result.lines() != null && !result.lines().isEmpty()) {
+            List<String> fresh = List.copyOf(result.lines());
+            cachedStatus = fresh;
+            cachedStatusAt = System.currentTimeMillis();
+            return fresh;
+        }
+        List<String> base = cachedStatus;
+        boolean fromCache = base != null;
+        if (!fromCache) {
+            base = minimalStatusLines();
+        }
+        return markStale(base, result.timedOut() ? "timeout" : "error",
+                result.tookMs(), fromCache);
+    }
+
+    /**
+     * 最小安全快照：只读 volatile 字段 / 系统属性，<b>不碰文件、不碰 agent 桥</b>。
+     * 首轮就超时（还没有缓存）时用它保证 {@code deathtrap:} 与失败原因仍然先出现。
+     */
+    private static List<String> minimalStatusLines() {
+        List<String> lines = new ArrayList<>();
+        lines.add("方法层通道: " + channelLabel()
+                + (channelDetail.isEmpty() ? "" : "（" + channelDetail + "）"));
+        EntryMode entry = reportedEntryMode == null ? EntryMode.UNKNOWN : reportedEntryMode;
+        lines.add("进场方式: " + entry + (entryModeDetail.isEmpty() ? "" : "（" + entryModeDetail + "）"));
+        lines.add("deathtrap: " + DeathTrapStats.describe()
+                + " accel=" + deathTrapAccelState());
+        // 直接读 volatile 字段，不调用 failureReason()：后者会摸 AgentHooks / ContractProbe，
+        // 那些桥在"一侧永不返回"的场景里正是可能阻塞的来源。最小快照只做无阻塞读取。
+        FailureReason reason = failureReason;
+        if (reason != FailureReason.NONE) {
+            lines.add("失败原因: " + reason + "（" + reason.description() + "）exit="
+                    + (failureExit == NO_EXIT ? "-" : String.valueOf(failureExit)));
+            if (!failureDetail.isEmpty()) {
+                lines.add("  - 明细: " + failureDetail);
+            }
+        }
+        lines.add("方法层防御状态: " + effectiveState());
+        lines.add("数据层防御: 写侧闸门 / 观察者广播 / 发包过滤 仍生效");
+        // L3 不实现（C）：状态行必须在最小快照里也可见，且不提供任何操作入口。
+        lines.add(L3Availability.describe());
+        return lines;
+    }
+
+    /** 在 {@code deathtrap:} 行就地追加 {@code stale=1}（RCON 单包截断时也能看到）。 */
+    private static List<String> markStale(List<String> lines, String why, long tookMs,
+                                          boolean fromCache) {
+        long ageMs = cachedStatusAt <= 0 ? -1L
+                : Math.max(0L, System.currentTimeMillis() - cachedStatusAt);
+        return DeathTrapPolicy.StatusBudget.markStale(lines, why, tookMs, ageMs,
+                fromCache, STATUS_BUDGET_MS);
+    }
+
+    /** 真正构建快照（可能阻塞；只允许从 {@link #describe()} 的 daemon 线程进入）。 */
+    private static List<String> buildStatusLines() {
         List<String> lines = new ArrayList<>();
         State effective = effectiveState();
         lines.add("方法层通道: " + channelLabel()
                 + (channelDetail.isEmpty() ? "" : "（" + channelDetail + "）")
                 + (channelAt > 0 ? " @ " + format(channelAt) : ""));
+        EntryMode entry = entryMode();
+        lines.add("进场方式: " + entry
+                + (entryModeDetail.isEmpty() ? "" : "（" + entryModeDetail + "）")
+                + (entryModeAt > 0 ? " @ " + format(entryModeAt) : ""));
+        // 放在最前面：RCON 状态输出可能被单包截断，这一行必须稳定可见。
+        lines.add("deathtrap: " + DeathTrapStats.describe()
+                + " accel=" + deathTrapAccelState());
+        if (entry == EntryMode.RUNTIME_ATTACH) {
+            // ⑩（attach 守卫）只会拦运行期 Agent_OnAttach；启动期走 Agent_OnLoad，守卫还不存在。
+            lines.add("  建议改为启动期（见 docs/jvmti-native.md §5.10「让启动期生效（推荐）」），不影响当前功能");
+        }
+        FailureReason reason = failureReason();
+        if (reason != FailureReason.NONE) {
+            String exit = failureExit == NO_EXIT ? "-" : String.valueOf(failureExit);
+            lines.add("失败原因: " + reason + "（" + reason.description() + "）exit=" + exit);
+            String detail = failureDetail.isEmpty() && failureReason == FailureReason.NONE
+                    ? "agent 自愈检测上报" : failureDetail;
+            if (!detail.isEmpty()) {
+                lines.add("  - 明细: " + detail);
+            }
+        }
         String stateHint = effective == State.NATIVE_ACTIVE
                 ? "（native 通道；Java 钩子计数不适用）"
                 : (hybrid() ? "（hybrid：native 反腐蚀 + Java 钩子）" : "");
@@ -349,6 +781,25 @@ public final class AgentStatus {
         lines.add("逐钩子存活: " + HookLiveness.describe());
         lines.add("实体完整性: " + EntityIntegrityProbe.describe());
         lines.add("存在性权威: " + ExistenceAuthority.describe());
+        // L0（默认开、只观测）：白名单全量行为探针 + 可疑时的字节取证。
+        lines.add("契约探针(L0): " + ContractProbe.describe());
+        String contractAbnormal = ContractProbe.describeAbnormal();
+        if (!contractAbnormal.isEmpty()) {
+            lines.add("契约异常: " + contractAbnormal
+                    + "（只上报，不处置；处置属于 L2）");
+        }
+        lines.add("契约取证(L0): " + ContractProbeDump.describe());
+        // L3 不实现（C）：只报不可用原因，不显示开关、不提供入口。
+        lines.add(L3Availability.describe());
+        lines.add("exitblock: " + AgentHooks.describeExitBlock());
+        lines.add("attachguard: " + describeAttachGuard());
+        // ⓪ 启动完整性：只读、只看"快照时已存在"的 UNKNOWN；不隔离、不阻断 L0/L1/L2。
+        lines.add("启动完整性: " + describeStartupIntegrity());
+        lines.add("s3: " + describeS3());
+        lines.add("闭环指标: " + describeClosureMetrics()
+                + "（进程内计数器；不解析日志文件）");
+        // L1 的补洞观测点：名册自洽（PlayerList × 存在性权威），复用既有账本，不新增体系。
+        lines.add("L1 名册自洽: " + ContractProbe.rosterStatus());
         lines.add("Native字段闸门: " + NativeFieldGuard.describe());
         lines.add("Native冗余触发: " + NativeTickBridge.describe());
         lines.add("防移除链: 统一分型="
@@ -415,6 +866,215 @@ public final class AgentStatus {
         }
         return "血量=" + health + " 吸收=" + absorption
                 + "（运行态；随其它模组定义的同步项数量变化，不是原版常量）";
+    }
+
+    /**
+     * ⑩ attachguard 状态行：档位 + native 是否真的武装 + <b>覆盖边界</b>。
+     *
+     * <p>覆盖边界必须写在用户可见处：本守卫只覆盖 <b>Java agent 入口</b>
+     * （{@code instrument.dll!Agent_OnAttach}）。启动期 {@code -agentpath}、运行期
+     * {@code loadAgentPath}/{@code loadAgentLibrary}、以及进程注入都<b>不</b>经过这个入口，
+     * 不能被当成"防 native 注入"。
+     *
+     * <p>{@code trusted=} 是本次启动 trust.jsonl 的可用条目数（运营 allowlist），
+     * 不是密码学证明，也不改变 Phase A 的 audit 行为。
+     */
+    public static String describeAttachGuard() {
+        String base = describeAttachGuardBase();
+        long trusted = 0L;
+        try {
+            trusted = Long.parseLong(System.getProperty(
+                    "star_sword.attachguard.trusted", "0"));
+        } catch (Throwable ignored) {
+            trusted = 0L;
+        }
+        String selfCheck = "unknown";
+        try {
+            String raw = System.getProperty("star_sword.attachguard.selfcheck");
+            if (raw != null && !raw.isBlank()) {
+                selfCheck = raw.trim();
+            }
+        } catch (Throwable ignored) {
+            selfCheck = "unknown";
+        }
+        return base
+                + " (" + "covers=java-agent only; native loadAgentPath/-agentpath NOT covered" + ")"
+                + "; trusted=" + trusted
+                + "; selfcheck=" + selfCheck;
+    }
+
+    private static String describeAttachGuardBase() {
+        String mode;
+        try {
+            mode = System.getProperty("star_sword.attachguard", "audit");
+        } catch (Throwable ignored) {
+            mode = "audit";
+        }
+        if (mode == null || mode.isBlank()) {
+            mode = "audit";
+        }
+        mode = mode.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("off".equals(mode)) {
+            return "off（panic：不装 hook）";
+        }
+        try {
+            String path = System.getProperty("star_sword.attachguard.status");
+            if (path == null || path.isBlank()) {
+                String nativeOptions = System.getProperty("star_sword.native.options");
+                if (nativeOptions != null && !nativeOptions.isBlank()) {
+                    for (String segment : nativeOptions.split("[,;]")) {
+                        String trimmed = segment.trim();
+                        if (!trimmed.regionMatches(true, 0, "log=", 0, 4)) {
+                            continue;
+                        }
+                        String logPath = trimmed.substring(4).trim();
+                        int slash = Math.max(logPath.lastIndexOf('/'), logPath.lastIndexOf('\\'));
+                        if (slash >= 0) {
+                            path = logPath.substring(0, slash + 1) + "attachguard.status";
+                        }
+                        break;
+                    }
+                }
+            }
+            if (path == null || path.isBlank()) {
+                // 启动期 -agentpath 的 native options 在命令行里，系统属性看不到；
+                // native 的默认状态文件是 <工作目录>/logs/attachguard.status。
+                java.nio.file.Path fallback = java.nio.file.Path.of(
+                        System.getProperty("user.dir", "."), "logs", "attachguard.status");
+                if (java.nio.file.Files.isRegularFile(fallback)) {
+                    path = fallback.toString();
+                }
+            }
+            if (path == null || path.isBlank()) {
+                return mode + "（native 状态未知：未加载 native 或未传 attachguardstatus）";
+            }
+            java.nio.file.Path file = java.nio.file.Path.of(path);
+            if (!java.nio.file.Files.isRegularFile(file)) {
+                return mode + "（native 状态未知：未找到 " + path + "）";
+            }
+            String line = java.nio.file.Files.readString(file,
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("mode=(\\w+)\\s+(?:request=(\\w+)\\s+)?armed=(\\d+)\\s+reason=(\\S+)")
+                    .matcher(line);
+            if (matcher.find()) {
+                String nativeMode = matcher.group(1);
+                String request = matcher.group(2) == null ? nativeMode : matcher.group(2);
+                String reason = matcher.group(4);
+                if ("1".equals(matcher.group(3))) {
+                    if ("block".equals(request) && !"block".equals(nativeMode)) {
+                        return "block requested -> " + nativeMode + " " + reason;
+                    }
+                    if (nativeMode.equals(mode)) {
+                        return mode + " armed";
+                    }
+                    return mode + "（native mode=" + nativeMode + " reason=" + reason + "）";
+                }
+                return mode + " unavailable(" + reason + ")";
+            }
+            return mode + "（状态文件格式未识别：" + line + "）";
+        } catch (Throwable t) {
+            return mode + "（状态读取失败：" + t.getClass().getSimpleName() + "）";
+        }
+    }
+
+    /**
+     * ⓪ 启动完整性状态：只读 agent 发布的系统属性，不解析日志、不做二次判定。
+     *
+     * <p>"洁净"只表示<b>快照时</b>没有 UNKNOWN transformer 来源；快照之后新增的未知来源
+     * 不在本判定的范围（归 S3′ 的差分管）。
+     */
+    private static String describeStartupIntegrity() {
+        String verdict = prop("star_sword.startupintegrity.verdict", "UNKNOWN");
+        String unknown = prop("star_sword.startupintegrity.unknown", "0");
+        String manifest = prop("star_sword.manifest.done", "0");
+        String jars = prop("star_sword.manifest.jars", "0");
+        String mode = prop("star_sword.startupintegrity.mode", "observe");
+        String manifestText = ("1".equals(manifest) ? "done" : "pending") + " jars=" + jars;
+        if ("CLEAN".equals(verdict)) {
+            return "洁净（unknownAtSnapshot=" + unknown + ", manifest=" + manifestText + "）";
+        }
+        if ("UNCLEAN".equals(verdict)) {
+            return "不洁净启动（unknownAtSnapshot=" + unknown + ", mode=" + mode
+                    + ", baseline-may-be-polluted, L0/L1/L2=on）";
+        }
+        String attribution = prop("star_sword.startupintegrity.attribution", "unavailable");
+        return "未知（attribution=" + attribution + ", fail-open, L0/L1/L2=on）";
+    }
+
+    /**
+     * S3′ 状态：档位 + 窗口数 + 最近一次候选集摘要 + 关键计数。
+     *
+     * <p>四档 {@code off|dryrun|audit|enforce}，默认 <b>dryrun</b>。{@code off} 是 panic：
+     * agent 下一 tick 会还原窗口内所有补丁。不洁净启动时显示 {@code unavailable(...)}，
+     * L0/L1/L2 照常。
+     */
+    /** 死亡页防御分层：保证层默认开、加速器默认关，一行说清。 */
+    private static String deathTrapAccelState() {
+        String value = System.getProperty("star_sword.deathtrap.accel", "on");
+        boolean off = "off".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value) || "0".equals(value);
+        if (!DeathTrapPolicy.enabled()) {
+            return "off(guarantee disabled)";
+        }
+        return (off ? "off" : "on(spec-gated)") + " guarantee=on panic="
+                + (DeathTrapPolicy.panicEnabled() ? "on" : "off");
+    }
+
+    /**
+     * L3 状态行：<b>不实现（C 方案）</b>。
+     *
+     * <p>固定为 {@code l3: unavailable(reason=no-baseline)}；不读配置、不读系统属性、
+     * 不暴露任何操作入口。原因与证据见 {@code docs/l3-decision.md}。
+     */
+    public static String describeL3() {
+        return L3Availability.describe();
+    }
+
+    private static String describeS3() {        String state = prop("star_sword.s3.state", "");
+        String mode = prop("star_sword.s3.mode", "");
+        String summary = prop("star_sword.s3.summary", "");
+        if (!state.isBlank()) {
+            StringBuilder out = new StringBuilder();
+            if (!mode.isBlank()) {
+                out.append("mode=").append(mode).append(' ');
+            }
+            out.append(state);
+            if (state.startsWith("unavailable")) {
+                out.append("（不洁净/归属不可用只影响 S3′；L0/L1/L2 照常）");
+            } else if ("dryrun".equals(mode)) {
+                out.append("（默认 dryrun：只记录\"将会隔离谁\"，零补丁；enforce 需显式开启）");
+            }
+            return out.toString();
+        }
+        String startup = prop("star_sword.startupintegrity.s3", "");
+        if (startup.isBlank()) {
+            return "unknown（agent 未上报 S3′ 状态；默认 dryrun）";
+        }
+        return startup + "（agent 未上报 s3.state；默认 dryrun）";
+    }
+
+    /** 闭环指标：与 agent 的 MetricsLog 同名同源（系统属性），不读 metrics.jsonl。 */
+    private static String describeClosureMetrics() {
+        String[] names = {"s3.isolation", "s3.readd", "s3.restore", "s3.flapping",
+                "s3.effective", "l2.rollback", "l2.effective", "reclaim.call"};
+        StringBuilder out = new StringBuilder();
+        for (String name : names) {
+            if (out.length() > 0) {
+                out.append(' ');
+            }
+            out.append(name).append('=')
+                    .append(prop("star_sword.metrics." + name, "0"));
+        }
+        return out.toString();
+    }
+
+    private static String prop(String key, String fallback) {
+        try {
+            String value = System.getProperty(key);
+            return value == null || value.isBlank() ? fallback : value;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
     }
 
     private static String format(long epochMillis) {
