@@ -14,27 +14,90 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 只改"用哪个 RenderType 画"的模型包装器。
+ * 星辉剑的宇宙着色模型包装器。
  *
- * <p>四边形、变换、粒子图标全部原样透传；唯一的改动是 {@link #getRenderTypes}：
- * 把原版那个 {@code entity_translucent} 换成 {@link CosmicRenderTypes}。
- * 这样剑的模型和 display 变换完全不受影响——坏了也只是"颜色不对"，不会变成空手。
- *
- * <p>没实现的那些 Forge 扩展方法会走接口默认实现，对物品模型没有影响。
+ * <p>1.20.1 的 {@code ItemRenderer} 在渲染时要求 {@code getOverrides()} /
+ * {@code getTransforms()} 非 null。这里在烘焙期取一次快照；快照为 null 时先试原版常量，
+ * 再退到原版 missing model 的实例，保证这两个方法不返回 null。
  */
 public final class CosmicModel implements BakedModel {
 
     private final BakedModel delegate;
+    private final ItemOverrides overridesSnapshot;
+    private final ItemTransforms transformsSnapshot;
 
     public CosmicModel(BakedModel delegate) {
         this.delegate = delegate;
+        this.overridesSnapshot = snapshotOverrides(delegate);
+        this.transformsSnapshot = snapshotTransforms(delegate);
+        if (Boolean.getBoolean("star_sword.diag.model")) {
+            try {
+                System.out.println("[ss-diag] wrap snapshotOverrides_null="
+                        + (overridesSnapshot == null)
+                        + " snapshotTransforms_null=" + (transformsSnapshot == null)
+                        + " src=" + CosmicModel.class.getProtectionDomain().getCodeSource());
+            } catch (Throwable ignored) {
+                // 诊断本身绝不抛
+            }
+        }
+    }
+
+    private static ItemOverrides fallbackOverrides() {
+        ItemOverrides vendor = ItemOverrides.EMPTY;
+        if (vendor != null) {
+            return vendor;
+        }
+        try {
+            return net.minecraft.client.Minecraft.getInstance().getModelManager()
+                    .getMissingModel().getOverrides();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static ItemTransforms fallbackTransforms() {
+        ItemTransforms vendor = ItemTransforms.NO_TRANSFORMS;
+        if (vendor != null) {
+            return vendor;
+        }
+        try {
+            return net.minecraft.client.Minecraft.getInstance().getModelManager()
+                    .getMissingModel().getTransforms();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static ItemOverrides snapshotOverrides(BakedModel model) {
+        try {
+            ItemOverrides overrides = model.getOverrides();
+            if (overrides != null) {
+                return overrides;
+            }
+        } catch (Throwable ignored) {
+            // 落到兜底
+        }
+        return fallbackOverrides();
+    }
+
+    private static ItemTransforms snapshotTransforms(BakedModel model) {
+        try {
+            ItemTransforms transforms = model.getTransforms();
+            if (transforms != null) {
+                return transforms;
+            }
+        } catch (Throwable ignored) {
+            // 落到兜底
+        }
+        return fallbackTransforms();
     }
 
     @Override
     public List<RenderType> getRenderTypes(net.minecraft.world.item.ItemStack stack, boolean fabulous) {
         RenderType cosmic = CosmicRenderTypes.get();
         if (cosmic == null) {
-            return delegate.getRenderTypes(stack, fabulous);
+            List<RenderType> delegated = delegate.getRenderTypes(stack, fabulous);
+            return delegated != null ? delegated : List.of();
         }
         List<RenderType> list = new ArrayList<>(1);
         list.add(cosmic);
@@ -43,7 +106,8 @@ public final class CosmicModel implements BakedModel {
 
     @Override
     public List<BakedQuad> getQuads(BlockState state, Direction side, RandomSource rand) {
-        return delegate.getQuads(state, side, rand);
+        List<BakedQuad> quads = delegate.getQuads(state, side, rand);
+        return quads != null ? quads : List.of();
     }
 
     @Override
@@ -69,17 +133,22 @@ public final class CosmicModel implements BakedModel {
     @SuppressWarnings("deprecation")
     @Override
     public TextureAtlasSprite getParticleIcon() {
-        return delegate.getParticleIcon();
+        TextureAtlasSprite sprite = delegate.getParticleIcon();
+        if (sprite != null) {
+            return sprite;
+        }
+        return net.minecraft.client.Minecraft.getInstance().getModelManager()
+                .getMissingModel().getParticleIcon();
     }
 
     @SuppressWarnings("deprecation")
     @Override
     public ItemTransforms getTransforms() {
-        return delegate.getTransforms();
+        return transformsSnapshot;
     }
 
     @Override
     public ItemOverrides getOverrides() {
-        return delegate.getOverrides();
+        return overridesSnapshot;
     }
 }

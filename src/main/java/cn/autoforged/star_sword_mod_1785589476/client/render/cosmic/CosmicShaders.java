@@ -34,7 +34,7 @@ public final class CosmicShaders {
      * <p>{@code -Dstar_sword.fx.cosmic=false} 关掉整条着色器链路。
      */
     public static final boolean ENABLED =
-            !"false".equalsIgnoreCase(System.getProperty("star_sword.fx.cosmic", "true"));
+            "true".equalsIgnoreCase(System.getProperty("star_sword.fx.cosmic", "false"));
 
     /** 注册失败标记：着色器编译不出来时不要每次都重试，也不要让渲染层以为可画。 */
     private static volatile boolean failed;

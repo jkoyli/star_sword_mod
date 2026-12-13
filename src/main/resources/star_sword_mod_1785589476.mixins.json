@@ -20,6 +20,9 @@
         "ClientPacketListenerMixin",
         "LocalPlayerMixin",
         "MinecraftAccessor",
+        "MinecraftSetScreenGuardMixin",
+        "ItemModelDiagMixin",
+        "ItemRendererOverridesGuardMixin",
         "ScreenKeyMixin",
         "WindowTitleMixin"
     ],
