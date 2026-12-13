@@ -14,6 +14,16 @@
 > 本轮 P1 第二版把内嵌 jar 从 `META-INF/jars/*.jar` 扩到**任意路径**，并对真实
 > `pig2mod-1.20.1-2.8.2.jar` 做了改造前/后 diag 对照与 dryrun 计划取证（见 §6）。
 > 没有 `--confirm` 的命令只打印计划，**不写任何字节**。
+>
+> **2026-12-13 第二轮（可执行性补齐）**：用启动期 `-agentpath`（build-241 DLL）+
+> `-javaagent`（`mode=probe`）让 `/starsword agent status` 真正显示
+> `NATIVE + Java 钩子 / STARTUP_AGENTPATH / ACTIVE`；`diag` 在 agent 在场时对未加载类做
+> **只定义、不初始化**的加载探针，补齐 `loaded / loader / codeSource / modifiable`，
+> 并修好 `cpw.mods.cl.ModuleClassLoader → lps` 的载体识别；真实 pig2 上
+> `108/125 eligible` 为 `modifiable=1`，其余 `17` 个逐类给出不可执行原因。
+> 同一 jar 在无 agent 时四指标仍为 `132/125/7/0`，dryrun 仍为 `125 类 / 993 方法`。
+> 版本门判定见 §6.7：本机标准专用服布局**缺 `1.20.1-47.`**（不是含 neoforge），
+> 活 pig2 可行性 = **否**；用 `-cp` 强行让它激活会崩，未采用。
 
 ## 1. 政策（五条，缺一不可）
 
@@ -52,7 +62,7 @@
 排除平台类、我方类与我方 agent 自带 shaded 类。Forge 1.20.1 的 SecureJar 把模组类暴露成
 `union:/<jar>%23<id>!/` 伪 URL，这里会还原成磁盘 jar 路径后再分组/算 SHA（否则模组 jar 全部不可见）。
 
-### 2.1.1 diag（P0，只读）
+### 2.1.1 diag（P0，只诊断；agent 在场时做只定义不初始化的加载探针）
 
 `/starsword dispatch diag <jar-sha|jar-path> [--prefix p]` 不重转换、不写字节，输出：
 
@@ -61,10 +71,24 @@
 2. **跳过清单**：`skip nested <相对路径> reason=<versioned-jar|no-classes|too-large|too-deep|too-many|read-failed>`；
    已知不是模组的条目（`META-INF/versions/**`、无 class 的 jar）不静默丢；
 3. **逐类一行**：`class / loader / codeSource(normalized) / identity / sourceMatch /
-   modifiable / inActiveTsv / inPersist / fromNested / methods / eligible / reason / forceRequired`。
-   `sourceMatch`：`exact`（外层路径相等，或内嵌路径/SHA 精确命中）、`path-only`（内嵌路径像但
-   SHA 未确认）、`unverified`（临时解包/无法归属；若类名在 persist 清单里则由软告警放行）、
-   `refused`（外层不匹配）；
+   loaded / modifiable / modifiableReason / inActiveTsv / inPersist / fromNested / methods /
+   eligible / reason / forceRequired`。
+   - `loaded=0`：该类当前不在 JVM 里，`modifiableReason=not-loaded`；没有 `Class` 对象时
+     JVM 无法回答 `isModifiableClass`，这**不等于**"不可改"；
+   - `loaded=1 modifiable=1 modifiableReason=ok`：JVM 明确允许 redefine；
+   - `loaded=1 modifiable=0 modifiableReason=unmodifiable`：JVM 明确拒绝（此时该类会进
+     rejected，`reason=unmodifiable`）；
+   - `sourceMatch` 只在 `loaded=1` 时有意义：`exact`（外层路径相等，或内嵌路径/SHA 精确命中）、
+     `path-only`（内嵌路径像但 SHA 未确认）、`unverified`（临时解包/无法归属；若类名在 persist
+     清单里则由软告警放行）、`refused`（外层不匹配）。未加载的内嵌类仍由 `identity=nested:<sha12>`
+     给出 jar 结构归属，不因 `sourceMatch=-` 丢失身份；
+   - **加载探针（agent 在场时默认）**：`diag` 先解析 jar 组；若 `Instrumentation` 已接通，且组内
+     至少有一个类已加载，就用该类的类加载器对组内尚未加载的类执行
+     `Class.forName(name, false, loader)`。它只定义/链接类，**不执行 `<clinit>`、不写任何字节**，
+     目的只是补齐 `loader / codeSource / modifiable`。加载失败的类逐条输出
+     `dispatch.diag probe.load.fail <internal> reason=<NoClassDefFoundError|ClassNotFoundException|…>`，
+     并保持 `loaded=0`；agent 未接通、或组内一个类都没加载时自动跳过，`diag` 仍只读。探针统计行：
+     `dispatch.diag probe.load attempted=126 loaded=107 failed=19`；
 4. **四个指标**（判定只按字节，不要求类已加载）：
    `dispatch.diag discovered=132 eligible=125 rejected=7 missing=0`。
    - `discovered`：扫描到的类（受 `--prefix` 过滤）；
@@ -76,10 +100,20 @@
    - launch 服务实现（`ITransformationService` / `ILaunchPluginService` / `IModLocator`）默认进
      rejected（`reason=launch-service`）并标 `forceRequired=1`；要处置必须显式 `--force`；
    - **不再输出 `uncovered`**："已发现但尚未下发"不是拒绝理由，也不能算成扫描漏项；是否已下发
-     看每行的 `inActiveTsv/inPersist` 列。
-5. **载体分类**：`carrier bootstrap=[…] premain=[…] lps=[…]`，按加载器与 CodeSource 判断，
-   不按类名。`bootstrap` = 加载器为 null；`premain` = 系统/AppClassLoader；`lps` = ModLauncher
-   transform/LaunchPlugin 加载层。
+     看每行的 `inActiveTsv/inPersist` 列；
+   - 紧随四指标再输出一行可执行性汇总：
+     `dispatch.diag modifiable eligible=125 loaded=108 modifiable=1:108 not-loaded=17`。
+5. **载体分类**：`carrier bootstrap=[…] premain=[…] lps=[…] mod=[…]`，按加载器与 CodeSource
+   判断，不按类名。
+   - `bootstrap` = 加载器为 null；
+   - `premain` = 系统/AppClassLoader；
+   - `lps` = ModLauncher 的 transform / LaunchPlugin / **`cpw.mods.cl.ModuleClassLoader`**
+     （Forge 1.20.1 的 GAME 层模块加载器）；launch 服务实现排在最前，另给一行
+     `carrier.lps.launch=[…]`，避免被 sample 截断；
+   - `mod` = 其余自定义加载器；
+   - 额外一行 `carrier.manifest premain=[<类>@nested:<sha12>]`：从外层/内嵌 jar 的
+     `META-INF/MANIFEST.MF` 读 `Premain-Class`，只表示**清单声明**；对应类若尚未加载，会在
+     `carrier` 行里以 `<类>(manifest)` 标注，绝不冒充"已加载的 premain 载体"。
 
 `diag` 是排查"它从哪几个 jar 加载、哪些类能处置、哪些被拒且为什么"的第一入口。
 
@@ -280,8 +314,20 @@ native `selfcheck.ps1` 现为 **613 项**（新增 `nclass`、`sourceUnverified`
 - 容器重建是共享结构，换完后其它模组看到的是新容器；只对本次进程生效；
 - `loadclass` 是测试门控命令（默认不注册），不属于生产命令面；
 - native DLL 变更需要重启服务器才能重新加载（Windows 会锁 DLL）；
+- **diag 加载探针的边界**：agent 在场时会对未加载的目标类执行
+  `Class.forName(name, false, loader)`，只定义/链接、不执行 `<clinit>`、不写字节；但它确实会把
+  这些类加入当前 JVM（metaspace 占用、后续加载直接命中）。本轮没有加"关闭探针"的命令面开关；
+  需要严格零加载取证时，应在无 agent 环境跑 diag（此时探针自动跳过）。
+- **17/125 个 eligible 在本机专用服上 `loaded=0`**：10 个依赖 client-only/专用服缺失宿主类，
+  7 个位于内嵌 jar、外层 `ModuleClassLoader` 看不到；它们的 `modifiable=0` 是"暂时无法判定"，
+  不是 JVM 拒绝。要让它们真正可执行，必须让 pig2 自己的 agent/lib0 加载链起来，而本机受
+  版本门阻断（§7.4）。
+- **`MyAgent` 只以 `(manifest)` 出现在 `premain`**：内嵌 `pig2_agent.jar` 声明
+  `Premain-Class: kakiku.MyAgent`，但该 jar 在标准专用服布局里没有被加载；因此不能把
+  `carrier premain` 读成"运行期已存在 premain 载体"。真正加载后（若 pig2 服务激活）才会
+  按系统类加载器归为 premain。
 - 真机验收在 workspace 等价服（`build/dispatch-server`）完成，不是 `C:\mcv` 原服；本轮保留该目录与
-  RCON/日志作为取证，不写入 `dist/`；pig2 版本门导致其 TransformationService 未激活，见 §6.1。
+  RCON/日志作为取证，不写入 `dist/`；pig2 版本门导致其 TransformationService 未激活，见 §6.1/§7.4。
 
 ## 6. 真实 pig2 样本 + 真机命令面（Forge 1.20.1-47.4.29）
 
@@ -301,8 +347,12 @@ native `selfcheck.ps1` 现为 **613 项**（新增 `nclass`、`sourceUnverified`
 - a/b/c 的判定都在**真实 Forge 进程**里执行；diag/dryrun 读的是磁盘上的真实 pig2 jar，
   不依赖 pig2 是否已激活。命令在 RCON 控制台执行，权限 level 4。
 
-### 6.2 a) diag（真机 RCON，路径脱敏，完整逐类行见服务器
+### 6.2 a) diag（无 agent 基线；2026-12-13 第一轮）
 `logs/star_sword_mod_1785589476.log`）
+
+> 这一轮启动参数显式带 `-Dstar_sword.poc.agent=0`，目的是取证"没有 Instrumentation 时
+> 计划仍只按字节判定"。因此本节的 `loader=- codeSource=- modifiable=0` 与空 carrier 是**预期**
+> 的无 agent 形态，不是 diag 失效；带 agent 的复验见 §6.6，四指标与本节完全一致。
 
 ```text
 dispatch.diag 目标=…/mods/pig2mod-1.20.1-2.8.2.jar sha256=ff64c9a6… jars=3 nested=2 skipped=0
@@ -384,3 +434,171 @@ dispatch: 默认关；无 --confirm 只出计划；只对本次进程生效，�
   排除，新增回归：只含 static `premain`/`agentmain` 的类 `countMethods==2` 且
   `verdict` 为 eligible（`DispatchTest` + `HollowCoverageTest`）。
 - `diag` 不再输出 `uncovered`；“未下发”不是拒绝理由，也不是扫描漏项。
+
+## 7. 可执行性复验（agent 在场，2026-12-13 第二轮）
+
+### 7.1 启动参数（实际使用，已记录）
+
+服务器仍是 workspace 等价 Forge 1.20.1-47.4.29 专用服，`mods/` 只有真实
+`pig2mod-1.20.1-2.8.2.jar`（SHA-256 `ff64c9a6…`）与本模组测试 jar；**没有** `--confirm`，
+没有真打 pig2，没有动 `dist/`。启动参数：
+
+```text
+java -Xmx2G -Dstar_sword.log=true -Dfml.queryResult=confirm
+     -Dfml.ignoreInvalidMinecraftCertificates=true
+     -agentpath:<workspace>\native\starsword_jvmti\build-241\starsword_jvmti.dll=log=<work>\native-agent2.log
+     -javaagent:<workspace>\agent\build\libs\star_sword_agent-1.0.0.jar=mode=probe,watchdog=60
+     @<work>\win_args_local.txt --nogui
+```
+
+`win_args_local.txt` 是 Forge 安装器 `win_args.txt` 的绝对路径副本，**没有 `-cp`**
+（保持标准专用服布局）；`mode=probe` 让 Java agent 只观测、不注入方法层，`-agentpath`
+让 native 通道在启动期就位。`/starsword agent status` 前四行：
+
+```text
+方法层通道: NATIVE + Java 钩子（启动期 -agentpath） @ 23:19:49
+进场方式: STARTUP_AGENTPATH（启动期 -agentpath/-javaagent） @ 23:19:49
+方法层防御状态: ACTIVE（hybrid：native 反腐蚀 + Java 钩子）
+Java 钩子: 已附加（hybrid：native 反腐蚀 + java 功能注入）
+```
+
+即 **A 成立**：不是 `poc.agent=0`，不是运行期自附加，状态为 `ACTIVE`（通道 `NATIVE`）。
+
+### 7.2 diag（a/b/c 原始摘要）
+
+```text
+dispatch.diag 目标=…/mods/pig2mod-1.20.1-2.8.2.jar sha256=ff64c9a6a0c3… jars=3 nested=2 skipped=0
+dispatch.diag probe.load attempted=126 loaded=107 failed=19（Class.forName initialize=false；不执行静态初始化…）
+dispatch.diag discovered=132 eligible=125 rejected=7 missing=0
+dispatch.diag modifiable eligible=125 loaded=108 modifiable=1:108 not-loaded=17（not-loaded 没有 Class 对象…）
+carrier bootstrap=[] premain=[kakiku/MyAgent(manifest)] lps=[kakiku/pig2mod/xform/MyXformService,kakiku/pig2mod/MyAttacker,…] mod=[]
+carrier.lps.launch=[kakiku/pig2mod/xform/MyXformService]（ModLauncher 的 launch 服务实现…）
+carrier.manifest premain=[kakiku/MyAgent@nested:6c810f18f4d6]（清单声明；不等于已加载…）
+```
+
+**a) modifiable**：`108/125 eligible` 已加载且全部 `modifiable=1`；**没有一个已加载类
+被 JVM 判成 `unmodifiable`**。其余 `17` 个 eligible 是 `loaded=0`，逐类原因如下
+（`probe.load.fail` 原文，冒号后是缺失的宿主类）：
+
+| 类 | identity | 加载失败原因 |
+| --- | --- | --- |
+| `kakiku/pig2mod/MyHelperRender0` | outer | `NoClassDefFoundError:net/minecraft/client/renderer/entity/EntityRenderer` |
+| `kakiku/pig2mod/entity/MyModel` | outer | `NoClassDefFoundError:net/minecraft/client/model/EntityModel` |
+| `kakiku/pig2mod/entity/Pig1` | outer | `NoClassDefFoundError:net/minecraft/world/entity/animal/Pig` |
+| `kakiku/pig2mod/entity/Pig1Renderer` | outer | `NoClassDefFoundError:net/minecraft/client/renderer/entity/PigRenderer` |
+| `kakiku/pig2mod/entity/Pig2` | outer | `NoClassDefFoundError:net/minecraft/world/entity/monster/RangedAttackMob` |
+| `kakiku/pig2mod/entity/Pig2Renderer` | outer | `NoClassDefFoundError:net/minecraft/client/renderer/entity/PigRenderer` |
+| `kakiku/pig2mod/entity/Snowball2` | outer | `NoClassDefFoundError:net/minecraft/world/entity/projectile/Snowball` |
+| `kakiku/pig2mod/map/MySortedArraySet` | outer | `NoClassDefFoundError:net/minecraft/util/SortedArraySet` |
+| `kakiku/pig2mod/mixin/MxItemStack` | outer | `NoClassDefFoundError:net/minecraftforge/common/extensions/IForgeItemStack` |
+| `kakiku/pig2mod/mixin/MxServerLevel` | outer | `NoClassDefFoundError:net/minecraft/world/level/Level` |
+| `kakiku/MyAgent$1$1$1` | nested:6c810f18f4d6 | `ClassNotFoundException`（外层 ModuleClassLoader 看不到内嵌 jar） |
+| `kakiku/MyAgent$1$1` | nested:6c810f18f4d6 | 同上 |
+| `kakiku/MyAgent$1` | nested:6c810f18f4d6 | 同上 |
+| `kakiku/MyAgent` | nested:6c810f18f4d6 | 同上 |
+| `kakiku/MyLib3` | nested:6c810f18f4d6 | 同上 |
+| `kakiku/MyLib0$1` | nested:e845e92eec37 | 同上 |
+| `kakiku/MyLib0` | nested:e845e92eec37 | 同上 |
+
+结论：`modifiable=0` 的 17 个类**不是** JVM 拒绝，而是本机专用服上根本加载不出来：
+前 10 个依赖 client-only / 专用服缺失的宿主类，后 7 个在外层 `ModuleClassLoader` 的
+模块 classpath 里不存在（pig2 自己的 agent/lib0 加载器没有起来）。另有
+`Pig1Model`/`Pig2Model` 同样加载失败，但它们本来就因 `no-methods` 被拒，不在 125 个
+eligible 里。**在真机上"让它们可执行"需要 pig2 自己的加载链起来**，见 §7.4。
+
+**b) loader / codeSource / 内嵌归属**：108 个 eligible 已加载类（加上 5 个 rejected 已加载类，
+共 113 个 Class 对象）的 `loader=cpw.mods.cl.ModuleClassLoader`、
+`codeSource=<pig2 jar 绝对路径>`、`sourceMatch=exact`，均非空；7 个内嵌类即使未加载也都有
+`identity=nested:6c810f18f4d6` 或 `nested:e845e92eec37`，即"能归到 nested:<sha12>"。
+`sourceMatch` 对未加载类保持 `-`（没有 CodeSource 可核），不以猜测填充。
+
+**c) carrier**：
+`lps` 非空且 `MyXformService` 排第一（`carrier.lps.launch` 再单独列一次）；
+`premain=[kakiku/MyAgent(manifest)]`，来自
+`assets/pig2mod/libs/pig2_agent.jar` 的 `Premain-Class: kakiku.MyAgent`。
+`MyAgent` 没有真正加载（`loaded=0`），所以带 `(manifest)` 后缀并在 `carrier.manifest`
+里写明"不等于已加载"——这是本机能做到的最强证据，不把清单声明冒充运行期载体。
+此外 `mod` 为空、`bootstrap` 为空：已加载的外层 pig2 类都从 ModLauncher 的模块层进来；
+7 个 nested 类属于内嵌 jar 自己的加载链，本条专用服上该链没有启动，所以只留 `identity`。
+
+### 7.3 d) 无 agent 对照（计划一致性）
+
+同一 jar、同一启动布局，仅把 agent 换成 `-Dstar_sword.poc.agent=0`：
+
+```text
+dispatch.diag discovered=132 eligible=125 rejected=7 missing=0
+dispatch.diag modifiable eligible=125 loaded=0 modifiable=1:0 not-loaded=125
+carrier bootstrap=[] premain=[kakiku/MyAgent(manifest)] lps=[] mod=[]
+dispatch.hollow 计划 discovered=132 eligible=125 rejected=7 missing=0 methods=993
+```
+
+对照有 agent 的 `132/125/7/0` 与 dryrun `125 类 / 993 方法`，**四指标与计划完全一致**。
+差异只在"可执行性列"：无 agent 时 Instrumentation 不接通，`loaded=0`、无法判定
+`modifiable`，但 `discovered/eligible/rejected/missing` 与逐类 reject 理由不变。
+这证明 **`hollow` 计划按字节判定，不依赖 Instrumentation 是否存在**。
+
+### 7.4 版本门探针（只诊断，不绕过）
+
+用与 pig2 `MyLib2.checkForgeVersion()` 完全相同的公式
+（`java.class.path + jdk.module.path`，要求含 `1.20.1-47.` 且不含 `neoforge`），在等价服
+启动前用探针打印：
+
+```text
+# 标准专用服布局（无 -cp；win_args 只给 -p）
+java.class.path.length=1
+java.class.path.sample=.
+jdk.module.path.length=1164
+jdk.module.path.sample=<home>\…\libraries\cpw/mods/bootstraplauncher/1.1.2/…;<home>\…\securejarhandler…;…(4 entries)…
+contains(1.20.1-47.)=false
+contains(neoforge)=false
+gate=FAIL reason=missing 1.20.1-47.
+
+# ForgeGradle/dev 布局（-cp 完整 legacy classpath）
+java.class.path.length=13001
+contains(1.20.1-47.)=true
+contains(neoforge)=false
+gate=PASS reason=-
+```
+
+结论：**缺的是 `1.20.1-47.`，不是含 neoforge**。Forge 安装器的 `win_args.txt` 把真实
+classpath 放在 `-DlegacyClassPath` 里，而 `-p` 模块路径只有
+bootstraplauncher/securejarhandler/asm/JarJar，`java.class.path` 只有 `.`；pig2 的
+`checkForgeVersion()` 不读 `-DlegacyClassPath`，所以在标准专用服布局上必然抛
+`This Pig2 mod is only for Forge-1.20.1.`，`MyXformService` 的静态初始化失败，
+`MyAgent`/`pig2_lib0` 的加载链也不会启动。
+
+**没有**为了让它激活而改 jar、改引导类或加 `-Djava.class.path`。作为反证，只用
+`-cp`（ForgeGradle/dev 布局）让门通过后，pig2 会去改 Forge 引导类，服务器在
+`ImmediateWindowHandler.updateModuleReads` 处崩：
+
+```text
+Exception in thread "main" java.lang.RuntimeException: java.lang.BootstrapMethodError: bootstrap method initialization exception
+Caused by: java.lang.invoke.LambdaConversionException: MethodHandle(Method)String is not direct or cannot be cracked
+    at …ImmediateWindowHandler$DummyProvider.updateModuleReads(ImmediateWindowHandler.java:146)
+```
+
+（取证：`build/pig2-diag/baseline.log`，1056 行，未到 `Done (`。）
+
+**可行性的最终判定**：
+
+| 布局 | pig2 服务 | 活 pig2 可执行性 |
+| --- | --- | --- |
+| 标准专用服（`win_args`，本机实际布局） | 版本门拒绝，服务未激活 | **否**：`MyAgent`/`MyLib0`/client 类加载不出来 |
+| dev `-cp` 布局（门能过） | 激活后改引导类 | **否**：服务器启动崩溃 |
+| "条件" | 只有真实 Forge 1.20.1-47. 专用服布局把版本串放进 `java.class.path` 且不触发上述崩溃 | 本机无法满足；不修改对手、不绕门 |
+
+因此本机专用服的结论是 **否**（不是"条件成立"）。`diag` 的字节级计划（132/125/7/0）
+仍然有效，因为它不依赖 pig2 激活；但"每个 eligible 都真的可 redefine"在 17 个未加载
+类上**无法在本机证明**，已逐类列出原因，不用 `modifiable=1` 假装通过。
+
+### 7.5 验收对照
+
+| 项 | 结果 |
+| --- | --- |
+| A. agent 起得来 | `-agentpath` build-241 + `-javaagent mode=probe`；`/starsword agent status` = `NATIVE + Java 钩子 / STARTUP_AGENTPATH / ACTIVE` |
+| B-a. eligible 可改性 | `108/125` 已加载且全 `modifiable=1`；`17` 未加载，逐类原因见 §7.2；无 JVM `unmodifiable` |
+| B-b. loader/codeSource/内嵌 | eligible 已加载的 108 个均非空（`ModuleClassLoader` + pig2 jar）；7 个内嵌类有 `identity=nested:<sha12>` |
+| B-c. carrier | `lps` 含 `MyXformService`（`carrier.lps.launch`）；`premain` 含 `MyAgent(manifest)`；不再全空 |
+| B-d. 计划一致性 | 无 agent 与有 agent 均为 `132/125/7/0`；dryrun 均为 `125 类 / 993 方法` |
+| C. 版本门 | 缺 `1.20.1-47.`（非 neoforge）；活 pig2 可行性 = **否**；未改 jar/引导类/`-Djava.class.path` |
+| 禁止项 | 未执行 `--confirm`、未真打 pig2、未动 `dist/` |

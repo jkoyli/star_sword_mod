@@ -17,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.jar.Manifest;
 
 /**
  * 从运行期已加载类里挑出 dispatch 候选：按 {@link CodeSource} 分组，排除平台/我方。
@@ -415,6 +416,18 @@ public final class TargetPicker {
      * {@code missing} 必须恒为 0：扫描到的每个类都必须落进 eligible 或 rejected。
      */
     public static List<String> diag(String spec, String prefix) {
+        return diag(spec, prefix, true);
+    }
+
+    /**
+     * 同 {@link #diag(String, String)}；{@code loadProbe=false} 时保持"完全不加载新类"的只读语义。
+     *
+     * <p>{@code loadProbe=true} 且 agent 已接通时，对尚未加载的目标类做一次
+     * {@code Class.forName(name, false, loader)}：只解析/定义，<b>不执行静态初始化</b>，
+     * 用来补齐 loader / CodeSource / {@code isModifiableClass}。没有 agent 时该步自动跳过
+     * （没有 Instrumentation 也无法回答 modifiable，加载只会制造无意义的副作用）。
+     */
+    public static List<String> diag(String spec, String prefix, boolean loadProbe) {
         List<String> lines = new ArrayList<>();
         TargetSelection selection = resolveJar(spec);
         if (selection == null) {
@@ -455,16 +468,32 @@ public final class TargetPicker {
         }
 
         Map<String, Class<?>> loaded = loadedByName();
+        LoadProbe loadProbeResult = loadProbe && AgentInstrumentation.available()
+                ? loadGroupClasses(group, loaded) : LoadProbe.NONE;
+        if (loadProbeResult.attempted > 0) {
+            lines.add("dispatch.diag probe.load attempted=" + loadProbeResult.attempted
+                    + " loaded=" + loadProbeResult.loaded
+                    + " failed=" + loadProbeResult.failedCount
+                    + "（Class.forName initialize=false；不执行静态初始化。"
+                    + "agent 未接通或目标类一个都没加载时自动跳过）");
+            for (String failure : loadProbeResult.failed) {
+                lines.add("dispatch.diag probe.load.fail " + failure);
+            }
+        }
         boolean instrumentationReady = !loaded.isEmpty();
         int discovered = 0;
         int eligibleCount = 0;
         int rejectedCount = 0;
+        int eligibleLoaded = 0;
+        int eligibleNotLoaded = 0;
         int listed = 0;
         int hidden = 0;
         List<ClassVerdict> rejected = new ArrayList<>();
         List<String> bootstrap = new ArrayList<>();
         List<String> premain = new ArrayList<>();
         List<String> lps = new ArrayList<>();
+        List<String> lpsLaunch = new ArrayList<>();
+        List<String> mod = new ArrayList<>();
 
         try (HollowStore.Source source = HollowStore.Source.open(group.path)) {
             if (source == null) {
@@ -481,8 +510,14 @@ public final class TargetPicker {
                     ClassVerdict verdict = verdict(source.read(internal), internal,
                             instrumentationReady ? type : null, false);
                     discovered++;
+                    boolean loadedHere = type != null;
                     if (verdict.eligible()) {
                         eligibleCount++;
+                        if (loadedHere) {
+                            eligibleLoaded++;
+                        } else {
+                            eligibleNotLoaded++;
+                        }
                     } else {
                         rejectedCount++;
                         rejected.add(verdict);
@@ -506,6 +541,8 @@ public final class TargetPicker {
                                     ? "exact" : "refused";
                         }
                     }
+                    String modifiableReason = !loadedHere ? "not-loaded"
+                            : (verdict.modifiable ? "ok" : "unmodifiable");
                     String kind = type == null ? "" : carrierKind(type);
                     if ("bootstrap".equals(kind)) {
                         bootstrap.add(internal);
@@ -513,6 +550,13 @@ public final class TargetPicker {
                         premain.add(internal);
                     } else if ("lps".equals(kind)) {
                         lps.add(internal);
+                        if (verdict.forceRequired) {
+                            // launch 服务实现是 dispatch 最关心的 lps 类，放到最前面，
+                            // 避免被 sample() 的 20 条上限截掉后"看起来 carrier 里没有它"。
+                            lpsLaunch.add(internal);
+                        }
+                    } else if ("mod".equals(kind)) {
+                        mod.add(internal);
                     }
                     if (listed < 200) {
                         lines.add("class " + internal
@@ -520,7 +564,9 @@ public final class TargetPicker {
                                 + " codeSource=" + (codeSource == null ? "-" : codeSource)
                                 + " identity=" + identity
                                 + " sourceMatch=" + sourceMatch
-                                + " modifiable=" + (type != null && verdict.modifiable ? 1 : 0)
+                                + " loaded=" + (loadedHere ? 1 : 0)
+                                + " modifiable=" + (loadedHere && verdict.modifiable ? 1 : 0)
+                                + " modifiableReason=" + modifiableReason
                                 + " inActiveTsv=" + (active.contains(internal) ? 1 : 0)
                                 + " inPersist=" + (persist.contains(internal) ? 1 : 0)
                                 + " fromNested=" + (group.fromNested(internal) ? 1 : 0)
@@ -549,11 +595,201 @@ public final class TargetPicker {
                 + " eligible=" + eligibleCount
                 + " rejected=" + rejectedCount
                 + " missing=" + missing);
+        lines.add("dispatch.diag modifiable eligible=" + eligibleCount
+                + " loaded=" + eligibleLoaded
+                + " modifiable=1:" + eligibleLoaded
+                + " not-loaded=" + eligibleNotLoaded
+                + "（not-loaded 没有 Class 对象，JVM 无法判定 isModifiableClass；"
+                + "该类加载后再判定，不能据此断言不可改）");
+        // 载体按加载器/CodeSource 判定；内嵌 agent jar 的 Premain-Class 是清单声明，
+        // 只有 pig2 自己的 TransformationService 起来后才会真的以 premain 身份加载，
+        // 因此单独用 "(manifest)" 标注，不把它冒充成"已加载"。
+        List<String> premainDisplay = new ArrayList<>(premain);
+        List<String> manifestPremain = manifestPremainClasses(group);
+        for (String candidate : manifestPremain) {
+            if (!premain.contains(candidate)) {
+                premainDisplay.add(candidate + "(manifest)");
+            }
+        }
+        List<String> lpsDisplay = new ArrayList<>(lpsLaunch);
+        for (String name : lps) {
+            if (!lpsDisplay.contains(name)) {
+                lpsDisplay.add(name);
+            }
+        }
         lines.add("carrier bootstrap=" + sample(bootstrap)
-                + " premain=" + sample(premain)
-                + " lps=" + sample(lps)
-                + "（按加载器与 CodeSource 判断，不按类名）");
+                + " premain=" + sample(premainDisplay)
+                + " lps=" + sample(lpsDisplay)
+                + " mod=" + sample(mod)
+                + "（按加载器与 CodeSource 判断；"
+                + "premain 的 (manifest) 项来自内嵌 agent jar 的 Premain-Class，未加载）");
+        if (!lpsLaunch.isEmpty()) {
+            lines.add("carrier.lps.launch=" + sample(lpsLaunch)
+                    + "（ModLauncher 的 launch 服务实现；diag 默认以 launch-service 拒绝，"
+                    + "处置需显式 --force）");
+        }
+        if (!manifestPremain.isEmpty()) {
+            List<String> described = new ArrayList<>();
+            for (String candidate : manifestPremain) {
+                HollowTargets.JarMember member = group.owner(candidate);
+                described.add(candidate + "@"
+                        + (member == null ? "unknown"
+                        : (member.nested ? "nested:" + HollowTargets.shortSha(member.sha256)
+                        : "outer")));
+            }
+            lines.add("carrier.manifest premain=" + sample(described)
+                    + "（清单声明；不等于已加载，真实载体以加载器列为准）");
+        }
         return lines;
+    }
+
+    /**
+     * 内嵌 agent jar 清单里声明的 {@code Premain-Class}。
+     *
+     * <p>只读：按 jar 组结构重新打开外层/内嵌 jar 读 {@code META-INF/MANIFEST.MF}，
+     * 不加载类、不写字节。返回的内部名必须同时出现在该 jar 组的 class 清单里。
+     */
+    private static List<String> manifestPremainClasses(HollowTargets.JarGroup group) {
+        Set<String> out = new LinkedHashSet<>();
+        for (HollowTargets.JarMember member : group.members) {
+            try {
+                Manifest manifest = readMemberManifest(group, member);
+                if (manifest == null) {
+                    continue;
+                }
+                String declared = manifest.getMainAttributes().getValue("Premain-Class");
+                if (declared == null || declared.isBlank()) {
+                    continue;
+                }
+                for (String token : declared.split(",")) {
+                    String internal = token.trim().replace('.', '/');
+                    if (!internal.isEmpty() && group.containsClass(internal)) {
+                        out.add(internal);
+                    }
+                }
+            } catch (Throwable ignored) {
+                // 某个成员清单读不到不影响其它成员；diag 不因取证失败而整体失败。
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    /** 读一个 jar 成员的 MANIFEST.MF；外层直接读磁盘，内嵌按 {@code !/} 路径逐层解出字节。 */
+    private static Manifest readMemberManifest(HollowTargets.JarGroup group,
+                                               HollowTargets.JarMember member) throws Exception {
+        byte[] jarBytes;
+        if (member.nested) {
+            jarBytes = readNestedBytes(group.path, member.relativePath);
+        } else {
+            jarBytes = Files.readAllBytes(Path.of(group.path));
+        }
+        if (jarBytes == null || jarBytes.length == 0) {
+            return null;
+        }
+        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(
+                new java.io.ByteArrayInputStream(jarBytes))) {
+            java.util.zip.ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if ("META-INF/MANIFEST.MF".equalsIgnoreCase(entry.getName())) {
+                    return new Manifest(new java.io.ByteArrayInputStream(zip.readAllBytes()));
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 从外层 jar 按 {@code a.jar!/b.jar} 路径取出某个内嵌 jar 的字节；找不到返回 null。 */
+    private static byte[] readNestedBytes(String outerPath, String relativePath) throws Exception {
+        if (relativePath == null || relativePath.isBlank()) {
+            return null;
+        }
+        byte[] current = Files.readAllBytes(Path.of(outerPath));
+        for (String part : relativePath.split("!/")) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            byte[] next = null;
+            try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(
+                    new java.io.ByteArrayInputStream(current))) {
+                java.util.zip.ZipEntry entry;
+                while ((entry = zip.getNextEntry()) != null) {
+                    if (part.equals(entry.getName())) {
+                        next = zip.readAllBytes();
+                        break;
+                    }
+                }
+            }
+            if (next == null) {
+                return null;
+            }
+            current = next;
+        }
+        return current;
+    }
+
+    /** 一次 diag 的加载探针统计；{@link #NONE} 表示没有执行（agent 未接通或没有可用的目标类加载器）。 */
+    private static final class LoadProbe {
+        static final LoadProbe NONE = new LoadProbe(0, 0, 0, List.of());
+        final int attempted;
+        final int loaded;
+        final int failedCount;
+        final List<String> failed;
+
+        LoadProbe(int attempted, int loaded, int failedCount, List<String> failed) {
+            this.attempted = attempted;
+            this.loaded = loaded;
+            this.failedCount = failedCount;
+            this.failed = failed == null ? List.of() : List.copyOf(failed);
+        }
+    }
+
+    /**
+     * 用目标 jar 已在 JVM 中的那个类加载器，把组内尚未加载的类<b>只定义、不初始化</b>。
+     *
+     * <p>只用于诊断可执行性：{@code initialize=false} 不会执行用户 {@code <clinit>}；
+     * 失败（缺可选依赖、client-only 类等）不会中断 diag，逐条记 {@code probe.load.fail}。
+     * 没有可用的目标类加载器（目标类一个都没加载）时不做任何事，返回 {@link LoadProbe#NONE}。
+     */
+    private static LoadProbe loadGroupClasses(HollowTargets.JarGroup group,
+                                              Map<String, Class<?>> loaded) {
+        ClassLoader loader = null;
+        for (Class<?> type : loaded.values()) {
+            if (type == null || type.getClassLoader() == null) {
+                continue;
+            }
+            if (group.containsClass(HollowTargets.internalName(type.getName()))) {
+                loader = type.getClassLoader();
+                break;
+            }
+        }
+        if (loader == null) {
+            return LoadProbe.NONE;
+        }
+        int attempted = 0;
+        int ok = 0;
+        int failedCount = 0;
+        List<String> failed = new ArrayList<>();
+        for (String internal : group.classes) {
+            String binary = internal.replace('/', '.');
+            if (loaded.containsKey(binary)) {
+                continue;
+            }
+            attempted++;
+            try {
+                Class<?> type = Class.forName(binary, false, loader);
+                if (type != null) {
+                    loaded.put(binary, type);
+                    ok++;
+                }
+            } catch (Throwable throwable) {
+                failedCount++;
+                if (failed.size() < 20) {
+                    failed.add(internal + " reason=" + throwable.getClass().getSimpleName()
+                            + (throwable.getMessage() == null ? "" : ":" + throwable.getMessage()));
+                }
+            }
+        }
+        return new LoadProbe(attempted, ok, failedCount, failed);
     }
 
     private static String sample(List<String> names) {
@@ -599,8 +835,11 @@ public final class TargetPicker {
         String source = sourcePath(type);
         String haystack = (loaderClass + " " + (source == null ? "" : source))
                 .toLowerCase(java.util.Locale.ROOT);
+        // Forge 1.20.1 的 GAME 层由 cpw.mods.cl.ModuleClassLoader 加载（modlauncher 的模块层）；
+        // 早期/其它布局可能显示 TransformingClassLoader 或 LaunchPlugin 字样，一并归到 lps。
         if (haystack.contains("modlauncher") || haystack.contains("launchplugin")
-                || haystack.contains("transformingclassloader")) {
+                || haystack.contains("transformingclassloader")
+                || haystack.contains("moduleclassloader")) {
             return "lps";
         }
         return "mod";

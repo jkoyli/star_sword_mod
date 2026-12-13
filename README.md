@@ -146,7 +146,7 @@ powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge
 - **血量与死亡语义**：[`docs/health-defense.md`](docs/health-defense.md)
 - **JVMTI/native 手册**：[`docs/jvmti-native.md`](docs/jvmti-native.md) · **分发部署**：[`docs/e6-env-premain-deployment.md`](docs/e6-env-premain-deployment.md)
 - **机制面板**：[`docs/mechanic-panel.md`](docs/mechanic-panel.md) · **视觉**：[`docs/fx-visual.md`](docs/fx-visual.md)
-- **管理员定向处置**：[`docs/dispatch.md`](docs/dispatch.md)（`diag` 四指标 `discovered/eligible/rejected/missing` + 逐类拒绝理由 / 任意路径内嵌 jar 组与 SHA 身份 / launch 服务 `forceRequired=1` / `--persist` 重启后加载期生效）
+- **管理员定向处置**：[`docs/dispatch.md`](docs/dispatch.md)（`diag` 四指标 `discovered/eligible/rejected/missing` + 逐类拒绝理由 / agent 在场时补齐 `loaded/loader/codeSource/modifiable` 与 `lps/premain(manifest)` 载体 / 任意路径内嵌 jar 组与 SHA 身份 / launch 服务 `forceRequired=1` / `--persist` 重启后加载期生效）
 - **实现说明（原 README 正文）**：[`docs/design-notes.md`](docs/design-notes.md)
 - **工作区导览 / 构建产物**：[`docs/workspace-map.md`](docs/workspace-map.md)、[`dist/README.md`](dist/README.md)
 
