@@ -125,15 +125,21 @@ updatedAt<TAB>...
 Main-Class: cn.autoforged.star_sword_mod_1785589476.policyeditor.PolicyEditorMain
 ```
 
-三种入口：
+三种入口（**推荐第 3 种**）：
 
 ```powershell
-# 1) 双击 dist\star_sword_mod-2.5.0.JAR（Windows 文件关联到 javaw）
-# 2) 命令行指定游戏目录
+# 1) 双击 dist\star_sword_mod-2.5.0.JAR —— 不推荐：
+#    Windows 的 .jar 关联常指向 Java 8 的 javaw，会报 "A Java Exception has occurred"
+#    （UnsupportedClassVersionError：class file 61 vs 52）
+# 2) 命令行指定游戏目录（用 JDK 17 的 javaw）
 javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
-# 3) 包装脚本（自动找 dist 或 build/libs）
-tools\policy-editor.cmd C:\mcv\server
+# 3) 包装脚本（自动找 dist 或 build/libs + 自动找 JDK 17 + --self-test 预检）
+dist\policy-editor.cmd C:\mcv\server
 ```
+
+`policy-editor.cmd` 的候选顺序：`JAVA_HOME` → `where java` → 常见 JDK 17 安装目录；
+选定后**先跑 `--self-test`**，非 0 退出就打印该 Java 的真实报错（含 `UnsupportedClassVersionError`
+原文）并停下，不会出现"双击闪一下什么都没有"。
 
 编辑器**只依赖 JDK 17 + Swing**，不加载 Minecraft/Forge 类；它只读写
 `config/star_sword/*`，不碰 `mods/*.jar`，不要求游戏正在运行。

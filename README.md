@@ -29,7 +29,7 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 | 项 | 值 |
 | --- | --- |
 | 当前版本 | **2.5.0**（`gradle.properties` 的 `mod_version`） |
-| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.5.0.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.5.0.JAR)（内嵌 native DLL，含 native CFLH；可双击当策略编辑器） |
+| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.5.0.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.5.0.JAR)（内嵌 native DLL，含 native CFLH；策略编辑器请双击 `dist/policy-editor.cmd`） |
 | 运行环境 | Minecraft 1.20.1 · Forge 47.x · JDK 17 |
 | 构建 | Gradle 8.14.x（wrapper 已带）+ JDK 17 |
 | 许可 | All Rights Reserved（见 [许可与声明](#许可与声明)） |
@@ -125,13 +125,19 @@ JVMTI 链序 = env 创建顺序，**最后说话**；`redefineClasses` 走 CFLH 
 
 ### 双击策略编辑器（2.5.0）
 
-发布 jar 的 manifest 带 `Main-Class`，可以：
+发布 jar 的 manifest 带 `Main-Class`，**但请双击 `.cmd`、不要双击 `.JAR`**：
 
 ```powershell
-javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
+dist\policy-editor.cmd C:\mcv\server     # 推荐：自动找 JDK 17 并先自检，再开窗口
 # 或
-tools\policy-editor.cmd C:\mcv\server
+javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
 ```
+
+**为什么不能双击 `.JAR`**：Windows 的 `.jar` 文件关联经常指向 **Java 8** 的 `javaw.exe`
+（本机实测关联是 `jre1.8.0_481`），而我们的类是 Java 17 字节码，双击会弹
+"A Java Exception has occurred"（`UnsupportedClassVersionError`，class file 61 vs 52）。
+`policy-editor.cmd` 会依次尝试 `JAVA_HOME`、PATH、常见 JDK 17 安装目录，**先用 `--self-test`
+验证这个 Java 真的能跑我们的 jar**，不通过就打印真实原因并停下，不会悄悄失败。
 
 纯 JDK Swing，不加载 MC/Forge 类；只读写 `config/star_sword/*`，不碰 `mods/*.jar`。
 可以改档位、看开关总表（含 hot/restart）、编 targets/trust、生成 premain 优先启动参数、
