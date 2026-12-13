@@ -25,18 +25,21 @@ public final class DeathTrapStats {
     private DeathTrapStats() {
     }
 
-    public record ClientCounters(int fakeScreens, int closes, int panicUsed, boolean noticeShown) {
+    public record ClientCounters(int fakeScreens, int closes, int panicUsed, boolean noticeShown,
+                                 int countered) {
     }
 
     public static void accept(ServerPlayer player, int fakeScreens, int closes, int panicUsed,
-                              boolean noticeShown) {
+                              boolean noticeShown, int countered) {
         if (player == null) {
             return;
         }
-        CLIENT.put(player.getUUID(), new ClientCounters(fakeScreens, closes, panicUsed, noticeShown));
+        CLIENT.put(player.getUUID(),
+                new ClientCounters(fakeScreens, closes, panicUsed, noticeShown, countered));
         lastClient = player.getGameProfile().getName() + " fakeScreens=" + fakeScreens
                 + " closes=" + closes + " panicUsed=" + panicUsed
-                + " notice=" + (noticeShown ? 1 : 0);
+                + " notice=" + (noticeShown ? 1 : 0)
+                + " countered=" + countered;
     }
 
     public static void noteRestore() {
@@ -69,14 +72,17 @@ public final class DeathTrapStats {
         int fakeScreens = 0;
         int closes = 0;
         int panic = 0;
+        int countered = 0;
         for (ClientCounters counters : CLIENT.values()) {
             fakeScreens = Math.max(fakeScreens, counters.fakeScreens());
             closes = Math.max(closes, counters.closes());
             panic = Math.max(panic, counters.panicUsed());
+            countered = Math.max(countered, counters.countered());
         }
         sb.append(" fakeScreens=").append(fakeScreens)
                 .append(" panicUsed=").append(panic)
-                .append(" closes=").append(closes);
+                .append(" closes=").append(closes)
+                .append(" countered=").append(countered);
         return sb.toString();
     }
 

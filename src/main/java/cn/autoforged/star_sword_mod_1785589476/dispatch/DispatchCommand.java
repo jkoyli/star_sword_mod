@@ -50,6 +50,10 @@ public final class DispatchCommand {
                 .then(Commands.literal("swapcontainer")
                         .then(Commands.argument("args", StringArgumentType.greedyString())
                                 .executes(context -> swapContainer(context.getSource(),
+                                        StringArgumentType.getString(context, "args")))))
+                .then(Commands.literal("native")
+                        .then(Commands.argument("args", StringArgumentType.greedyString())
+                                .executes(context -> nativeCmd(context.getSource(),
                                         StringArgumentType.getString(context, "args")))));
         if (testLoadEnabled()) {
             // 默认不注册：任意 Class.forName + 静态方法反射是测试后门，生产命令面不提供。
@@ -76,6 +80,10 @@ public final class DispatchCommand {
                 "/starsword dispatch hollow --classes a,b,c [--dryrun] [--confirm] [--force]",
                 "/starsword dispatch persist clear（删除 persist.tsv；不影响本次进程 active.tsv）",
                 "/starsword dispatch swapcontainer <--entities|--sections> [--dryrun] [--confirm]",
+                "/starsword dispatch native <hollow|restore> <c1,c2,...> --confirm（文件式 native 命令通道）",
+                "/starsword dispatch native deepremove <uuid> <KILLED|DISCARDED> --confirm",
+                "/starsword dispatch native swapcontainer <entities|sections> --confirm",
+                "/starsword dispatch native <status|rereg|panic>",
                 "/starsword dispatch status"));
         if (testLoadEnabled()) {
             lines.add("/starsword dispatch loadclass <binary-class> [static-method]"
@@ -311,6 +319,60 @@ public final class DispatchCommand {
         send(source, "dispatch.swapcontainer target=" + target + " ok=" + (result.ok ? 1 : 0)
                 + " detail=" + result.detail);
         return result.ok ? 1 : 0;
+    }
+
+    /**
+     * {@code /starsword dispatch native ...}：把命令写进文件式 native 命令通道。
+     *
+     * <p>默认只出计划：{@code hollow/restore/deepremove/swapcontainer/panic} 必须带
+     * {@code --confirm}；{@code status/rereg} 只读可直接执行。参数白名单与平台/我方类拒绝
+     * 在 {@link NativeCmdClient#validate} 里；native 侧还会再校验 PID 与类归属。
+     */
+    private static int nativeCmd(CommandSourceStack source, String raw) {
+        if (!NativeCmdClient.enabled()) {
+            send(source, "dispatch.native 命令通道已关闭（-D"
+                    + NativeCmdClient.PROP_ENABLED + "=false）");
+            return 0;
+        }
+        String[] tokens = raw == null ? new String[0] : raw.trim().split("\\s+");
+        if (tokens.length == 0 || tokens[0].isBlank()) {
+            send(source, "dispatch.native 用法见 /starsword dispatch help");
+            return 0;
+        }
+        String command = tokens[0];
+        boolean confirm = false;
+        List<String> args = new ArrayList<>();
+        for (int i = 1; i < tokens.length; i++) {
+            if ("--confirm".equals(tokens[i])) {
+                confirm = true;
+            } else if (!tokens[i].isBlank()) {
+                args.add(tokens[i]);
+            }
+        }
+        boolean dangerous = switch (command) {
+            case "hollow", "restore", "deepremove", "swapcontainer", "panic" -> true;
+            default -> false;
+        };
+        String invalid = NativeCmdClient.validate(command, args.toArray(new String[0]));
+        if (!invalid.isEmpty()) {
+            send(source, "dispatch.native 参数错误：" + invalid);
+            return 0;
+        }
+        if (dangerous && !confirm) {
+            send(source, "dispatch.native 计划：cmd=" + command + " args=" + args
+                    + "（未加 --confirm，仅计划；执行后重启进程即恢复）");
+            ModLog.log(ModLog.AGENT, "dispatch.native.plan cmd=" + command + " args=" + args);
+            return 1;
+        }
+        long seq = NativeCmdClient.submit(command, args.toArray(new String[0]));
+        if (seq <= 0) {
+            send(source, "dispatch.native 下发失败（查看日志 nativecmd.submit.fail）");
+            return 0;
+        }
+        send(source, "dispatch.native 已下发 seq=" + seq + " cmd=" + command
+                + " dir=" + NativeCmdClient.dir()
+                + "；结果稍后用 /starsword dispatch status 查看");
+        return 1;
     }
 
     private static int loadClass(CommandSourceStack source, String raw) {

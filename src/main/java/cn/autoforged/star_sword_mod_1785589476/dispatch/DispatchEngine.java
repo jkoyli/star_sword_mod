@@ -4,11 +4,10 @@ import cn.autoforged.star_sword_mod_1785589476.agent.AgentInstrumentation;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
 import net.minecraft.world.entity.Entity;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -23,10 +22,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class DispatchEngine {
 
-    private static final Deque<Job> QUEUE = new ArrayDeque<>();
+    /**
+     * 待执行队列。用并发队列而不是 ArrayDeque：假死亡屏反击的入口在客户端渲染线程，
+     * 而 {@link #tick()} 在服务端主线程；两个线程同时读写必须无锁安全。
+     * Job 内部字段仍只由 tick 线程推进。
+     */
+    private static final ConcurrentLinkedQueue<Job> QUEUE = new ConcurrentLinkedQueue<>();
     private static final List<Executed> EXECUTED = new ArrayList<>();
 
     private static final AtomicInteger JOB_IDS = new AtomicInteger();
+    private static int nativePollTicks;
 
     /** 最近一次点名的目标 jar 的类加载器；{@code dispatch loadclass} 用它加载"后加载类"。 */
     private static volatile ClassLoader activeLoader;
@@ -194,7 +199,7 @@ public final class DispatchEngine {
                         + " candidates=0 reason=source-open-fail（启用 agent fallback）");
             }
         }
-        QUEUE.addLast(job);
+        QUEUE.add(job);
         ModLog.log(ModLog.AGENT, "dispatch.enqueue id=" + id + " target="
                 + DispatchPolicy.describeTarget(target) + " classes=" + classes.size()
                 + " force=" + (force ? 1 : 0) + " persist=" + (persist ? 1 : 0));
@@ -262,11 +267,53 @@ public final class DispatchEngine {
         return job;
     }
 
+    /**
+     * <b>按类</b>的本地入口（假死亡屏反击用）：等价于 {@code plan + enqueue}，但不经过命令解析、
+     * 不需要玩家输入。目标只有调用方给的那一个类（{@code classes} 通常 size=1）。
+     *
+     * <p>硬护栏仍在 {@link #plan}：平台/我方拒绝、launch 服务、结构校验、每 tick 预算。
+     * 调用方必须先做归因与预算（{@code DeathTrapCounter}），这里不替它判断“该不该打”。
+     *
+     * @param trigger 触发来源（日志用，例如 {@code deathtrap}）
+     * @param classes 目标类（单类；多类只用于后续手工扩展）
+     * @param force   是否允许处置 launch 服务实现（自动路径恒为 false）
+     * @return 入队后的 job id；跳过时返回 0
+     */
+    public static int enqueueForClasses(String trigger, List<Class<?>> classes, boolean force) {
+        if (classes == null || classes.isEmpty()) {
+            ModLog.log(ModLog.AGENT, "dispatch.auto.skip trigger=" + trigger + " reason=no-class");
+            return 0;
+        }
+        Plan plan = plan(classes, null, force);
+        if (plan.classes() == 0) {
+            ModLog.log(ModLog.AGENT, "dispatch.auto.skip trigger=" + trigger
+                    + " reason=plan-empty rejected=" + plan.rejected.size());
+            return 0;
+        }
+        String targetDesc = "classes:" + plan.accepted.size() + ":"
+                + plan.accepted.get(0).getName();
+        int job = enqueue(targetDesc, plan.accepted, force);
+        ModLog.log(ModLog.AGENT, "dispatch.auto.plan trigger=" + trigger
+                + " target=" + DispatchPolicy.describeTarget(targetDesc)
+                + " classes=" + plan.classes() + " methods=" + plan.methods + " job=" + job
+                + " 提示：本次处置只对当前进程生效；如需恢复请重启进程。");
+        return job;
+    }
+
     /** server tick 调用；每 tick 最多处理一个预算窗口（redefine 与预生成共用预算）。 */
     public static void tick() {
+        // native 命令通道结果回收：每 20 tick（约 1s）扫一次目录；没有文件时零动作。
+        if (++nativePollTicks >= 20) {
+            nativePollTicks = 0;
+            try {
+                NativeCmdClient.poll();
+            } catch (Throwable throwable) {
+                ModLog.log(ModLog.AGENT, "nativecmd.poll.fail error=" + throwable);
+            }
+        }
         int budget = DispatchPolicy.tickBudget(DispatchPolicy.DEFAULT_TICK_BUDGET);
         while (budget > 0 && !QUEUE.isEmpty()) {
-            Job job = QUEUE.peekFirst();
+            Job job = QUEUE.peek();
             if (job == null) {
                 return;
             }
@@ -291,7 +338,7 @@ public final class DispatchEngine {
                         || job.pregenIndex >= job.pregenNames.size()
                         || job.pregenBytes >= HollowStore.MAX_TOTAL_BYTES) {
                     publishAndFinish(job);
-                    QUEUE.removeFirst();
+                    QUEUE.poll();
                     continue;
                 }
                 String internalName = job.pregenNames.get(job.pregenIndex++);
@@ -317,7 +364,7 @@ public final class DispatchEngine {
                 continue;
             }
             finish(job);
-            QUEUE.removeFirst();
+            QUEUE.poll();
         }
     }
 
@@ -435,6 +482,7 @@ public final class DispatchEngine {
         lines.add("排队中 job=" + QUEUE.size());
         lines.add(HollowStore.statusLine());
         lines.add(HollowStore.persistStatusLine());
+        lines.addAll(NativeCmdClient.statusLines());
         if (EXECUTED.isEmpty()) {
             lines.add("本次进程尚未执行过处置");
         } else {

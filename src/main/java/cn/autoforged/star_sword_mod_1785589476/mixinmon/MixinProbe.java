@@ -80,7 +80,13 @@ public final class MixinProbe {
             e("net.minecraft.client.player.LocalPlayer", "starSword$guardLocalTickDeath"),
             e("com.mojang.blaze3d.platform.Window", "starSword$captureTitle"),
             e("net.minecraft.client.Minecraft", "starSword$getScreen"),
-            e("net.minecraft.client.Minecraft", "starSword$setScreen")
+            e("net.minecraft.client.Minecraft", "starSword$setScreen"),
+            // 2026-12-14 覆盖审计补登记：上一条流新增的 3 个客户端 mixin
+            // （handler 原来用 ss$ 前缀，扫描器只认 starSword$，曾使本测试静默变红）。
+            e("net.minecraft.client.Minecraft", "starSword$attributeDeathScreen"),
+            e("net.minecraft.client.renderer.entity.ItemRenderer", "starSword$diagHead"),
+            e("net.minecraft.client.renderer.entity.ItemRenderer", "starSword$diagReturn"),
+            e("net.minecraft.client.renderer.entity.ItemRenderer", "starSword$guardOverrides")
     );
 
     /** 客户端专用目标：专用服上加载不到属正常，不算失败。 */
@@ -89,7 +95,8 @@ public final class MixinProbe {
             "net.minecraft.client.gui.screens.Screen",
             "net.minecraft.client.player.LocalPlayer",
             "com.mojang.blaze3d.platform.Window",
-            "net.minecraft.client.Minecraft");
+            "net.minecraft.client.Minecraft",
+            "net.minecraft.client.renderer.entity.ItemRenderer");
 
     private static volatile boolean ran;
 

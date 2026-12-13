@@ -132,9 +132,36 @@ public final class PanicKey {
         return true;
     }
 
+    /**
+     * <b>OS 级热键的最后一跳</b>（由 native {@code panic} 命令调用）。
+     *
+     * <p>native agent 线程不能直接碰客户端状态：这里只把 panic 排到客户端线程执行，
+     * 立即返回。非客户端/客户端未就绪返回 false，native 侧记
+     * {@code nativecmd.panic ok=0 reason=not-client}。
+     */
+    public static boolean triggerFromNative() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) {
+            return false;
+        }
+        try {
+            mc.execute(() -> {
+                try {
+                    trigger(mc, -1);
+                    ModLog.defense("deathtrap.panic source=os-hotkey key=-1", null, "");
+                } catch (Throwable throwable) {
+                    ModLog.defense("deathtrap.panic.error source=os-hotkey reason="
+                            + throwable.getClass().getSimpleName(), null, "");
+                }
+            });
+            return true;
+        } catch (Throwable throwable) {
+            return false;
+        }
+    }
+
     /** 执行解封（不经过 setScreen）。 */
-    public static void trigger(Minecraft mc, int keyCode) {
-        Screen old = ClientScreenBypass.current(mc);
+    public static void trigger(Minecraft mc, int keyCode) {        Screen old = ClientScreenBypass.current(mc);
         ClientScreenBypass.hardClose(mc, true);
         FakeDeathScreenGuard.notePanic();
         // 自己重注册监听（不调对方 restore）；只有确实静默时才重注册，避免重复监听。

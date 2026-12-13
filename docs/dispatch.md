@@ -602,3 +602,111 @@ Caused by: java.lang.invoke.LambdaConversionException: MethodHandle(Method)Strin
 | B-d. 计划一致性 | 无 agent 与有 agent 均为 `132/125/7/0`；dryrun 均为 `125 类 / 993 方法` |
 | C. 版本门 | 缺 `1.20.1-47.`（非 neoforge）；活 pig2 可行性 = **否**；未改 jar/引导类/`-Djava.class.path` |
 | 禁止项 | 未执行 `--confirm`、未真打 pig2、未动 `dist/` |
+
+
+---
+
+## 8. native 命令通道（B1–B4，2026-12-14）
+
+> 目的：把「打空 / 恢复 / 深度移除 / 容器重建 / 事件重注册」下沉到 native，
+> 避免我们的 mod 类被对手清空后，Java 侧连下发命令的通道一起失效。
+> 文件式请求/响应，**不做 JNI 反向绑定**。
+
+### 8.1 目录与文件
+
+```text
+config/star_sword/nativecmd/
+├─ <seq>.cmd.tsv     Java 写：第一行 pid=<本进程 pid>，其后每行一条命令
+└─ <seq>.res.tsv     native 原子写（先 .tmp 再 rename）：ok/count/done/failed/reason + 逐类结果
+```
+
+- Java 侧：`dispatch/NativeCmdClient`。序号 = 目录内已有最大序号 + 1，绝不覆盖历史；
+  写入用临时文件 + 原子移动；只处理本进程写出的命令（首行 PID）。
+- native 侧：`native/starsword_jvmti/src/ss_nativecmd.c`，每 `nativecmdms`（默认 50ms）扫一次，
+  只处理启动基线之后的新序号；PID 不匹配/坏行拒绝并写失败结果，**绝不执行**。
+- 结果文件不删除：与 native 日志一起作为现场/离线证据。
+
+### 8.2 命令集合（首期）
+
+| 命令 | 参数 | 说明 |
+| --- | --- | --- |
+| `hollow` | `<class1,class2,...>`（≤50） | native 侧先 `RetransformClasses` 抓当前 applied 字节（只抓不改），再 `ss_hollowgen` 生成并 `RedefineClasses` |
+| `restore` | `<class1,...>` | 用内存缓存的原字节 redefine 回去；没缓存 ⇒ 该类 `reason=undo-unavailable` |
+| `deepremove` | `<entityUuid>` `<KILLED\|DISCARDED>` | 从 `ServerLevel` 实体表里移除；首期只支持主世界/单维度 |
+| `swapcontainer` | `<entities\|sections>` | 交换实体/区块容器；交换后校验 runtime class，失败自动回滚 |
+| `rereg` | 无 | 重新注册我方事件监听器 |
+| `status` | 无 | 只读状态（缓存类数/预算） |
+| `panic` | 无 | 解封：恢复全部 restore 缓存 + rereg + 关屏 + 恢复标题 |
+
+入口：`/starsword dispatch native ...`（OP 4）。危险命令必须带 `--confirm`，
+默认只打印计划；`status`/`rereg` 只读可直接执行。
+
+### 8.3 结果格式
+
+```text
+pid=<pid>
+seq=<seq>
+cmd=<name>
+ok=<0|1>
+count=<n>
+done=<n>
+failed=<n>
+reason=<token 或空>
+ms=<n>
+class=<fqcn>	ok=<0|1>	reason=<token>	bytes=<n>	undo=available|unavailable
+...
+stat	cache=<n>	hollow=<n>	budget=<n>
+```
+
+`/starsword dispatch status` 汇总最近结果与 `submitted/done/failed`；native 日志事件：
+`nativecmd.begin/done/fail`、`nativecmd.hollow`、`nativecmd.restore.capture`、
+`nativecmd.restore`、`nativecmd.rereg`、`events.restored`、`nativecmd.panic`、`swap.rollback`。
+
+### 8.4 安全边界
+
+1. **PID 门**：命令文件首行必须是本进程 PID；native 用 `GetCurrentProcessId()` 校验，
+   不匹配整份拒绝（`nativecmd.skip seq=N reason=pid-mismatch`）。
+2. **只认本通道形状**：文件名必须是 `<数字>.cmd.tsv`，大小 ≤ 2 MiB，PID 行缺失/坏行拒绝。
+3. **类归属再校验**：native 侧对 `hollow/restore` 再拒平台/我方类；Java 侧
+   `NativeCmdClient.validate` 先拒一次（平台/我方/非法类名/超 50 类）。
+   **不能任意类名随意打空**：只有通过两层白名单的类才进入执行。
+4. **预算**：native 每 50ms 最多 1 个类、每条命令最多 50 类；逐类失败隔离，绝不卡死主循环。
+5. **无文件零动作**：目录不存在/没有新命令时不建线程外的额外动作、不写任何文件。
+
+### 8.5 hollow / restore 对称（B2）
+
+- `hollow`：先对目标类做一次 `RetransformClasses`，在 `ClassFileLoadHook` 里
+  **只抓不改**并缓存原 applied 字节（只在内存，不落盘）；然后生成打空字节并
+  `RedefineClasses`。抓不到原字节 ⇒ 仍然 hollow，但结果标记 `undo=unavailable`。
+- `restore`：用缓存字节 redefine 回去；缓存只放内存，**进程退出即失效**，
+  与「重启即撤销」的语义一致。
+- 顺序保证：先抓后改，所以同一命令内 `restore` 永远能回到 hollow 前的那一版。
+
+### 8.6 deepremove / swapcontainer（首期最小可用）
+
+- 入口对象由 `dispatch/NativeCmdBridge.SERVER_LEVELS`（静态字段）提供，native 直接
+  JNI 读字段/调 `Map.remove`，**不构造新实例、不调用对手的 Java 包装方法**。
+- deepremove：按 UUID 依次尝试 `entityTickList.active` / `byUuid` /
+  `visibleEntityStorage.byId` / section 表；字段名同时尝试官方名与 SRG 名。
+- swapcontainer：`Unsafe.allocateInstance` + 逐字段拷贝后交换；交换后校验 runtime class
+  是 vanilla 容器名，否则自动换回并记 `swap.rollback`。
+- **首期只支持主世界/单维度**；资源/失败路径可离线验收，成功路径**未在真机验证**。
+
+### 8.7 事件重注册（B4）
+
+- 启动期 `StarSwordMod` 把「监听器对象 + `MinecraftForge.EVENT_BUS` + 预期监听器数」
+  写入 `NativeCmdBridge` 的静态字段；native 通过 `GetLoadedClasses` 找类并读静态字段
+  （不依赖 JNI 反向绑定）。
+- `rereg`：调 `IEventBus.register(Object)`；native 每 2s 自检一次
+  `getListenerCount()`，少于预期就自动重注册并记 `events.restored`。
+- **边界**：如果我们的监听器类本身被掏空，重注册只能得到 no-op；这时 native 记
+  `events.restore.noop` 并报警，**不假装恢复**。详见 `docs/health-defense.md`。
+
+### 8.8 默认值与回滚
+
+| 项 | 默认 | 备注 |
+| --- | --- | --- |
+| 命令通道 | **启用** | 无命令文件时零动作；`-Dstar_sword.nativecmd.enabled=false` 关闭 |
+| 目录 | `config/star_sword/nativecmd` | `-Dstar_sword.nativecmd.dir=<path>` |
+| 扫描周期 | 50ms | native 选项 `nativecmdms`（50..5000） |
+| 回滚 | **重启进程** | hollow 只在内存；`restore` 命令可撤销但依赖内存缓存 |

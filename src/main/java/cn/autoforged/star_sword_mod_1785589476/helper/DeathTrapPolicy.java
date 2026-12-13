@@ -13,7 +13,8 @@ import java.util.Set;
  * <ol>
  *   <li><b>服务端 L1 恢复</b>：给定"我方快照"和"当前观测"，算出要恢复哪些字段；</li>
  *   <li><b>假死亡屏判定</b>：唯一判据 = 屏幕是 vanilla {@code DeathScreen} 且客户端权威血量 &gt; 0；</li>
- *   <li><b>闪烁限频</b>：关闭动作 ≤1 次/秒；同一会话关闭 ≥3 次后改为显示我方自有提示屏。</li>
+ *   <li><b>闪烁限频</b>：关闭动作 ≤1 次/秒，但<b>永不停止关闭</b>（{@code deathtrap.yield=off}，默认）；
+ *       旧“关够 N 次改提示屏”的行为只在显式 {@code yield=on} 时保留。</li>
  * </ol>
  *
  * <p><b>名字无关</b>：这里没有、也不允许出现任何对手类名/包名/通道名/NBT 键/静态字段。
@@ -31,8 +32,14 @@ public final class DeathTrapPolicy {
     public static final String PROP_RESTORE_GAMERULES = "star_sword.deathtrap.restoreGamerules";
     /** 关闭动作最小间隔（毫秒），默认 1000。 */
     public static final String PROP_CLOSE_INTERVAL_MS = "star_sword.deathtrap.closeIntervalMs";
-    /** 同一会话关闭多少次后改显示我方提示屏，默认 3。 */
+    /** 同一会话关闭多少次后改显示我方提示屏，默认 3（仅在 yield=on 时生效）。 */
     public static final String PROP_NOTICE_AFTER = "star_sword.deathtrap.noticeAfter";
+    /** 礼让开关：{@code on} = 关闭满 N 次后改提示屏；默认 {@code off}（永不停止关闭）。 */
+    public static final String PROP_YIELD = "star_sword.deathtrap.yield";
+    /** 反击档位：{@code off|report|hollow}，默认 {@code report}（只归因上报，不打空）。 */
+    public static final String PROP_COUNTER = "star_sword.deathtrap.counter";
+    /** 每会话最多反击多少个类，默认 8。 */
+    public static final String PROP_COUNTER_MAX_CLASSES = "star_sword.deathtrap.counter.maxClasses";
     /** panic 组合键（逗号分隔的 GLFW 键名），默认 RIGHT_SHIFT,RIGHT_CTRL,F9。 */
     public static final String PROP_PANIC_KEYS = "star_sword.deathtrap.panicKeys";
 
@@ -64,11 +71,36 @@ public final class DeathTrapPolicy {
         return Boolean.getBoolean(PROP_RESTORE_GAMERULES);
     }
 
+    /**
+     * 礼让开关。<b>默认 off</b>：关闭动作永不停止（只做 ≤1 次/秒限频），
+     * 不再“关够 N 次就切我方提示屏、把屏让给对方”。
+     *
+     * <p>保留 {@code on} 只用于回滚到旧行为（运维显式设置时）。
+     */
+    public static boolean yieldEnabled() {
+        String raw = System.getProperty(PROP_YIELD, "off");
+        if (raw == null) {
+            return false;
+        }
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "on", "1", "true", "yes", "legacy" -> true;
+            default -> false;
+        };
+    }
+
+    /** 反击档位，默认 {@code report}（只归因上报，不打空）。 */
+    public static DeathTrapCounter.Mode counterMode() {
+        return DeathTrapCounter.Mode.parse(System.getProperty(PROP_COUNTER, "report"));
+    }
+
     public static int closeIntervalMs() {
         return readPositiveInt(PROP_CLOSE_INTERVAL_MS, DEFAULT_CLOSE_INTERVAL_MS, 1, 60_000);
     }
 
     public static int noticeAfter() {
+        if (!yieldEnabled()) {
+            return 0; // 礼让关闭：永不到达“切提示屏”分支
+        }
         return readPositiveInt(PROP_NOTICE_AFTER, DEFAULT_NOTICE_AFTER, 1, 100);
     }
 
@@ -302,16 +334,19 @@ public final class DeathTrapPolicy {
     public enum ScreenAction {
         /** 本轮关闭该屏（已通过限频）。 */
         CLOSE,
-        /** 被限频（距上次关闭不足 {@link #closeIntervalMs()}）。 */
+        /** 被限频（距上次关闭不足 {@link #closeIntervalMs()}）；不改变“继续关闭”的语义。 */
         RATE_LIMITED,
-        /** 本会话已关闭够次数：改显示我方提示屏（只显示一次）。 */
+        /** {@code deathtrap.yield=on} 的旧行为：本会话已关闭够次数，改显示我方提示屏。 */
         SHOW_NOTICE,
-        /** 已提示过，不再与对方抢屏。 */
+        /** {@code deathtrap.yield=on} 的旧行为：已提示过，不再与对方抢屏。 */
         QUIET
     }
 
     /**
      * 假死亡屏计数器（线程安全）。时间由调用方传入，便于离线测试。
+     *
+     * <p>{@code noticeAfter == 0} 表示礼让关闭（默认）：无论关多少次都继续返回
+     * {@link ScreenAction#CLOSE}（受限频约束），永不返回 SHOW_NOTICE/QUIET。
      */
     public static final class FakeScreenGate {
 
@@ -329,12 +364,12 @@ public final class DeathTrapPolicy {
 
         public FakeScreenGate(int intervalMs, int noticeAfter) {
             this.intervalMs = Math.max(1, intervalMs);
-            this.noticeAfter = Math.max(1, noticeAfter);
+            this.noticeAfter = Math.max(0, noticeAfter);
         }
 
         public synchronized ScreenAction onFakeScreen(long nowMs) {
             detected++;
-            if (closes >= noticeAfter) {
+            if (noticeAfter > 0 && closes >= noticeAfter) {
                 if (!noticeShown) {
                     noticeShown = true;
                     return ScreenAction.SHOW_NOTICE;

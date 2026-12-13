@@ -516,3 +516,40 @@ L3（写回"原版 + 我方"整类字节）**不实现**，状态行固定为
 | [mixin/LivingEntityMixin.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/LivingEntityMixin.java) · [SynchedEntityDataMixin.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/SynchedEntityDataMixin.java) · [ClientPacketListenerMixin.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/mixin/ClientPacketListenerMixin.java) | 编译期注入点 |
 | [agent/AgentHooks.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/agent/AgentHooks.java) | 运行期注入的桥接层（无游戏逻辑，只问"要不要覆盖、覆盖成什么"） |
 | [helper/SwordGuard.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/SwordGuard.java) · [ProtectedState.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ProtectedState.java) | 保护范围门控与跨端同步 |
+
+
+---
+
+## 13. 死亡页反击与事件重注册的边界（2026-12-14）
+
+### 13.1 取消礼让（A1）
+
+- `deathtrap.yield` **默认 `off`**：关闭动作只受 ≤1 次/秒限频，**永不因为“关得太多”而停手**；
+  旧“关闭 ≥3 次切 `AnomalyNoticeScreen`、不再抢屏”的路径只在显式 `yield=on` 时保留（回滚用）。
+- 日志：`deathtrap.close count=N reason=normal|rate-limited class=... hp=... detected=...`。
+  限频只表示“这一 tick 不关”，下一秒继续关；`detected/closes` 持续增长。
+- 判据不变：`screen instanceof DeathScreen && 本地权威血量 > 0`。
+
+### 13.2 归因与反击（A2/A3）
+
+- 在 `Minecraft.setScreen` HEAD 抓栈，取第一个 **CodeSource 属于模组 jar** 的帧；
+  平台帧（JDK/MC/Forge/ModLauncher/Mixin/LWJGL/Netty…）与我方帧一律跳过。
+- 只有平台帧 ⇒ `deathtrap.trigger unknown`，**只上报、不打空**；绝不“无归属就乱打”。
+- `deathtrap.counter` 默认 `report`：先收集归因，不写字节；`hollow` 才走
+  `DispatchEngine.enqueueForClasses(单类)`。
+- 硬护栏：目标必须是第三方模组 jar、必须 `modifiable`、每会话 ≤8 类、每类 ≤1 次；
+  拒绝记 `deathtrap.counter.refuse reason=platform|self|unmodifiable|budget-class|budget-classes|unknown`。
+
+### 13.3 事件重注册（B4）的边界
+
+- native 每 2s 读一次 `IEventBus.getListenerCount()`；少于发布时的预期值就调用
+  `register(listener)`，并记 `events.restored`。
+- **如果我们的监听器类本身被掏空**，`register` 仍是 no-op；这时计数不会回到预期，
+  native 记 `events.restore.noop` 并持续报警。**这不是恢复成功**，不要把它当成“事件通道已修复”。
+- 若总线类/方法被替换到读不到计数，native 记 `nativecmd.rereg reason=no-count` 并跳过，
+  不猜测、不重复注册（避免监听器重复触发）。
+
+### 13.4 回滚语义
+
+- 死亡页归因/反击只对**当前进程**生效；重启进程即恢复默认（`report`、无 hollow 缓存）。
+- native 的 restore 缓存只在内存；进程退出即失效，与“重启即撤销”一致。

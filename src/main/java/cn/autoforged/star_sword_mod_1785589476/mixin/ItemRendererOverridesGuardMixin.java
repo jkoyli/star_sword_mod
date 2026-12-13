@@ -28,7 +28,7 @@ public abstract class ItemRendererOverridesGuardMixin {
             at = @At(value = "INVOKE",
                     target = "Lnet/minecraft/client/resources/model/BakedModel;getOverrides()"
                             + "Lnet/minecraft/client/renderer/block/model/ItemOverrides;"))
-    private ItemOverrides ss$guardOverrides(BakedModel model) {
+    private ItemOverrides starSword$guardOverrides(BakedModel model) {
         ItemOverrides overrides = model.getOverrides();
         if (overrides != null) {
             return overrides;

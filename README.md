@@ -478,3 +478,43 @@ l3: unavailable(reason=no-baseline)
 - 工作区与可再生成文件：[`docs/workspace-map.md`](docs/workspace-map.md)
 - 断根命令速查：[`docs/sever-commands.md`](docs/sever-commands.md)
 
+
+
+---
+
+## 2026-12-14 · 死亡页不再礼让 / native 命令通道 / OS 热键
+
+### 默认值（本版）
+
+| 项 | 默认 | 说明 |
+| --- | --- | --- |
+| `deathtrap.yield` | **off** | 假死亡屏只做 ≤1 次/秒限频，**永不停止关闭**；`on` 才回滚到“关 3 次切提示屏” |
+| `deathtrap.counter` | **report** | 只归因 + 上报，不写任何字节；`hollow` 才只对触发类走 dispatch 本地入口 |
+| `deathtrap.counter.maxClasses` | 8 | 每会话最多反击 8 个类，每类 1 次 |
+| native 命令通道 | **启用** | `config/star_sword/nativecmd/`；没有命令文件时零动作 |
+| OS 热键进程 | 客户端启动时尝试拉起 | 失败只记 WARN，不影响游戏 |
+
+### OS 级热键（输入被吞时的最后出口）
+
+- 组合键：默认 **`Ctrl + Alt + Shift + F9`**（可配）。
+- 行为：向 `config/star_sword/nativecmd/` 写一条 `panic` 命令；由 native 执行
+  “恢复 hollow + 重注册事件 + 关屏 + 恢复标题”。
+- 配置：`-Dstar_sword.hotkey.bin=<exe>`（默认找 `config/star_sword/hotkey.exe` 或
+  `tools/hotkey/build/hotkey.exe`）、`-Dstar_sword.hotkey.combo=ctrl+alt+shift+f9`、
+  `-Dstar_sword.hotkey=off`。
+- 它**不替代**游戏内 panic 键（`右 Shift + 右 Ctrl + F9` 仍然保留）；两者是互补的：
+  游戏内键依赖 `Screen.keyPressed`，OS 热键不依赖游戏输入。
+- 安全：只识别按键、只写本机文件；不读游戏内存、不注入。
+
+### native 命令通道
+
+- 目录：`config/star_sword/nativecmd/`。命令：`hollow` / `restore` / `deepremove` /
+  `swapcontainer` / `rereg` / `status` / `panic`。
+- 管理人入口：`/starsword dispatch native ...`（OP 4）；危险命令必须 `--confirm`。
+- 安全：命令文件首行必须是本进程 PID；平台/我方类拒绝；每 50ms 最多 1 类、每命令最多 50 类。
+- 协议与结果格式见 [`docs/dispatch.md`](dispatch.md) §8。
+
+### 回滚
+
+- 所有 hollow / restore / swap 都只对**当前进程**生效，**重启即撤销**（native 原字节缓存只在内存）。
+- 想立刻停手：`deathtrap.counter=off`；想连关闭也不做：`-Dstar_sword.deathtrap=false`。

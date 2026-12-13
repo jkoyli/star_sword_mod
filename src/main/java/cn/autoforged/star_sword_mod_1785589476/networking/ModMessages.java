@@ -264,12 +264,13 @@ public class ModMessages {
 
     /** 客户端 -> 服务端：上报死亡页保证层计数（没有可发内容时静默）。 */
     public static void sendDeathTrapReport(int fakeScreens, int closes, int panicUsed,
-                                           boolean noticeShown) {
+                                           boolean noticeShown, int countered) {
         if (INSTANCE == null) {
             return;
         }
         try {
-            INSTANCE.sendToServer(new DeathTrapReportPacket(fakeScreens, closes, panicUsed, noticeShown));
+            INSTANCE.sendToServer(new DeathTrapReportPacket(fakeScreens, closes, panicUsed,
+                    noticeShown, countered));
         } catch (Throwable ignored) {
             // 断线/未连接：下次再报
         }

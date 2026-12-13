@@ -29,7 +29,7 @@ public abstract class ItemModelDiagMixin {
     private static String ss$lastKey = "";
 
     @Inject(method = "getModel", at = @At("HEAD"))
-    private void ss$diagHead(ItemStack stack, Level level, LivingEntity entity, int seed,
+    private void starSword$diagHead(ItemStack stack, Level level, LivingEntity entity, int seed,
                              CallbackInfoReturnable<BakedModel> cir) {
         if (!Boolean.getBoolean("star_sword.diag.model")) {
             return;
@@ -53,7 +53,7 @@ public abstract class ItemModelDiagMixin {
     }
 
     @Inject(method = "getModel", at = @At("RETURN"))
-    private void ss$diagReturn(ItemStack stack, Level level, LivingEntity entity, int seed,
+    private void starSword$diagReturn(ItemStack stack, Level level, LivingEntity entity, int seed,
                                CallbackInfoReturnable<BakedModel> cir) {
         if (!Boolean.getBoolean("star_sword.diag.model")) {
             return;
