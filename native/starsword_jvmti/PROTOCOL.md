@@ -4,8 +4,8 @@
 > **机器可解析契约**。agent 是通用工具：所有"目标"都由运行者通过 options / patchDir 声明，
 > 本文不包含任何第三方模组名、方法名或真实字节指纹。
 >
-> 版本：`0.3.0-me`（与 `ss_types.h` 的 `SS_AGENT_VERSION` 一致；M4 = jniops，M5 = watchdog，
-> M-E = 类字节基线 + 周期完整性检测 + 自动恢复）。
+> 版本：`0.5.0-snap`（与 `ss_types.h` 的 `SS_AGENT_VERSION` 一致；M4 = jniops，M5 = watchdog，
+> M-E = 类字节基线 + 周期完整性检测 + 自动恢复；0.5.0 新增 JVMTI 表私有快照 / 只读表观测）。
 
 ## 1. 为什么需要独立协议
 
@@ -48,6 +48,7 @@ value        := 两侧空白/成对双引号会被去掉
 | `log` | 路径 | `starsword_jvmti.log` | `< 1024` 字节；UTF-8（Windows 内部 `_wfopen`） |
 | `loglevel` | 枚举 | `info` | `error` `warn` `warning` `info` `debug` `trace` |
 | `patchdir` | 路径 | **空（禁用替换）** | `< 1024` 字节；见 §4 |
+| `hollowdir` | 路径 | `config/star_sword/hollow` | `< 1024` 字节；dispatch 加载期打空的 active.tsv/classes 目录；PID 不匹配即失效 |
 | `sampleprefixes` | 列表 | **空（不采样）** | 最多 16 个点号前缀；`*` = 全采样 |
 | `retransform` | 列表 | 空 | 最多 32 个类名（点号或斜杠形式） |
 | `dumpdir` | 路径 | **空（禁用导出）** | `< 1024` 字节；空 = 不导出运行期字节；见 §4.3 |
@@ -84,6 +85,23 @@ value        := 两侧空白/成对双引号会被去掉
 | `tickthread` | 字符串 | **空（必填）** | E6-B：只在该线程名上开启 `MethodEntry`（如服务端线程），避免全 JVM 事件开销 |
 | `tickbridge` | spec | **空（必填）** | E6-B：`<点号类>:<静态方法>`（`()V`），命中时 JNI 调用它（Java 侧跑 patrol） |
 | `tickms` | int | `0` | E6-B 节流：两次 Java 回调最小间隔毫秒（`0..10000`；0 = 每个事件都调） |
+| `snapshot` | bool | `1` | `0/off/false/no`，`1/on/true/yes`；`1` = GetEnv 成功后复制整张 `jvmtiInterface_1_` 到私有副本，写类/查类/注册回调优先走副本；`0` = 全部走原 env（行为与旧版一致） |
+| `snapshottest` | 枚举 | `none` | `none` `getversion`；`getversion` 仅用于自测/取证：在同一个函数内 VirtualProtect → 替换 `GetVersionNumber` 槽 → 双路验证 → 还原 → 恢复保护；**发布形态不得开启**；非 Windows 只记 `reason=notWindows` |
+| `tablewatch` | int | `0`（关） | `0` 或 `100..3600000` 毫秒；只在 `snapshot=1` 且快照生效时周期比对"当前表 vs 快照"；只读观测，绝不写表/改指针/自动重建快照 |
+| `applydump` | bool | `0`（关） | `0/off/false/no`，`1/on/true/yes`；`1` = 起独立 agent 线程轮询 `<dumpdir>/applied-request.tsv`，用 `GetBytecodes` 落**当前已应用**的方法字节（`mode=applied`，见 §4.13）；`0` = 不建线程，行为与旧版一致 |
+| `applydumppoll` | int | `250` | `50..5000` 毫秒；applied 请求文件轮询周期（只在 `applydump=1` 时生效；小于 50 钳到 50，避免忙等） |
+| `attachguard` | 枚举 | `audit` | `off` `audit` `log` `block`；只 hook `instrument.dll!Agent_OnAttach`（**只覆盖 Java agent jar 入口**）。`audit` = 记录后放行；`log` = 识别但放行并记 `reason=untrusted(dryrun)`；`block` = 未豁免（`sskey` 与 trust 路径都未命中）时返回非 0 让 attach 侧看到失败；`off` = panic，不装 hook（`-Dstar_sword.attachguard=off` 也会强制 off）。默认**绝不** block。**启动期 block 的时序门见 `attachguardready`** |
+| `attachguardwait` | int | `3000` | `0..30000` 毫秒；等 `instrument.dll` 被加载的上限。超时后只尝试一次显式 `LoadLibrary`，仍失败则记 `attachguard.unavailable reason=module-not-loaded` 并不武装（fail-open，绝不死等） |
+| `attachguardstatus` | 路径 | **空（不写状态文件）** | `< 1024` 字节；武装/摘除/自检失败时把一行状态写到这里，供 Java 侧 `/starsword agent status` 显示 `attachguard: ...`。空 = 用日志同目录的 `attachguard.status`。格式：`mode=<生效> request=<请求> armed=<0|1> reason=<ok|degraded(...)|selfcheck-fail:...> target=... patch=atomic8 module=... trust=<n> trustfile=... panic=<0|1> selfcheck=... ready=<pending|applied>` |
+| `attachguard.trust` | 路径 | **空（不读 TSV）** | `< 1024` 字节；Java 启动时把 `trust.jsonl` 归一化成的紧凑 TSV（每行 `<sha256>\t<规范化绝对路径>`）。native 只在武装时读一次并缓存；**只按路径匹配、不算 SHA**（防误伤，不是防伪造）。缺失/空/坏格式 = 0 条并记 `attachguard.trust.unavailable`，只剩 `sskey` |
+| `attachguardready` | 路径 | `config/star_sword/.attachguard-ready` | `< 1024` 字节；⑩-C 的就绪文件（Java 原子写）。启动期 `-agentpath` 先于 Java 武装时，native 先按 audit 装 hook，每 200ms 轮询它；读到 `ts` 不早于本进程启动 + `mode=block` + 自检通过 ⇒ 提升为 block（同一个 hook，不重装/不重打补丁）。缺失/skew/超时/mode=audit ⇒ 保持 audit + `attachguard.degraded`（fail-open）。文件格式：`ts=<epoch ms>\nkey=<sskey>\nmode=<block|audit|log|off>\n` |
+| `attachguardreadywait` | int | `10000` | `0..60000` 毫秒；等就绪文件的上限。`0` = 不等（缺文件立即 `degraded(ready-timeout)`）。超时后**保持 audit**，绝不拒绝 |
+| `sskey` | 字符串 | **空（没有凭据）** | `< 96` 字节；phase B 的豁免凭据（我方 helper/reclaim 在 attach options 里带 `sskey=<per-boot 随机>`）。与 trust 路径是 **OR** 关系。**不是安全边界**：同用户可读文件即可伪造，只用于"防误伤自己" |
+| `sskeyfile` | 路径 | **空（不读文件）** | `< 1024` 字节；从文件第一行读同一把 `sskey`（helper 读、native 比对）。`sskey=` 非空时以 `sskey=` 为准 |
+
+> `attachguard.blockack` **不存在（已否决）**：不引入"先拒绝、再二次确认转正"的门。
+> `block` 的豁免只有 `sskey` 与 `attachguard.trust` 路径；误伤处置是
+> `logs/attach-rejected.jsonl` 的一行候选 + 人工粘贴进 `trust.jsonl` + 重启。
 
 > `sampleprefixes` 默认空：agent 不内置任何目标前缀。不配置时 hook 只做计数，
 > DEBUG 级别每 1000 次回调写一条 `hook.count`，不写逐条 `hook.callback`。
@@ -127,6 +145,13 @@ value        := 两侧空白/成对双引号会被去掉
 > `tickmethod` 默认空 = **不启用冗余触发**（不申请 `MethodEntry`、不起线程，行为与旧版完全一致）。
 > 非空时 native 用 `MethodEntry` 只挂在 `tickthread` 声明的线程上，命中 `tickmethod` 就 JNI 调 `tickbridge`；
 > 这是"对手摘掉 Forge 事件总线后"的根触发通道（Java 侧对应 `NativeTickBridge.gameTick()`）。见 §4.11。
+
+> `snapshot` 默认 1 = **只读取快照**：`GetEnv` 成功后、`SetEventCallbacks` 之前 `memcpy` 整张
+> `jvmtiInterface_1_`；之后 6 个目标函数（Retransform/Redefine/GetBytecodes/GetLoadedClasses/
+> SetEventCallbacks/GetVersionNumber）优先走副本。快照失败只记 WARN 并回到原 env（fail-open）。
+> `snapshottest=getversion` 是**取证开关**，默认 none；它会短暂改写全局 `GetVersionNumber` 槽并在
+> 同一函数内还原，发布形态不得开启。`tablewatch` 默认 0 = 不比对；非 0 时复用 watchdog 常驻
+> agent 线程周期做**只读**比对，变化只记 `jvmti.table.changed` / 恢复记 `jvmti.table.restored`。见 §4.12。
 
 ### 2.3 示例（中性占位符）
 
@@ -208,6 +233,12 @@ ss_log=legacy.log,ss_selftest=off
 | `patch.apply` | INFO | `seq` `mode` `name` `origSha12` `patchedLen` `applyCount` | **替换成功**（`new_class_data` 指向补丁字节） |
 | `patch.apply.failed` | ERROR | `seq` `name` `err` `action=keepOriginal` | 替换失败（分配失败等），原样放行 |
 | `patch.reject` | WARN | `seq` `mode` `name` `expectedOrigSha12` `actualSha12` `refuse=1` | 指纹不符，**拒绝替换** |
+| `hollow.init` | INFO | `dir` `mode=nativeGenerated+preGeneratedFallback` `pid` | B3 加载期打空初始化（native 生成 + 预生成回退） |
+| `hollow.state` | INFO | `active=0/1` `pid` `jar` `sha12` `classesDir` `targets` `reason=noActiveFile|pid-mismatch|noPidLine` | active.tsv/PID 门状态变化（`targets` = 内存目标清单条数） |
+| `dispatch.loadhollow` | INFO | `class` `methods` `bytes` `source=nativeGenerated|preGenerated` `count` `fallback=1`（仅回退时） | 命中目标类并返回打空字节（native 优先生成） |
+| `dispatch.loadhollow.fail` | WARN | `class` `reason` `action=failOpen` `fallback=pregenerated` `count` | 生成失败（随后回退预生成文件）或读取/分配失败 |
+| `dispatch.loadhollow.miss` | DEBUG | `class` `reason=notTarget|targetFileMissing|noPreGeneratedBytes` `count` | 未命中目标清单/标记/预生成文件（限频） |
+| `dispatch.loadhollow.summary` | INFO | `active` `hits` `generated` `fallback` `genfails` `missing` `fails` `refused` `dir` | VMDeath 打空汇总 |
 | `caps.potential` | INFO | `ok=1` `note=can_get_loaded_classes_requires_no_capability` | 能力探测 |
 | `caps.add` | INFO/WARN | `cap` `ok=0/1` `err` `reason=notInPotential` | 单个能力位申请结果 |
 | `caps.result` | INFO | `classHook` `retransform` `redefine` `getBytecodes` `tagObjects` `forceEarlyReturn` `constantPool` `fieldModification` `methodEntry` | 能力位汇总 |
@@ -223,9 +254,14 @@ ss_log=legacy.log,ss_selftest=off
 | `dump.disabled` | INFO/WARN | `reason=noDumpDir|noDumpClasses|mkdirFailed` `dir` | 未启用运行期字节导出（默认） |
 | `dump.mkdir` | WARN | `ok=0` `dir` `rc` `action=disableDump` | dumpDir 创建失败 |
 | `dump.config` | INFO | `ok=1` `dir` `classes` `maxPerClass` `maxFiles` `index=dump-index.tsv` | 导出已启用及限流配置 |
-| `dump.file` | INFO | `name` `sha12` `mode=load|retransform` `len` `overwrite=0/1` `index` | 成功导出一个类文件（class+sidecar+index 行） |
+| `dump.file` | INFO | `name` `sha12` `mode=load|retransform|applied` `len` `overwrite=0/1` `index`；`mode=applied` 时另有 `method` `desc` `file` | 成功导出一个类文件（class+sidecar+index 行）或一个 applied 方法字节文件（见 §4.13） |
 | `dump.limit` | WARN | `maxDumpFiles` `action=stopDumping` `skipped` | 总文件数到顶（只警告一次） |
-| `dump.fail` | WARN | `name` `sha12` `mode` `stage=class|sidecar|index` `rc` `action=continue` | 导出写文件失败（不影响类字节放行） |
+| `dump.fail` | WARN | `name` `sha12` `mode` `stage=class|sidecar|index|bin|hex|meta` `rc` `action=continue`；applied 另有 `method` `desc` | 导出写文件失败（不影响类字节放行） |
+| `applydump.disabled` | DEBUG/WARN | `reason=notConfigured|noDumpDir|noJvmtiEnv|newThreadObjectFailed|runAgentThreadFailed` | applied 取证请求通道未启用/启动失败（不致命） |
+| `applydump.start` | INFO | `dir` `pollMs` `mode=RunAgentThread` `request=applied-request.tsv` | applied 请求轮询线程已启动 |
+| `applydump.request` | INFO | `token` `class` `method` `desc` | 取走一个 applied 请求（正在找类/方法/GetBytecodes） |
+| `applydump.result` | INFO | `ok=0/1` `token` `class` `method` `desc` `len` `sha12` `file` `reason` | 一个 applied 请求的最终结果（成功后落盘并在锁外写 `dump.file mode=applied`） |
+| `applydump.result.fail` | WARN | `reason=openResultFile` | 结果文件写失败（不影响类字节/判定） |
 | `classes.summary` | INFO | `total` `prefixes` `specEntries` | GetLoadedClasses 总数 + 配置采样前缀数 + patchDir spec 数 |
 | `classes.prefix` | INFO | `index` `prefix` `count` | 各采样前缀命中数 |
 | `classes.spec` | INFO | `index` `name` `present=0/1` | patchDir manifest 声明的 spec 当前是否已加载 |
@@ -311,6 +347,14 @@ ss_log=legacy.log,ss_selftest=off
 | `ticktrigger.done` | INFO | `events` `calls` `errors` `ready` | E6-B 卸载汇总 |
 | `vm.init` | INFO | `ok=1` `phase=live` | OnLoad 模式 VMInit 回调 |
 | `vm.death` | INFO | `hookCallbacks` `patched` `rejects` `dumpFiles` `dumpFailures` | VMDeath（随后关闭日志） |
+| `jvmti.snapshot` | INFO/WARN | `taken=0/1` `size` `funcs=6` `reason`/`slot` | 私有函数表快照结果；`taken=0` 时 `action=failOpen`，后续包装自动走原 env（`snapshot=off` 不记本行） |
+| `jvmti.snapshot.fallback` | WARN | `func` `err` `retry` `count` | 快照调用返回 `JVMTI_ERROR_NOT_AVAILABLE`/`JVMTI_ERROR_WRONG_PHASE` 后用原 env 重试一次的结果（限频：前 10 次 + 每 100 次） |
+| `jvmti.version` | INFO/WARN | `ok=0/1` `version=0x...` `err` | 启动期通过包装读 `GetVersionNumber`（同时验证包装路径） |
+| `jvmti.tablewatch.start` | INFO | `intervalMs` `slots` | 只读表比对已启用（`tablewatch>0` 且快照生效）；线程与 watchdog 共用 |
+| `jvmti.tablewatch.disabled` | WARN | `reason=noSnapshot` `action=skip` | 配了 `tablewatch` 但没有快照：不比对、不自动重建快照 |
+| `jvmti.table.changed` | WARN | `changed` `slots`（最多 6 个槽名，逗号分隔） | 当前表与快照出现差异（只读观测，不修复表）；变化集合指纹变化时才记一条 |
+| `jvmti.table.restored` | INFO | `changed=0` | 当前表恢复到与快照一致（同样只在状态翻转时记一条） |
+| `jvmti.shield` | WARN | `TEST` `ok=0/1` `direct=ok/err` `snapshot=ok/err` `reason`/`exc`/`restored`/`protect` | **取证专用**（`snapshottest=getversion`）：原 env 应 `err`、快照应 `ok`；`TEST` 是字面标记，不是 key=value；还原失败另记 `TEST restore.fail` |
 
 ### 3.4 attach 器判定建议
 
@@ -704,6 +748,8 @@ event=restore.done name=com.example.Target ok=1 applied=1 baselineLen=378 baseli
 > 运行者声明的写动作）。`invariants` 为空或 `invariantms=0` 时**不读文件、不创建线程**，
 > 行为与旧版一致。代码零目标名：所有目标/期望值/恢复动作都来自运行者本地文件。
 
+> **路径限制**：`invariants=` 一律用 **ASCII 路径**——非 ASCII 路径经 `-agentpath` 传入时会被启动器按系统 ANSI 代码页转换，native 按 UTF-8 解码后打不开文件，记 `invariant.disabled reason=badFile` 且不启动检测线程；可直接运行的样例在 `native/starsword_jvmti/spec/invariants-starsword.tsv`。
+
 **不变量文件格式（UTF-8 无 BOM，TSV，`#` 整行注释、空行忽略，每行 4~6 列）：**
 
 ```text
@@ -931,6 +977,152 @@ tickms=0..10000                # 两次回调最小间隔（0 = 每个事件都�
    默认关闭，只在确认 Forge 事件被摘时开启；Java 侧 `NativeTickBridge` 与 Forge tick 入口
    做同 tick 去重（`tickOncePerTick`），两条触发同时活着也只跑一遍巡检。
 
+## 4.12 JVMTI 函数表私有快照 + 只读完整性观测（snapshot / tablewatch）
+
+> 用途：对手在运行期把全局 `jvmtiInterface_1_` 的槽位换成 proxy（锁表 / 假成功 / 转发后清能力）后，
+> 我方仍能完成"写类 / 查类 / 注册回调"。**只借"备份全表"这一步**，不锁表、不换槽、不做 proxy。
+
+**取快照的时机与语义：**
+
+1. `Agent_OnLoad` / `Agent_OnAttach` 的 `GetEnv` 成功后**立即**取快照，且必须在
+   `SetEventCallbacks` 之前——只有此时表里才是 JVM 原生指针；晚于对手锁表取到的就是 proxy。
+2. `snapshot=1`（默认）：`memcpy` 整张 `jvmtiInterface_1_` 到私有副本，校验 6 个关键槽非空
+   （`RetransformClasses` / `RedefineClasses` / `GetBytecodes` / `GetLoadedClasses` /
+   `SetEventCallbacks` / `GetVersionNumber`）；成功记 `jvmti.snapshot taken=1 size=<bytes> funcs=6`。
+3. 失败（`env` 为空 / 关键槽为空）只记 WARN `taken=0 reason=... action=failOpen`，**不阻断启动**；
+   之后所有包装自动走原 env，行为与旧版一致。
+4. `snapshot=0`：不取快照、不记任何 `jvmti.snapshot.*`；`snapshottest` 被忽略。
+
+**包装范围（本轮 5 个实际调用点 + 1 个预留）：**
+
+| 函数 | 包装 | 调用点 |
+| --- | --- | --- |
+| `RetransformClasses` | `ss_jv_retransform` | `ss_agent.c` M1 retransform |
+| `RedefineClasses` | `ss_jv_redefine` | 预留（本 agent 尚未调用 redefine） |
+| `GetBytecodes` | `ss_jv_get_bytecodes` | `ss_agent.c` M1 回读 |
+| `GetLoadedClasses` | `ss_jv_get_loaded_classes` | `ss_agent.c` 类统计 + retransform 定位（两处） |
+| `SetEventCallbacks` | `ss_jv_set_event_callbacks` | `ss_agent.c` 事件注册 |
+| `GetVersionNumber` | `ss_jv_get_version` | `ss_agent.c` 启动自检 |
+
+- 快照调用返回 `JVMTI_ERROR_NOT_AVAILABLE` / `JVMTI_ERROR_WRONG_PHASE` 时，自动用原 env **重试一次**，
+  记 `jvmti.snapshot.fallback func=<name> err=<n> retry=<n>`（限频）；重试失败如实返回错误。
+- 带 out 参数的函数（`GetBytecodes` / `GetLoadedClasses` / `GetVersionNumber`）**正常转发**；
+  本方案不拦截任何调用，所以不存在"拒绝且不转发"导致的堆损坏。
+- **永远不缓存**：`DisposeEnvironment`、`RawMonitor*`（Enter/Exit/Wait/Notify/NotifyAll/Create/Destroy）
+  继续走原 env；它们与 env 生命周期/锁身份绑定，缓存副本会破坏语义。
+- 其余 44 处普通 JVMTI 调用（`GetClassSignature` / `GetClassMethods` / `Deallocate` / ……）
+  本轮保持原样，后续可增量迁移到包装。
+
+**只读完整性观测（tablewatch）：**
+
+- `tablewatch=0`（默认）= 不比对；非 0 时复用 watchdog 常驻 agent 线程（`RunAgentThread`），
+  每 `<毫秒>` 把"当前表"复制到栈上后与快照**逐槽比较指针**。
+- 只在变化集合发生变化时记一行 `jvmti.table.changed changed=<n> slots=<名称列表，最多 6 个>`；
+  恢复一致记 `jvmti.table.restored changed=0`。不写表、不改指针、不"修复"表。
+- **不自动重建快照**：持续篡改必须保持可见；要重建只能由外部重新 attach（新进程/新 env）。
+- 没有快照时配 `tablewatch` 只记 `jvmti.tablewatch.disabled reason=noSnapshot action=skip`，不建线程。
+
+**取证开关（snapshottest=getversion，默认 none，发布形态不得开启）：**
+
+1. 仅当 `snapshot=1` 且快照生效时执行；
+2. 同一函数内：`VirtualProtect(PAGE_READWRITE)` → 保存原 `GetVersionNumber` 指针 →
+   `InterlockedExchangePointer` 换成返回 `JVMTI_ERROR_NOT_AVAILABLE` 的桩 → 用原 env 调用（期望错误）→
+   用快照包装调用（期望成功）→ 还原指针 → `VirtualProtect(原保护)`；
+3. 全程 SEH；任何异常/失败先还原再记 WARN，绝不 abort；还原失败记
+   `jvmti.shield TEST restore.fail`；
+4. 成功记 `jvmti.shield TEST ok=1 direct=err snapshot=ok`。
+
+示例（中性占位符）：
+
+```text
+event=jvmti.snapshot taken=1 size=1248 funcs=6
+event=jvmti.version ok=1 version=0x30110000
+event=jvmti.shield TEST ok=1 direct=err snapshot=ok
+event=jvmti.tablewatch.start intervalMs=5000 slots=156
+event=jvmti.table.changed changed=2 slots=RetransformClasses,GetBytecodes
+event=jvmti.table.restored changed=0
+```
+
+> 边界：快照只对"锁表发生在我方取快照之后"有效；对手若先锁表，快照里已经是被换过的指针。
+> 因此本能力必须与**启动期 `-agentpath` / 先手 attach**（B3）配套，不能单独当作"反锁表"。
+
+## 4.13 applied 取证：按 (class, method, desc) dump 当前已应用字节（`applydump`）
+
+> 用途：区分两种**不可混用**的材料——
+> - **基线 dump**（`dumpDir`/`dumpClasses`，§4.3）：`ClassFileLoadHook` **收到的输入字节**（整类），
+>   只能看"hook 链输入"，看不到链尾输出；
+> - **applied dump**（本节）：运行期 `GetBytecodes` 返回的**方法 Code 字节**，是"最终生效字节"。
+>   L2 回滚的合规指纹**必须**来自 applied。
+
+**启用方式：**
+
+```text
+dumpdir=<目录>,applydump=1,applydumppoll=250
+```
+
+`applydump=0`（默认）不创建任何线程，行为与引入前完全一致；`dumpdir` 为空时只记
+`applydump.disabled reason=noDumpDir`。`dumpClasses` **不是** applied 的前提
+（applied 请求本身即白名单），但两者指向同一目录时便于人工对照。
+
+**请求通道（与 `agent.take` 同形态）：** Java 侧把请求写成 `<dumpdir>/applied-request.tsv`
+（先写 `.tmp` 再原子改名），native 的独立 agent 线程按 `applydumppoll` 轮询、取走、处理：
+
+```text
+token=<任意标识，用于结果关联>
+class=<点号内部名>
+method=<方法名>
+desc=<JVM descriptor | *>
+```
+
+`desc=*` 表示"按方法名匹配第一个"，native 在结果里回报实际 descriptor。请求处理完即删除；
+同目录只保留一个请求/一个结果，L0 取证本身按项每小时限频，不会并发投递。
+
+**产物（同一 `dumpdir`）：**
+
+```text
+<类名>.<方法名>.<sha12>.applied.bin      # GetBytecodes 原始字节
+<类名>.<方法名>.<sha12>.applied.sha256   # 上面文件的 SHA-256（64 hex + 换行）
+<类名>.<方法名>.<sha12>.applied.hex      # 前 4KB 的小写 hex（人工分析）
+<类名>.<方法名>.<sha12>.applied.meta     # class/method/desc/len/sha256/hexBytes
+applied-index.tsv                        # 追加：sha256<TAB>class<TAB>method<TAB>desc<TAB>len<TAB>file
+```
+
+**结果文件：** `<dumpdir>/applied-result.tsv`，key=value 行：
+
+```text
+token=<原样回传>
+ok=1
+class=…
+method=…
+desc=…
+len=<方法字节数>
+sha12=<SHA-256 前 12 位>
+file=<.applied.bin 文件名>
+reason=
+```
+
+失败时 `ok=0` 且 `reason=request-unreadable|bad-request|class-not-loaded|getClassMethods|
+method-not-found|no-get-bytecodes-capability|getBytecodes|dump-failed`；失败**不改变**任何类字节、
+不影响 L0 判定。
+
+**边界（必须写清）：**
+
+1. applied 是**方法粒度**；它不是整类字节，**不能直接**当 `redefineClasses` 的载荷。
+   L2 的写回载荷来自我方 `GuardTransformer` 缓存的、结构校验过的整类字节；applied 提供的是
+   "健康时的合规指纹"与"被替换后的证据"。
+2. 只有 `applydump=1` 时才存在这条通道；没开时 Java 侧回退基线并标注 `source=baseline`。
+3. 线程只做 `GetLoadedClasses`/`GetClassMethods`/`GetMethodName`/`GetBytecodes` 与文件 IO，
+   不 retransform、不写类、不 JNI 调 Java；`GetBytecodes` 走 `ss_jv_get_bytecodes` 快照包装。
+
+示例：
+
+```text
+event=applydump.start dir=C:/srv/logs/contract-dump pollMs=250 mode=RunAgentThread
+event=applydump.request token=18f2a1 class=net.minecraft.world.entity.LivingEntity method=getHealth desc=()F
+event=dump.file name=net.minecraft.world.entity.LivingEntity method=getHealth desc=()F sha12=43686cf53716 mode=applied len=5 file=net.minecraft.world.entity.LivingEntity.getHealth.43686cf53716.applied.bin overwrite=0 index=1
+event=applydump.result ok=1 token=18f2a1 class=… method=getHealth desc=()F len=5 sha12=43686cf53716 file=…applied.bin reason=
+```
+
 ## 5. 能力位说明
 
 | 需求 | 能力位 | 说明 |
@@ -945,6 +1137,8 @@ tickms=0..10000                # 两次回调最小间隔（0 = 每个事件都�
 | M-E-b 结构不变量检测 | **无需额外能力位** | 只用 JNI 字段读/方法调用 + `GetLoadedClasses`；`invariants` 为空时不起线程 |
 | M-E-c 不变量 drift 自动恢复 | **无需额外能力位** | 只用 JNI 字段写/方法调用（有次数上限与异常隔离）；`invariantrestore=0` 时只检测 |
 | E6 字段写闸门（FieldModification） | `can_generate_field_modification_events` | 必需；缺失时 `fieldwatch.disabled reason=noFieldModificationCapability`
+| JVMTI 表私有快照（snapshot） | **无需额外能力位** | 只是 `memcpy` 当前 `jvmtiInterface_1_`；失败 fail-open |
+| 只读表变化观测（tablewatch） | **无需额外能力位** | 复用 watchdog agent 线程；只读比较，不写表/不改指针 |
 | 对象反查/早期返回 | `can_tag_objects` / `can_force_early_return` | 可选，失败不致命 |
 | 已加载类枚举 | **无需能力位** | `GetLoadedClasses` 不需要 capability；`jvmti.h` 中不存在 `can_get_loaded_classes` 位 |
 
@@ -973,6 +1167,11 @@ tickms=0..10000                # 两次回调最小间隔（0 = 每个事件都�
   E6-B 新增 `tickmethod`/`tickthread`/`tickbridge`/`tickms` 与 `ticktrigger.*` 事件（见 §4.11）；
   `caps.result` 追加 `fieldModification`/`methodEntry` 字段，`agent.ready` 追加
   `fieldwatchTargets`/`fieldwatchMs` 字段，`options.parse` 追加对应字段；旧 event 语义不变；
+- **0.5.0-snap** 新增 JVMTI 表私有快照与只读观测：`snapshot`/`snapshottest`/`tablewatch` 三个 options，
+  `jvmti.snapshot` / `jvmti.snapshot.fallback` / `jvmti.version` / `jvmti.tablewatch.start` /
+  `jvmti.tablewatch.disabled` / `jvmti.table.changed` / `jvmti.table.restored` / `jvmti.shield`
+  事件（见 §4.12）；`agent.ready` 与 `options.parse` 只追加 `snapshot`/`snapshottest`/`tablewatchMs` 字段；
+  `snapshottest=getversion` 是取证开关，发布形态默认 none；旧 event 语义不变；
 - 解析器遇到未知 event 应忽略并计数，不要报错；
 - `manifest.tsv` 算法标识缺失时默认按 SHA-256；
 - dump 导出产物（§4.3）是**只增不改**的离线输入：`dump-index.tsv` 只追加，`.class`/sidecar

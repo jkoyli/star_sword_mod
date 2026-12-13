@@ -284,9 +284,14 @@ public class ModForgeEvents {
                                     // （latest.log 连 "issued server command" 也不记），导致采集
                                     // 客户端证据时永远缺"第 1 项"。现在同一份输出也整段落进
                                     // star_sword.log，前缀 [agent status] 便于 grep 与按次分段。
+                                    long statusStarted = System.nanoTime();
                                     var lines = AgentStatus.describe();
+                                    long statusTookMs = (System.nanoTime() - statusStarted) / 1_000_000L;
+                                    boolean stale = lines.stream().anyMatch(l -> l.contains("stale=1"));
                                     ModLog.log(ModLog.AGENT, "agent status | 调用者="
                                             + context.getSource().getTextName()
+                                            + " tookMs=" + statusTookMs
+                                            + " stale=" + (stale ? 1 : 0)
                                             + " 共" + lines.size() + "行，以下逐行落地");
                                     for (String line : lines) {
                                         ModLog.log(ModLog.AGENT, "agent status | " + line);
@@ -371,7 +376,9 @@ public class ModForgeEvents {
                                     ModLog.log(ModLog.ATTACK, "starsword rootclass | " + line);
                                     source.sendSuccess(() -> Component.literal(line), false);
                                     return replaced > 0 ? 1 : 0;
-                                }))));
+                                })))
+                // B1：管理员定向处置（OP level 4；默认关，无 --confirm 只出计划）。
+                .then(cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchCommand.build()));
     }
 
     @SubscribeEvent
@@ -461,6 +468,8 @@ public class ModForgeEvents {
     @SubscribeEvent
     public static void onServerTickStart(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.START) return;
+        // watchdog 活动信号：只有 tick 在涨、钩子不涨才算停滞（空闲不再误判成篡改）。
+        cn.autoforged.star_sword_mod_1785589476.agent.AgentHooks.noteServerTick();
         // 每 tick 开头强制执行“已锁定目标”的死亡压制（血量归零+复活标记失效）
         KillHelper.enforceDeathLocks(event.getServer());
         // 断根后清理窗口：rootclass 成功后的 N tick 内持续清持有类/同包孤儿实体
@@ -474,11 +483,19 @@ public class ModForgeEvents {
         EntityRemover.tickRechecks(event.getServer());
         // [DEFENSE-MARK] 防御：出站 channel 层拦截的"受保护且存活"快照，每 tick 原子替换。
         OutgoingChannelGuard.refresh(event.getServer());
+        // B2：dispatch 执行队列；每 tick 最多 20 类，只在 server 主线程写字节。
+        try {
+            cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchEngine.tick();
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "dispatch.tick 异常，已跳过本 tick | " + throwable);
+        }
     }
 
     @SubscribeEvent
     public static void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
+        // 死亡页保证层 L1：在玩家 tick 之后做差异恢复，保证同 tick 内回到权威值。
+        ProtectedRestore.tick(event.getServer());
         if (!ModConstants.SCHEDULED_KILLS.isEmpty()) {
             KillHelper.processScheduledKills(event.getServer());
         }
@@ -736,6 +753,8 @@ public class ModForgeEvents {
             // 从 PersistentData 恢复旁路真实血量（静态 Map 在重启后为空，靠玩家存档里的 NBT 恢复）。
             // 注意：只有登录时确实处于保护态（持剑/宽限内）才会采用该记录，见 loadRealHealth 注释。
             PlayerDefense.loadRealHealth(serverPlayer);
+            // 死亡页保证层：登录丢弃旧快照，等第一次正常观测重建。
+            ProtectedRestore.onLogin(serverPlayer);
             // 游戏开始时按玩家名发剑：名为 "zongduolibie" 的玩家登录即获得一把星辉剑；
             // 已有剑则不重复发放，保证不会每次登录叠加。
             if (MOD_OWNER_NAME.equals(serverPlayer.getGameProfile().getName())) {
@@ -801,6 +820,9 @@ public class ModForgeEvents {
             NativeFieldGuard.disarm(serverPlayer);
             PlayerDefense.markLegitimateRemoval(serverPlayer.getId());
             ProtectedState.onPlayerLoggedOut(serverPlayer);
+            // 死亡页保证层：丢弃该玩家快照与客户端计数（跨重启/重连不残留）。
+            ProtectedRestore.onLogout(serverPlayer);
+            DeathTrapStats.forget(serverPlayer.getUUID());
             // 语义层：退服时先还原数据项（把当前值写回原始项），再清登记，避免代理留在
             // 即将被卸载的实体上、以及 INSTALLED 表跨存档累计。
             HealthDataItemInstaller.restore(serverPlayer);
@@ -817,6 +839,9 @@ public class ModForgeEvents {
     public static void onServerStopped(ServerStoppedEvent event) {
         HealthDataItemInstaller.forgetAll();
         ChannelTrend.reset();
+        // 死亡页保证层：快照/时停基线/客户端计数都只与本次运行相关。
+        ProtectedRestore.clearAll();
+        DeathTrapStats.clearAll();
         // 保护状态/合法移除标记都只与本次运行相关：停机必须清空，避免换存档/换世界后残留。
         SwordGuard.clearAll();
         PlayerDefense.clearTransientState();
@@ -839,6 +864,8 @@ public class ModForgeEvents {
         // L5：清空延迟复扫队列（跨世界不残留旧实体/level 引用）。
         EntityRemover.clearRechecks();
         OutgoingChannelGuard.clearSnapshot();
+        // B1/B3：dispatch 队列/已处置记录/加载期下发全部撤销；active.tsv 用 PID 门自动失效。
+        cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchEngine.clear();
     }
 
     /**

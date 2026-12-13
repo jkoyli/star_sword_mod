@@ -18,9 +18,11 @@
 #include "ss_check.h"
 #include "ss_dump.h"
 #include "ss_hook.h"
+#include "ss_hollow.h"
 #include "ss_fieldwatch.h"
 #include "ss_invariant.h"
 #include "ss_jniops.h"
+#include "ss_jvmti.h"
 #include "ss_log.h"
 #include "ss_options.h"
 #include "ss_patch.h"
@@ -218,7 +220,7 @@ static int ss_install_events(void)
     /* E6-B：冗余触发（MethodEntry 回调；事件在 ss_ticktrigger_start 里按需、按线程开启） */
     ss_ticktrigger_install_callback(&callbacks);
 
-    err = (*g_ss.jvmti)->SetEventCallbacks(g_ss.jvmti, &callbacks, (jint)sizeof(callbacks));
+    err = ss_jv_set_event_callbacks(g_ss.jvmti, &callbacks, (jint)sizeof(callbacks));
     if (err != JVMTI_ERROR_NONE) {
         ss_log_jvmti_error("event.callbacks", "SetEventCallbacks", err);
         return 0;
@@ -268,7 +270,7 @@ static void ss_report_loaded_classes(void)
         frame_pushed = 1;
     }
 
-    err = (*g_ss.jvmti)->GetLoadedClasses(g_ss.jvmti, &total, &classes);
+    err = ss_jv_get_loaded_classes(g_ss.jvmti, &total, &classes);
     if (err != JVMTI_ERROR_NONE) {
         ss_log_jvmti_error("classes.summary", "GetLoadedClasses", err);
         if (frame_pushed) {
@@ -377,7 +379,7 @@ static void ss_log_class_bytecodes(jclass klass, const char *phase)
                    "phase=%s class=%s method=%s sig=%s reason=no_get_bytecodes",
                    phase, class_dot, m_name, m_sig);
         } else {
-            berr = (*g_ss.jvmti)->GetBytecodes(g_ss.jvmti, methods[i], &bytecode_count, &bytecodes);
+            berr = ss_jv_get_bytecodes(g_ss.jvmti, methods[i], &bytecode_count, &bytecodes);
             if (berr == JVMTI_ERROR_NONE && bytecodes != NULL && bytecode_count > 0) {
                 char sha[SS_SHA256_HEX_SIZE];
                 ss_sha256_hex_of(bytecodes, (size_t)bytecode_count, sha);
@@ -440,7 +442,7 @@ static void ss_do_retransform_targets(void)
         frame_pushed = 1;
     }
 
-    err = (*g_ss.jvmti)->GetLoadedClasses(g_ss.jvmti, &total, &classes);
+    err = ss_jv_get_loaded_classes(g_ss.jvmti, &total, &classes);
     if (err != JVMTI_ERROR_NONE) {
         ss_log_jvmti_error("retransform.classes", "GetLoadedClasses", err);
         if (frame_pushed) {
@@ -491,7 +493,7 @@ static void ss_do_retransform_targets(void)
         ss_log_class_bytecodes(found[i], "before");
         {
             jclass target = found[i];
-            err = (*g_ss.jvmti)->RetransformClasses(g_ss.jvmti, 1, &target);
+            err = ss_jv_retransform(g_ss.jvmti, 1, &target);
         }
         if (err == JVMTI_ERROR_NONE) {
             ss_log(SS_LEVEL_INFO, "retransform.done", "name=%s ok=1", dot);
@@ -521,7 +523,8 @@ static void ss_run_post_init(void)
            "checkTargets=%d checkDelay=%d jniopsOps=%d jniopsDelay=%d watchdogMs=%d "
            "baselineEntries=%d verifyMs=%d restore=%d invariantEntries=%d invariantMs=%d "
            "invariantRestore=%d invariantRestoreMax=%d fieldwatchTargets=%d fieldwatchMs=%d "
-           "tickTrigger=%d tickMs=%d",
+           "tickTrigger=%d tickMs=%d snapshot=%d snapshottest=%s tablewatchMs=%d"
+           " applyDump=%d",
            g_ss.hook_callbacks, g_ss_patch_count, g_ss_opts.retransform_count,
            ss_dump_enabled(), g_ss_opts.check_class_count, g_ss_opts.check_delay,
            g_ss_opts.jniops_file[0] != '\0' ? 1 : 0, g_ss_opts.jniops_delay,
@@ -529,11 +532,19 @@ static void ss_run_post_init(void)
            g_ss_opts.restore, g_ss.invariant_entries, g_ss_opts.invariant_ms,
            g_ss_opts.invariant_restore, g_ss_opts.invariant_restore_max,
            g_ss_opts.fieldwatch_count, g_ss_opts.fieldwatch_ms,
-           g_ss_opts.tick_method[0] != '\0' ? 1 : 0, g_ss_opts.tick_ms);
+           g_ss_opts.tick_method[0] != '\0' ? 1 : 0, g_ss_opts.tick_ms,
+           g_ss_opts.snapshot, g_ss_opts.snapshottest, g_ss_opts.tablewatch_ms,
+           g_ss_opts.apply_dump);
     ss_report_loaded_classes();
     ss_do_retransform_targets();
+    /* ⑩ attachguard（Phase B：默认 audit / block 需显式开启）：inline hook
+     * instrument.dll!Agent_OnAttach。放在所有常驻线程之前——武装失败只让这一项能力
+     * unavailable，不影响其它探针（fail-open）。 */
+    (void)ss_attachguard_arm();
     /* 延迟回读：checkClasses 非空时用 RunAgentThread 起独立 agent 线程（不阻塞本线程） */
     (void)ss_check_start(g_ss.jvmti);
+    /* applied 取证：applydump=1 且 dumpDir 可用时轮询 applied-request.tsv（不阻塞本线程） */
+    (void)ss_applied_start(g_ss.jvmti);
     /* M4：jniops 延迟执行线程（jniops= 非空才启动） */
     (void)ss_jniops_start(g_ss.jvmti);
     /* M5：watchdog 常驻线程（watchdog>0 且 patchdir 有条目才启动）；默认关闭 */
@@ -548,10 +559,13 @@ static void ss_run_post_init(void)
     (void)ss_ticktrigger_start(g_ss.jvmti);
     ss_log(SS_LEVEL_INFO, "agent.post-init.done",
            "hookCallbacks=%lld retransformCallbacks=%lld patched=%lld rejects=%lld logDropped=%lld "
-           "dumpFiles=%lld dumpSkipped=%lld dumpFailures=%lld",
+           "dumpFiles=%lld dumpSkipped=%lld dumpFailures=%lld attachguardArmed=%d "
+           "attachguardCalls=%lld trusted=%lld foreign=%lld",
            g_ss.hook_callbacks, g_ss.hook_retransforms, g_ss.hook_patched,
            g_ss.hook_rejects, g_ss.log_dropped,
-           g_ss.dump_files, g_ss.dump_skipped, g_ss.dump_failures);
+           g_ss.dump_files, g_ss.dump_skipped, g_ss.dump_failures,
+           g_ss.attachguard_armed, g_ss.attachguard_calls,
+           g_ss.attachguard_trusted, g_ss.attachguard_foreign);
 }
 
 static void JNICALL ss_cb_vm_init(jvmtiEnv *jvmti_env, JNIEnv *env, jthread thread)
@@ -576,6 +590,8 @@ static void JNICALL ss_cb_vm_death(jvmtiEnv *jvmti_env, JNIEnv *env)
            g_ss.hook_callbacks, g_ss.hook_patched, g_ss.hook_rejects,
            g_ss.dump_files, g_ss.dump_failures);
     g_ss.shutting_down = 1;
+    /* B3：加载期打空汇总（预生成字节命中/失败/拒绝计数）。 */
+    ss_hollow_summary();
     /* E6：VMDeath 时先把 fieldwatch 汇总写进日志（线程可能还阻塞在 RawMonitorWait 上，
      * 这里顺便唤醒它；shutting_down 置位后不再做 JNI 全局引用释放）。 */
     ss_fieldwatch_done();
@@ -618,7 +634,9 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            "baselineDir=%s verifyMs=%d restore=%d invariants=%s invariantMs=%d "
            "invariantRestore=%d invariantRestoreMax=%d fieldwatch=%d fieldwatchMs=%d "
            "fieldguard=%s fieldreport=%s fieldbackup=%s fieldbackupMs=%d "
-           "tickmethod=%s tickthread=%s tickbridge=%s tickMs=%d",
+           "tickmethod=%s tickthread=%s tickbridge=%s tickMs=%d "
+           "snapshot=%d snapshottest=%s tablewatchMs=%d applyDump=%d applyDumpPollMs=%d "
+           "attachguard=%s attachguardWaitMs=%d sskey=%s",
            g_ss_opts.max_per_class, g_ss_opts.max_total, g_ss_opts.prefix_count,
            g_ss_opts.retransform_count, g_ss_opts.selftest, g_ss_opts.log_level,
            g_ss_opts.patch_dir[0] != '\0' ? g_ss_opts.patch_dir : "<empty>",
@@ -641,7 +659,13 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
            g_ss_opts.tick_method[0] != '\0' ? g_ss_opts.tick_method : "<empty>",
            g_ss_opts.tick_thread[0] != '\0' ? g_ss_opts.tick_thread : "<empty>",
            g_ss_opts.tick_bridge[0] != '\0' ? g_ss_opts.tick_bridge : "<empty>",
-           g_ss_opts.tick_ms);
+           g_ss_opts.tick_ms,
+           g_ss_opts.snapshot, g_ss_opts.snapshottest, g_ss_opts.tablewatch_ms,
+           g_ss_opts.apply_dump, g_ss_opts.apply_dump_poll_ms,
+           ss_attachguard_mode_name_for(g_ss_opts.attachguard),
+           g_ss_opts.attachguard_wait_ms,
+           g_ss_opts.attachguard_key[0] != '\0' ? "present"
+               : (g_ss_opts.attachguard_key_file[0] != '\0' ? "file" : "absent"));
     for (i = 0; i < g_ss_opts.prefix_count && i < 16; i++) {
         ss_log(SS_LEVEL_INFO, "options.prefix", "index=%d prefix=%s", i, g_ss_opts.prefixes[i]);
     }
@@ -672,6 +696,11 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
      *      之后 hook 命中的类只做文件写入（不在热路径里建目录）。 */
     ss_dump_reset();
     (void)ss_dump_init();
+
+    /* 2.55) B3：dispatch 加载期打空的落盘目录（默认 config/star_sword/hollow）。
+     *       这里只初始化目录字符串；active.tsv 在 CFLH 热路径按 1s 周期惰性读取，
+     *       因此 dispatch 在 JVM 启动之后任何时刻写文件都能生效，不需要重启。 */
+    ss_hollow_init(g_ss_opts.hollow_dir);
 
     /* 2.6) M4 jniops：解析运行者本地的操作声明文件（纯文件 IO，无 JVMTI 依赖）。
      *      jniops= 为空时只记一条 jniops.disabled，不改变旧行为。 */
@@ -723,6 +752,26 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
         return SS_RC_GETENV;
     }
     ss_log(SS_LEVEL_INFO, "agent.getenv", "ok=1 version=JVMTI_VERSION_1_2");
+
+    /*
+     * 5.5) JVMTI 函数表私有快照（必须在注册任何回调之前：此时表里还是 JVM 原生指针）。
+     *      只做 memcpy，不写全局表；失败只记 WARN 并让后续包装回到原 env（fail-open）。
+     *      snapshottest 默认 none，只有取证时才短暂替换 GetVersionNumber 槽并完整还原。
+     */
+    (void)ss_jvmti_snapshot_take(g_ss.jvmti, g_ss_opts.snapshot);
+    ss_jvmti_shield_test(g_ss.jvmti);
+    {
+        jint jvmti_version = 0;
+        jvmtiError version_err = ss_jv_get_version(g_ss.jvmti, &jvmti_version);
+
+        if (version_err == JVMTI_ERROR_NONE) {
+            ss_log(SS_LEVEL_INFO, "jvmti.version", "ok=1 version=0x%08x",
+                   (unsigned)jvmti_version);
+        } else {
+            ss_log(SS_LEVEL_WARN, "jvmti.version", "ok=0 err=%d name=%s",
+                   (int)version_err, ss_error_name(version_err));
+        }
+    }
 
     phase_err = (*g_ss.jvmti)->GetPhase(g_ss.jvmti, &phase);
     if (phase_err == JVMTI_ERROR_NONE) {
@@ -823,6 +872,10 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
            "hookCallbacks=%lld patched=%lld rejects=%lld dumpFiles=%lld dumpFailures=%lld",
            g_ss.hook_callbacks, g_ss.hook_patched, g_ss.hook_rejects,
            g_ss.dump_files, g_ss.dump_failures);
+    /* ⑩ attachguard：卸载时把 inline hook 的目标函数前 8 字节原子写回。
+     * 不调用 MinHook 的"禁用/删除 hook"两个 API：它们会暂停其它线程，删除还会释放
+     * trampoline，让 in-flight 的附加调用跳进已释放内存。 */
+    ss_attachguard_disarm("agent-unload");
     /* M-E-b/M-E-c：卸载时汇总不变量检测/恢复计数（线程未启动则什么都不记），
      * 并尽量释放基线对象全局引用（拿不到 JNIEnv 时交给进程退出回收）。 */
     ss_invariant_done();

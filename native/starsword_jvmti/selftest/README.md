@@ -22,9 +22,10 @@
 | `run-watchdog-selftest.ps1` | M5 端到端：`watchdog` -> tamper 覆盖（retransform / redefineClasses）-> `patch.reapply` 顶回 -> 最终行为仍为补丁值；含 redefine 控制组；`-Injection attach|startup` |
 | `run-verify-selftest.ps1` | M-E 端到端：`baselineDir` + `verify` + `restore` -> tamper 改方法体 -> `verify.drift` -> `restore.done` -> 行为回到基线值；含 `restore=0`/`verify=0`/无基线对照组；`-Injection attach|startup` |
 | `src/starsword/selftest/inv/{A,B,Holder,InvariantTargetMain}.java` | M-E-b/M-E-c 夹具：结构身份对象（A/B）、`Holder`（marker/map/counter）、长跑目标 JVM（打印 BASELINE/STATE，按标记触发篡改/还原/整只引用替换） |
-| `run-invariant-selftest.ps1` | M-E-b/M-E-c 端到端：`invariants` + `invariantms` 周期检测 -> `invariant.tick`/`drift`/`recovered`/`error`；restore 列 -> `invariant.baseline`/`invariant.restore`/`invariant.restore.limit`；含 ok/drift/error/off/badFile + 5 组恢复用例；`-Injection attach|startup` |
+| `run-invariant-selftest.ps1` | M-E-b/M-E-c 端到端：`invariants` + `invariantms` 周期检测 -> `invariant.tick`/`drift`/`recovered`/`error`；restore 列 -> `invariant.baseline`/`invariant.restore`/`invariant.restore.limit`；含 ok/drift/error/off/badFile + 5 组恢复用例；`-Injection attach|startup` |
 | `run-fieldwatch-selftest.ps1` | E6(+A) 端到端：`fieldwatch`/`fieldguard`/`fieldreport`/`fieldbackup` -> 受保护对象字段被写 -> native 回写；清空 Java 侧集合同步后被 native 备份灌回；未受保护对象不误写；**14 项检查** |
 | `run-ticktrigger-selftest.ps1` | E6-B 端到端：`tickmethod`/`tickthread`/`tickbridge` -> MethodEntry 只在声明线程上开启 -> JNI 调 Java bridge；其它线程不触发；**9 项检查** |
+| `hollowgen/` | B3 native 打空生成器：`run-hollowgen-selftest.ps1` 离线验证（Fixture/构造器/默认值/结构）；`run-native-hollow-selftest.ps1` 用真实 JVM + `-agentpath` 验证 CFLH 命中 `source=nativeGenerated` 与生成失败回退 `source=preGenerated fallback=1` |
 
 ## 运行
 
@@ -38,6 +39,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-m0-selftest.p
 - `-Keep` 保留 `%TEMP%\starsword_jvmti_m0`（class/日志/控制台输出）便于排查。
 - 目标 JVM 的 agent options 由脚本生成：
   `log=<绝对路径>,sampleprefixes=starsword.selftest.,maxPerClass=3,maxTotal=500,retransform=starsword.selftest.DummyMain`
+
+## B3 native 打空生成器（hollowgen，不需要启动 agent）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\hollowgen\run-hollowgen-selftest.ps1
+# 期望最后一行：HOLLOWGEN SELFTEST OK (methods=9)
+```
+
+该脚本只用 `javac` + `gcc`：把 `Fixture.java` 编译成原始 `.class`，由独立 harness 直接链接
+**与最终 DLL 同一份** `src/ss_hollowgen.c` 生成新 `.class`，再用 JDK 加载生成类断言
+构造器仍执行、各方法返回默认值、void 不再改状态，并用 `HollowStructure` 指纹 + `javap -p -s`
+确认结构不变。它不验证 CFLH/PID 门/真机加载，那些属于集成验证。
+
+真实 JVM 的 CFLH 集成（需要先有 `build-gen\starsword_jvmti.dll`）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\hollowgen\run-native-hollow-selftest.ps1
+# 期望最后一行：NATIVE HOLLOW SELFTEST OK
+```
+
+它用 `-agentpath` 启动纯 JDK 目标 JVM，等目标打印 PID 后写 `active.tsv`（PID 门）+ 预生成标记，
+再让目标加载类：`LateTarget.probe()` 必须从 42 变成 0，日志必须出现
+`source=nativeGenerated`；`FallbackOnly`（只有构造器）则验证生成失败后回退
+`source=preGenerated fallback=1`，类加载不失败。
 
 ## 断言内容（M0）
 
@@ -308,3 +333,26 @@ restore-collection / restore-limit / restore-badspec；off 不传；restore-disa
 
 本机实测：`-Injection startup` **153 项检查全绿**；`-Injection attach` **147 项全绿**。
 事件/字段契约见 `../PROTOCOL.md §4.9`；实现机制与实测结论见 `../README.md §11.9 / §13.9 / §15.28-35`。
+
+## JVMTI 表快照（snapshot / snapshottest / tablewatch）
+
+```powershell
+cd native\starsword_jvmti
+# 默认 build-snap\starsword_jvmti.dll；-Build 用 gcc 现场重建（不覆盖 build-e6）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\selftest\run-snapshot-selftest.ps1 -Build -Keep
+# 期望最后一行：SS_JYMTI SNAPSHOT SELFTEST OK (N checks)
+```
+
+三组用例（全部 `-agentpath` 直启，纯 JDK 夹具 `DummyMain` + `Sample` + `SampleAux`）：
+
+1. `snapshot=on,snapshottest=getversion`：断言 `jvmti.snapshot taken=1 size=... funcs=6` 与
+   `jvmti.shield TEST ok=1 direct=err snapshot=ok`——全局 `GetVersionNumber` 槽被换成
+   `NOT_AVAILABLE` 桩后，原 env 必须失败、私有快照必须成功；还断言没有 `TEST restore.fail`、
+   `jvmti.version ok=1`、进程不崩。
+2. `snapshot=off`：断言**没有** `jvmti.snapshot.*` / `jvmti.shield`，但 `agent.ready` /
+   `classes.summary` 正常、夹具跑到 `DONE`（fail-open）。
+3. `snapshot=on,tablewatch=500`：断言 `jvmti.tablewatch.start intervalMs=500`，且稳态 15s 内
+   **没有** `jvmti.table.changed` / `jvmti.table.restored`（表未被篡改时保持安静）。
+
+边界：快照只对"锁表发生在我方取快照之后"有效；对手先锁表时不做假成功（见 `../PROTOCOL.md §4.12`）。
+`snapshottest` 是取证开关，发布形态保持 `none`。

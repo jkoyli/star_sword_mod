@@ -52,6 +52,15 @@ public final class AgentInstrumentation {
     /** {@code Instrumentation} 接口上的枚举方法名。 */
     private static final String GET_ALL_LOADED_CLASSES = "getAllLoadedClasses";
 
+    /** {@code Instrumentation#isModifiableClass(Class)}：判断 JVM 是否允许 redefine/retransform。 */
+    private static final String IS_MODIFIABLE_CLASS = "isModifiableClass";
+
+    /** {@code Instrumentation#redefineClasses(ClassDefinition[])}：dispatch 写打空字节的唯一入口。 */
+    private static final String REDEFINE_CLASSES = "redefineClasses";
+
+    /** {@code java.lang.instrument.ClassDefinition}：redefine 的入参类型（同样只按名字反射）。 */
+    private static final String CLASS_DEFINITION_TYPE = "java.lang.instrument.ClassDefinition";
+
     /** 快照 TTL：约 1.5 秒（30 tick）。 */
     private static final long SNAPSHOT_TTL_NANOS = 1_500_000_000L;
 
@@ -65,6 +74,15 @@ public final class AgentInstrumentation {
 
     /** {@code Instrumentation#getAllLoadedClasses} 对应的接口方法；{@code null} 表示尚未接通。 */
     private static volatile Method getAllLoadedClasses;
+
+    /** {@code Instrumentation#isModifiableClass(Class)} 对应的接口方法。 */
+    private static volatile Method isModifiableClass;
+
+    /** {@code Instrumentation#redefineClasses(ClassDefinition[])} 对应的接口方法。 */
+    private static volatile Method redefineClasses;
+
+    /** {@code ClassDefinition(Class,byte[])} 构造器；redefine 时逐类构造。 */
+    private static volatile java.lang.reflect.Constructor<?> classDefinitionCtor;
 
     /** 最近一次枚举的快照（共享、只读）。 */
     private static volatile Class<?>[] snapshot;
@@ -92,6 +110,7 @@ public final class AgentInstrumentation {
             Method method = resolveGetter();
             instrumentation = instrumentationObject;
             getAllLoadedClasses = method;
+            resolveRedefineSupport();
             synchronized (SNAPSHOT_LOCK) {
                 snapshot = null;
                 snapshotExpiresAt = 0L;
@@ -154,6 +173,71 @@ public final class AgentInstrumentation {
         }
     }
 
+    // ===================== dispatch（B2/B3）写字节能力 =====================
+
+    /**
+     * JVM 是否允许对本类做 redefine（dispatch 打空的前置条件）。
+     *
+     * <p>未接通 agent、类为数组/基本类型、或 JVM 明确拒绝时返回 {@code false}。
+     */
+    public static boolean isModifiable(Class<?> type) {
+        if (type == null) {
+            return false;
+        }
+        Method method = isModifiableClass;
+        Object target = instrumentation;
+        if (method == null || target == null) {
+            return false;
+        }
+        try {
+            Object result = method.invoke(target, type);
+            return result instanceof Boolean value && value;
+        } catch (Throwable throwable) {
+            logThrottled("AgentInstrumentation.isModifiableFail",
+                    "AgentInstrumentation isModifiableClass 失败 | 类=" + type.getName()
+                            + " 异常=" + throwable);
+            return false;
+        }
+    }
+
+    /**
+     * 用 JVM 的 {@code redefineClasses} 写回一份已通过结构校验的字节。
+     *
+     * <p>为什么走反射：{@code ClassDefinition} 与 {@code Instrumentation} 都在 {@code java.instrument}
+     * 模块，模组层默认不读该模块；用 {@code Class.forName} + {@code Method.invoke} 不要求模块可读。
+     *
+     * @return {@code null} 表示成功；否则是给日志用的失败原因（不抛异常）
+     */
+    public static String redefine(Class<?> type, byte[] bytes) {
+        if (type == null) {
+            return "type-null";
+        }
+        if (bytes == null || bytes.length < 10) {
+            return "bytes-empty";
+        }
+        Method method = redefineClasses;
+        java.lang.reflect.Constructor<?> ctor = classDefinitionCtor;
+        Object target = instrumentation;
+        if (method == null || ctor == null || target == null) {
+            return "instrumentation-unavailable";
+        }
+        try {
+            Object definition = ctor.newInstance(type, bytes);
+            Object array = java.lang.reflect.Array.newInstance(
+                    ctor.getDeclaringClass(), 1);
+            java.lang.reflect.Array.set(array, 0, definition);
+            method.invoke(target, array);
+            return null;
+        } catch (java.lang.reflect.InvocationTargetException wrapper) {
+            Throwable cause = wrapper.getCause() == null ? wrapper : wrapper.getCause();
+            return cause.getClass().getSimpleName()
+                    + (cause.getMessage() == null ? "" : ":" + cause.getMessage());
+        } catch (Throwable throwable) {
+            return throwable.getClass().getSimpleName()
+                    + (throwable.getMessage() == null ? "" : ":" + throwable.getMessage());
+        }
+    }
+
     // ===================== 反射细节 =====================
 
     /**
@@ -172,6 +256,30 @@ public final class AgentInstrumentation {
         Class<?> instrumentationType = Class.forName(INSTRUMENTATION_TYPE, false,
                 AgentInstrumentation.class.getClassLoader());
         return instrumentationType.getMethod(GET_ALL_LOADED_CLASSES);
+    }
+
+    /** 解析 redefine 需要的三个反射句柄；失败只记日志，dispatch 会因此报 {@code instrumentation-unavailable}。 */
+    private static void resolveRedefineSupport() {
+        try {
+            Class<?> instrumentationType = Class.forName(INSTRUMENTATION_TYPE, false,
+                    AgentInstrumentation.class.getClassLoader());
+            if (isModifiableClass == null) {
+                isModifiableClass = instrumentationType.getMethod(IS_MODIFIABLE_CLASS, Class.class);
+            }
+            Class<?> definitionType = Class.forName(CLASS_DEFINITION_TYPE, false,
+                    AgentInstrumentation.class.getClassLoader());
+            if (redefineClasses == null) {
+                redefineClasses = instrumentationType.getMethod(REDEFINE_CLASSES,
+                        java.lang.reflect.Array.newInstance(definitionType, 0).getClass());
+            }
+            if (classDefinitionCtor == null) {
+                classDefinitionCtor = definitionType.getConstructor(Class.class, byte[].class);
+            }
+        } catch (Throwable throwable) {
+            logThrottled("AgentInstrumentation.redefineResolveFail",
+                    "AgentInstrumentation redefine 反射句柄解析失败，dispatch 将不可用 | 异常="
+                            + throwable);
+        }
     }
 
     /** 在真实 Instrumentation 实例上调用 {@code getAllLoadedClasses()}；失败返回 {@code null}。 */

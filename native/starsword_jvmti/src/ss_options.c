@@ -11,12 +11,18 @@
 
 #include <string.h>
 
+/* applied 取证请求轮询：默认 250ms，范围 50..5000ms（纯文件 stat，成本可忽略）。 */
+#define SS_APPLYDUMP_POLL_DEFAULT_MS 250
+#define SS_APPLYDUMP_POLL_MIN_MS     50
+#define SS_APPLYDUMP_POLL_MAX_MS     5000
+
 /* 内部 key 枚举（用于重复 key 检测与列表续值） */
 enum ss_opt_key {
     SS_KEY_NONE = -1,
     SS_KEY_LOG = 0,
     SS_KEY_LOGLEVEL,
     SS_KEY_PATCHDIR,
+    SS_KEY_HOLLOWDIR,
     SS_KEY_SAMPLEPREFIXES,
     SS_KEY_RETRANSFORM,
     SS_KEY_DUMPDIR,
@@ -53,11 +59,24 @@ enum ss_opt_key {
     SS_KEY_TICKTHREAD,
     SS_KEY_TICKBRIDGE,
     SS_KEY_TICKMS,
+    SS_KEY_SNAPSHOT,
+    SS_KEY_SNAPSHOTTEST,
+    SS_KEY_TABLEWATCH,
+    SS_KEY_APPLYDUMP,
+    SS_KEY_APPLYDUMPPOLL,
+    SS_KEY_ATTACHGUARD,
+    SS_KEY_ATTACHGUARDWAIT,
+    SS_KEY_ATTACHGUARDSTATUS,
+    SS_KEY_ATTACHGUARDTRUST,
+    SS_KEY_ATTACHGUARDREADY,
+    SS_KEY_ATTACHGUARDREADYWAIT,
+    SS_KEY_SSKEY,
+    SS_KEY_SSKEYFILE,
     SS_KEY_COUNT
 };
 
 static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
-    "log", "loglevel", "patchdir", "sampleprefixes", "retransform",
+    "log", "loglevel", "patchdir", "hollowdir", "sampleprefixes", "retransform",
     "dumpdir", "dumpclasses", "maxdumpclass", "maxdumpfiles",
     "maxperclass", "maxtotal", "selftest", "checkclasses", "checkdelay",
     "jniops", "jnioplayat", "jniopswaitclass", "jniopstries", "jniopsinterval",
@@ -66,7 +85,12 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "invariants", "invariantms", "invariantrestore", "invariantrestoremax",
     "fieldwatch", "fieldguard", "fieldreport", "fieldwatchms",
     "fieldbackup", "fieldbackupms",
-    "tickmethod", "tickthread", "tickbridge", "tickms"
+    "tickmethod", "tickthread", "tickbridge", "tickms",
+    "snapshot", "snapshottest", "tablewatch",
+    "applydump", "applydumppoll",
+    "attachguard", "attachguardwait", "attachguardstatus", "attachguard.trust",
+    "attachguardready", "attachguardreadywait",
+    "sskey", "sskeyfile"
 };
 
 /* 把 raw 值两侧的成对双引号去掉（agent options 不是 shell 命令行，但 attach 器可能带引号） */
@@ -93,6 +117,11 @@ void ss_options_defaults(ss_options *opts)
     memset(opts, 0, sizeof(*opts));
     ss_strlcpy(opts->log_path, "starsword_jvmti.log", sizeof(opts->log_path));
     opts->patch_dir[0] = '\0';
+    /*
+     * B3 dispatch 加载期打空默认路径：相对当前进程工作目录（专用服通常就是服务端根目录）。
+     * 只读该目录下的 active.tsv；文件不存在 / PID 不匹配 = 完全不生效（默认关闭）。
+     */
+    ss_strlcpy(opts->hollow_dir, "config/star_sword/hollow", sizeof(opts->hollow_dir));
     opts->retransform_count = 0;
     opts->max_per_class = 3;
     opts->max_total = 20000;
@@ -108,6 +137,15 @@ void ss_options_defaults(ss_options *opts)
     opts->dump_class_count = 0;
     opts->dump_max_per_class = 2;
     opts->dump_max_files = 200;
+
+    /*
+     * applied 取证默认**关闭**：applydump=0 = 不创建轮询线程，行为与引入前完全一致。
+     * 开启后只轮询 <dumpdir>/applied-request.tsv（运行者/模组显式投递的请求），
+     * 用 GetBytecodes 读"当前已应用的方法字节"，写 mode=applied 的 dump.file 事件。
+     * 它与基线 dump（ClassFileLoadHook 输入字节）是两种材料，不可混用。
+     */
+    opts->apply_dump = 0;
+    opts->apply_dump_poll_ms = SS_APPLYDUMP_POLL_DEFAULT_MS;
 
     /*
      * 采样前缀默认**为空**：agent 是通用工具，不认识任何具体目标。
@@ -155,6 +193,16 @@ void ss_options_defaults(ss_options *opts)
     opts->watchdog_ms = 0;
 
     /*
+     * JVMTI 表私有快照默认**开启**：GetEnv 成功后立刻复制整张 jvmtiInterface_1，
+     * 之后写类/查类/注册回调优先走副本；失败只记 WARN 并回到原 env（fail-open）。
+     * snapshottest 默认 none = 不执行任何写全局表的取证动作；发布形态不得开启。
+     * tablewatch 默认 0 = 不周期比对表变化；非 0 时单位毫秒，只读观测、绝不修表。
+     */
+    opts->snapshot = 1;
+    ss_strlcpy(opts->snapshottest, "none", sizeof(opts->snapshottest));
+    opts->tablewatch_ms = 0;
+
+    /*
      * M-E 类字节基线默认**关闭**：baselineDir= 为空 = 不加载基线、不起检测线程。
      * verify=0 时不周期检测；restore 默认 1（检测到 drift 后用基线字节恢复），
      * 但只有 baselineDir 非空且 verify 非 0 时才可能触发恢复。
@@ -194,6 +242,22 @@ void ss_options_defaults(ss_options *opts)
     opts->tick_thread[0] = '\0';
     opts->tick_bridge[0] = '\0';
     opts->tick_ms = 0;
+
+    /*
+     * ⑩ attachguard 默认 **audit**（最小干预的可观测档）：装 inline hook、记录每一次
+     * 运行期附加，然后无条件调用原 Agent_OnAttach。
+     * 绝不默认 block——"默认拒绝"会在用户不知情时锁死自己的 reclaim 路径。
+     * sskey/sskeyfile 是豁免凭据（与 attachguard.trust 路径 OR）；解析后由 native 判定。
+     */
+    opts->attachguard = SS_ATTACHGUARD_AUDIT;
+    opts->attachguard_wait_ms = SS_ATTACHGUARD_WAIT_DEFAULT_MS;
+    opts->attachguard_key[0] = '\0';
+    opts->attachguard_key_file[0] = '\0';
+    opts->attachguard_status_path[0] = '\0';
+    opts->attachguard_trust_path[0] = '\0';
+    ss_strlcpy(opts->attachguard_ready_path, "config/star_sword/.attachguard-ready",
+               sizeof(opts->attachguard_ready_path));
+    opts->attachguard_ready_wait_ms = SS_ATTACHGUARD_READY_DEFAULT_MS;
 }
 
 /* 追加一条 fieldwatch spec（列表型 key） */
@@ -441,6 +505,9 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
     case SS_KEY_PATCHDIR:
         ss_strlcpy(opts->patch_dir, value, sizeof(opts->patch_dir));
         break;
+    case SS_KEY_HOLLOWDIR:
+        ss_strlcpy(opts->hollow_dir, value, sizeof(opts->hollow_dir));
+        break;
     case SS_KEY_DUMPDIR:
         ss_strlcpy(opts->dump_dir, value, sizeof(opts->dump_dir));
         break;
@@ -577,6 +644,40 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
     case SS_KEY_TICKMS:
         opts->tick_ms = ss_parse_int(value, opts->tick_ms, 0, SS_TICKTRIGGER_MAX_MS);
         break;
+    case SS_KEY_SNAPSHOT:
+        /* 0/off/false/no = 不取快照，全部调用走原 env（fail-open，旧行为不变） */
+        opts->snapshot = ss_parse_bool(value, opts->snapshot);
+        break;
+    case SS_KEY_SNAPSHOTTEST:
+        /* 只认 none / getversion；其它值保持默认并计入 truncated（不猜） */
+        if (ss_strcasecmp_ascii(value, "none") == 0) {
+            ss_strlcpy(opts->snapshottest, "none", sizeof(opts->snapshottest));
+        } else if (ss_strcasecmp_ascii(value, "getversion") == 0) {
+            ss_strlcpy(opts->snapshottest, "getversion", sizeof(opts->snapshottest));
+        } else {
+            opts->truncated_count++;
+        }
+        break;
+    case SS_KEY_TABLEWATCH:
+        /* 毫秒，0（关）或 100..3600000；非 0 但过小时钳到下限 */
+        {
+            int tw = ss_parse_int(value, opts->tablewatch_ms, 0, SS_TABLEWATCH_MAX_MS);
+            if (tw > 0 && tw < SS_TABLEWATCH_MIN_MS) {
+                tw = SS_TABLEWATCH_MIN_MS;
+            }
+            opts->tablewatch_ms = tw;
+        }
+        break;
+    case SS_KEY_APPLYDUMP:
+        /* 0（默认）= 不轮询 applied 取证请求；1 = 起独立 agent 线程轮询文件 */
+        opts->apply_dump = ss_parse_bool(value, opts->apply_dump);
+        break;
+    case SS_KEY_APPLYDUMPPOLL:
+        /* 毫秒，50..5000（小于下限钳到 50，避免忙等） */
+        opts->apply_dump_poll_ms = ss_parse_int(value, opts->apply_dump_poll_ms,
+                                                SS_APPLYDUMP_POLL_MIN_MS,
+                                                SS_APPLYDUMP_POLL_MAX_MS);
+        break;
     case SS_KEY_FIELDWATCHMS:
         /* 毫秒，100..60000；非 0 但过小时钳到下限（0 也按默认值处理） */
         {
@@ -584,6 +685,54 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
                                    SS_FIELDWATCH_MIN_MS, SS_FIELDWATCH_MAX_MS);
             opts->fieldwatch_ms = fwm;
         }
+        break;
+    case SS_KEY_ATTACHGUARD:
+        /* off|audit|log|block（大小写不敏感）；未知值保持默认 audit 并计入 truncated（不猜） */
+        if (ss_strcasecmp_ascii(value, "off") == 0 || ss_strcasecmp_ascii(value, "0") == 0
+            || ss_strcasecmp_ascii(value, "false") == 0 || ss_strcasecmp_ascii(value, "panic") == 0) {
+            opts->attachguard = SS_ATTACHGUARD_OFF;
+        } else if (ss_strcasecmp_ascii(value, "audit") == 0
+                   || ss_strcasecmp_ascii(value, "record") == 0) {
+            opts->attachguard = SS_ATTACHGUARD_AUDIT;
+        } else if (ss_strcasecmp_ascii(value, "log") == 0) {
+            opts->attachguard = SS_ATTACHGUARD_LOG;
+        } else if (ss_strcasecmp_ascii(value, "block") == 0) {
+            opts->attachguard = SS_ATTACHGUARD_BLOCK;
+        } else {
+            opts->truncated_count++;
+        }
+        break;
+    case SS_KEY_ATTACHGUARDWAIT:
+        /* 毫秒，0..30000；0 = 不等待（一次 GetModuleHandle 结果即定论） */
+        opts->attachguard_wait_ms = ss_parse_int(value, opts->attachguard_wait_ms,
+                                                  SS_ATTACHGUARD_WAIT_MIN_MS,
+                                                  SS_ATTACHGUARD_WAIT_MAX_MS);
+        break;
+    case SS_KEY_ATTACHGUARDSTATUS:
+        /* 状态行落盘路径（Java 侧读它显示 attachguard: ...） */
+        ss_strlcpy(opts->attachguard_status_path, value, sizeof(opts->attachguard_status_path));
+        break;
+    case SS_KEY_ATTACHGUARDTRUST:
+        /* Java 归一化的 trust TSV：<sha256>\t<规范化绝对路径>；native 只按路径匹配。 */
+        ss_strlcpy(opts->attachguard_trust_path, value, sizeof(opts->attachguard_trust_path));
+        break;
+    case SS_KEY_ATTACHGUARDREADY:
+        /* Java 写的就绪文件；空 = 相对工作目录的 config/star_sword/.attachguard-ready。 */
+        ss_strlcpy(opts->attachguard_ready_path, value, sizeof(opts->attachguard_ready_path));
+        break;
+    case SS_KEY_ATTACHGUARDREADYWAIT:
+        /* 毫秒，0..60000；0 = 不等（缺就绪文件立即 audit degraded）。 */
+        opts->attachguard_ready_wait_ms = ss_parse_int(value, opts->attachguard_ready_wait_ms,
+                                                       SS_ATTACHGUARD_READY_MIN_MS,
+                                                       SS_ATTACHGUARD_READY_MAX_MS);
+        break;
+    case SS_KEY_SSKEY:
+        /* 豁免凭据；block 档的唯一"自己人"证据之一（另一个是 trust 路径）。 */
+        ss_strlcpy(opts->attachguard_key, value, sizeof(opts->attachguard_key));
+        break;
+    case SS_KEY_SSKEYFILE:
+        /* 与 sskey= 二选一：sskey= 优先；文件读不到时按"没有 key"处理（绝不回落到放行） */
+        ss_strlcpy(opts->attachguard_key_file, value, sizeof(opts->attachguard_key_file));
         break;
     default:
         break;

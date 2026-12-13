@@ -23,7 +23,34 @@ extern "C" {
 /* ---- 标识与版本 ---------------------------------------------------------- */
 #define SS_AGENT_NAME    "starsword_jvmti"
 /* 版本号：M0 = 0.1.x；M1 起按里程碑递增，日志里会输出 */
-#define SS_AGENT_VERSION "0.4.0-e6"
+#define SS_AGENT_VERSION "0.5.0-snap"
+
+/* ---- attachguard（⑩：运行期附加守卫；Phase B 可拒绝，默认 audit） ----------
+ * 档位数值是"最小干预优先"的单调序列：off < audit < log < block。
+ * 默认 audit：装 hook、记录每一次 attach 调用，然后**无条件**放行原函数。
+ * block 只拒绝未豁免（sskey 或 trust 路径命中）的 Java agent；武装前必须先过自检。
+ */
+#define SS_ATTACHGUARD_OFF    0
+#define SS_ATTACHGUARD_AUDIT  1
+#define SS_ATTACHGUARD_LOG    2
+#define SS_ATTACHGUARD_BLOCK  3
+#define SS_ATTACHGUARD_KEY_LEN            96   /* sskey= 的最大长度（含 NUL） */
+#define SS_ATTACHGUARD_OPTIONS_LOG_MAX   160   /* attachguard.audit 里 options= 的截断长度 */
+#define SS_ATTACHGUARD_WAIT_DEFAULT_MS  3000   /* 等 instrument.dll 的默认上限（毫秒） */
+#define SS_ATTACHGUARD_WAIT_MIN_MS         0
+#define SS_ATTACHGUARD_WAIT_MAX_MS     30000
+#define SS_ATTACHGUARD_STATUS_LEN        256   /* 状态行缓冲 */
+#define SS_ATTACHGUARD_TRUST_MAX         512   /* trust TSV 最多读入条目（Java 侧同值） */
+#define SS_ATTACHGUARD_TRUST_LINE_MAX   2048   /* trust TSV 单行上限（sha256 + tab + 路径） */
+#define SS_ATTACHGUARD_REASON_LEN        192   /* 未武装原因（状态文件可见） */
+/* ---- ⑩-C 任务 2：就绪文件 + 延迟武装（启动期 -agentpath 与 Java 写 TSV 的时序缺口） ---- */
+#define SS_ATTACHGUARD_READY_DEFAULT_MS 10000  /* 等就绪文件的默认上限（毫秒） */
+#define SS_ATTACHGUARD_READY_MIN_MS         0
+#define SS_ATTACHGUARD_READY_MAX_MS     60000
+#define SS_ATTACHGUARD_READY_POLL_MS      200  /* 轮询周期；远快于 10s 预算，又不忙等 */
+#define SS_ATTACHGUARD_READY_LINE_MAX     256
+#define SS_ATTACHGUARD_DEFAULT_READY_PATH "config/star_sword/.attachguard-ready"
+#define SS_ATTACHGUARD_DEFAULT_TRUST_PATH "config/star_sword/.trust-cache.tsv"
 
 /* ---- 容量上限（全部固定上界，热路径零动态分配） -------------------------- */
 #define SS_MAX_PATH            1024
@@ -69,6 +96,10 @@ extern "C" {
 /* ---- M5 watchdog（防覆盖）容量 ------------------------------------------ */
 #define SS_WATCHDOG_MIN_MS        100    /* watchdog=<ms> 下限（越小越可能抖） */
 #define SS_WATCHDOG_MAX_MS   3600000    /* watchdog=<ms> 上限（1 小时） */
+/* ---- JVMTI 函数表私有快照 / 只读完整性观测 ------------------------------- */
+#define SS_TABLEWATCH_MIN_MS      100    /* tablewatch=<ms> 下限（低于它钳到 100） */
+#define SS_TABLEWATCH_MAX_MS  3600000    /* tablewatch=<ms> 上限（1 小时） */
+#define SS_SNAPSHOT_TEST_LEN       16    /* snapshottest= 文本缓冲（none/getversion） */
 
 /* ---- M-E 类字节基线 / 周期完整性检测 / 恢复 容量 ------------------------- */
 #define SS_MAX_BASELINE_ENTRIES    512   /* baselineDir manifest 最多条目数 */
@@ -128,6 +159,7 @@ extern "C" {
 typedef struct ss_options {
     char log_path[SS_MAX_PATH];                          /* log=<路径>，默认 starsword_jvmti.log */
     char patch_dir[SS_MAX_PATH];                         /* patchDir=<目录>，默认空 = 不替换 */
+    char hollow_dir[SS_MAX_PATH];                        /* hollowdir=<目录>，默认 config/star_sword/hollow（B3） */
     char prefixes[SS_MAX_PREFIXES][SS_MAX_PREFIX_LEN];   /* samplePrefixes= 点号前缀；"*" = 全采样 */
     int  prefix_count;
     char retransform[SS_MAX_RETRANSFORM][SS_MAX_CLASS_NAME]; /* retransform=<类名>[,<类名>]，默认空 */
@@ -137,6 +169,8 @@ typedef struct ss_options {
     int  dump_class_count;
     int  dump_max_per_class;                             /* maxDumpPerClass=，每个类最多导出几次，默认 2 */
     int  dump_max_files;                                 /* maxDumpFiles=，导出文件总数上限，默认 200 */
+    int  apply_dump;                                     /* applydump=0|1，默认 0 = 不轮询 applied 取证请求 */
+    int  apply_dump_poll_ms;                             /* applydumppoll=<毫秒>，请求文件轮询周期，默认 250 */
     char check_classes[SS_MAX_CHECK_CLASSES][SS_MAX_CLASS_NAME]; /* checkClasses=<点号类名>[,<类名>]，默认空 = 关闭 */
     int  check_class_count;                              /* checkClasses 条目数 */
     int  check_delay;                                    /* checkDelay=<秒>，延迟多久后回读，默认 30，范围 0..3600 */
@@ -149,6 +183,10 @@ typedef struct ss_options {
     int  jniops_repeat_ms;                               /* jniopsrepeat=<毫秒>，同一 attach 内多轮执行的间隔，默认 0 = 关闭，范围 100..600000 */
     int  jniops_repeat_count;                            /* jniopsrepeatcount=<次数>，总执行次数，默认 1，范围 1..64；repeat=0 时忽略 */
     int  watchdog_ms;                                    /* watchdog=<毫秒>，0 = 关闭（默认），范围 0..3600000 */
+    /* ---- JVMTI 表快照：snapshot / snapshottest / tablewatch ---------------- */
+    int  snapshot;                                       /* snapshot=0|1，默认 1 = 取只读私有快照；0 = 完全走原 env */
+    char snapshottest[SS_SNAPSHOT_TEST_LEN];             /* snapshottest=none|getversion，默认 none（取证开关） */
+    int  tablewatch_ms;                                  /* tablewatch=<毫秒>，0 = 关闭（默认）；只读比对表变化 */
     char baseline_dir[SS_MAX_PATH];                      /* baselineDir=<目录>，默认空 = 关闭（M-E 类字节基线） */
     int  verify_ms;                                      /* verify=<毫秒>，0 = 关闭（默认），非 0 范围 500..3600000 */
     int  restore;                                        /* restore=0|1，检测到 drift 时是否用基线字节恢复，默认 1 */
@@ -170,6 +208,15 @@ typedef struct ss_options {
     int  tick_ms;                                        /* tickms=<毫秒>，两次回调最小间隔（0 = 每个事件都调） */
     int  max_per_class;                                  /* maxPerClass=，每个类名最多写几条，默认 3 */
     int  max_total;                                      /* maxTotal=，hook 采样日志总条数上限，默认 20000 */
+    /* ---- ⑩ attachguard（Phase B：可拒绝，默认 audit） ---------------------- */
+    int  attachguard;                                    /* attachguard=off|audit|log|block，默认 audit */
+    int  attachguard_wait_ms;                            /* attachguardwait=<毫秒>，等 instrument.dll 的上限，默认 3000 */
+    char attachguard_key[SS_ATTACHGUARD_KEY_LEN];         /* sskey=<hex>：豁免凭据（与 trust 路径 OR） */
+    char attachguard_key_file[SS_MAX_PATH];              /* sskeyfile=<路径>：从文件读同一把 key（helper 侧写、native 侧读） */
+    char attachguard_status_path[SS_MAX_PATH];            /* attachguardstatus=<路径>：状态行落盘，供 Java 侧 /starsword agent status 读 */
+    char attachguard_trust_path[SS_MAX_PATH];             /* attachguard.trust=<TSV>：Java 归一化的 <sha>\t<绝对路径>；native 只按路径匹配 */
+    char attachguard_ready_path[SS_MAX_PATH];             /* attachguardready=<路径>：Java 就绪文件；空 = config/star_sword/.attachguard-ready */
+    int  attachguard_ready_wait_ms;                       /* attachguardreadywait=<毫秒>：等就绪文件的上限，默认 10000 */
     int  selftest;                                       /* selftest=1|0，启动时做 SHA-256 已知向量自测，默认 1 */
     int  log_level;                                      /* logLevel=error|warn|info|debug，默认 info */
     int  unknown_count;                                  /* 未知 key 记录（解析后再打日志） */
@@ -236,6 +283,15 @@ typedef struct ss_agent_state {
     volatile long long log_lines;         /* 已写日志行数 */
     volatile long long log_dropped;       /* 因限流（maxPerClass/maxTotal）丢弃的行数 */
     volatile long long log_cap_warned;    /* maxTotal 到顶只警告一次 */
+    /* ---- ⑩ attachguard 计数（Phase B：审计 + 拒绝 + 自检/trust 状态） ------ */
+    volatile int attachguard_armed;              /* 1 = inline hook 已装上并生效 */
+    volatile long long attachguard_calls;        /* 进入 attachguard hook 的总次数 */
+    volatile long long attachguard_trusted;      /* 其中 sskey 或 trust 路径命中的次数 */
+    volatile long long attachguard_foreign;      /* 其中没有命中的次数（audit/log 放行，block 拒绝） */
+    volatile long long attachguard_blocked;      /* block 档实际拒绝的次数（返回值非 0） */
+    volatile long long attachguard_panic;        /* 1 = 通过 -D/option 进入 panic（不拦截） */
+    volatile long long attachguard_selfcheck_fail; /* 1 = 武装前自检不通过（因此未武装） */
+    volatile long long attachguard_trust_entries;  /* native 实际读入的 trust TSV 条目数 */
     volatile long long dump_files;        /* 已写出的 dump .class 文件数 */
     volatile long long dump_failures;     /* dump 写文件失败次数 */
     volatile long long dump_skipped;      /* 因每类/总量上限跳过的 dump 次数 */
@@ -280,8 +336,7 @@ typedef struct ss_agent_state {
     volatile long long fieldwatch_errors;     /* E6：回写失败/异常次数 */
     volatile long long fieldwatch_armed;      /* E6：当前 armed 对象数（受保护实体） */
     volatile long long fieldwatch_syncs;      /* E6：受保护集合同步轮次 */
-    volatile long long ticktrigger_events;    /* E6-B：MethodEntry 事件数（目标方法进入次数） */
-    volatile long long ticktrigger_calls;     /* E6-B：实际回调 Java 的次数（节流后） */
+    volatile long long ticktrigger_events;    /* E6-B：MethodEntry 事件数（目标方法进入次数） */    volatile long long ticktrigger_calls;     /* E6-B：实际回调 Java 的次数（节流后） */
     volatile long long ticktrigger_errors;    /* E6-B：回调失败/异常次数 */
     volatile int ticktrigger_thread_started;  /* 1 = E6-B 解析线程已启动 */
     unsigned int caps_method_entry : 1;       /* can_generate_method_entry_events（E6-B 冗余触发） */
