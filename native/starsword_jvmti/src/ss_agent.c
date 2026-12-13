@@ -29,6 +29,7 @@
 #include "ss_nativecmd.h"
 #include "ss_options.h"
 #include "ss_patch.h"
+#include "ss_policy.h"
 #include "ss_sha256.h"
 #include "ss_ticktrigger.h"
 #include "ss_util.h"
@@ -569,6 +570,8 @@ static void ss_run_post_init(void)
     /* D 段：ctrl 状态表（native 权威）+ 轮询线程；必须在 nativecmd 之前就绪，
      * 这样第一条命令的闸门判定读到的是已加载的 38 项开关。 */
     (void)ss_ctrl_start(g_ss.jvmti);
+    /* 2.5.0：policy.state.tsv 200ms 轮询（order.premain / mode / 开关值只读）。 */
+    (void)ss_policy_start(g_ss.jvmti, g_ss.attached);
     /* B 段：nativecmd 文件式命令（目录存在才起轮询/自检线程）；默认启用 */
     (void)ss_nativecmd_start(g_ss.jvmti);
     ss_log(SS_LEVEL_INFO, "agent.post-init.done",
@@ -611,6 +614,7 @@ static void JNICALL ss_cb_vm_death(jvmtiEnv *jvmti_env, JNIEnv *env)
     ss_fieldwatch_done();
     ss_ticktrigger_done();
     ss_deathtrap_done();
+    ss_policy_done();
     ss_ctrl_done();
     ss_nativecmd_done();
     ss_log_close();
@@ -634,6 +638,7 @@ static int ss_agent_init(JavaVM *vm, char *options, int attached)
     memset(&g_ss_baseline, 0, sizeof(g_ss_baseline));
     g_ss_baseline_count = 0;
     g_ss.jvm = vm;
+    g_ss.attached = attached;
     ss_options_defaults(&g_ss_opts);
     (void)ss_options_parse(&g_ss_opts, options);
 
@@ -900,6 +905,7 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
     ss_fieldwatch_done();
     ss_ticktrigger_done();
     ss_deathtrap_done();
+    ss_policy_done();
     ss_ctrl_done();
     ss_nativecmd_done();
     ss_patch_free(g_ss_patches, g_ss_patch_count);

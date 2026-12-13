@@ -28,8 +28,8 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 
 | 项 | 值 |
 | --- | --- |
-| 当前版本 | **2.4.1**（`gradle.properties` 的 `mod_version`） |
-| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.4.1.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.1.JAR)（内嵌 native DLL，含 native CFLH） |
+| 当前版本 | **2.5.0**（`gradle.properties` 的 `mod_version`） |
+| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.5.0.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.5.0.JAR)（内嵌 native DLL，含 native CFLH；可双击当策略编辑器） |
 | 运行环境 | Minecraft 1.20.1 · Forge 47.x · JDK 17 |
 | 构建 | Gradle 8.14.x（wrapper 已带）+ JDK 17 |
 | 许可 | All Rights Reserved（见 [许可与声明](#许可与声明)） |
@@ -65,7 +65,7 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 | --- | --- | --- |
 | Mixin | 默认 | 编译期织入，失败可见 |
 | Java agent | 默认开（`bridge`） | 从独立进程 attach，方法层注入；可 `-PssAgent=0` 关闭 |
-| JVMTI + native | 可选分发 | 内嵌于 2.4.1 的 dist 包（含 native CFLH）；三件套见 [`native/README.md`](native/README.md) |
+| JVMTI + native | 可选分发 | 内嵌于 2.5.0 的 dist 包（含 native CFLH 与 policy.state.tsv 200ms 轮询）；三件套见 [`native/README.md`](native/README.md) |
 
 #### 让启动期生效（推荐）
 
@@ -89,15 +89,65 @@ powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge
 实测会打挂 Forge EventBus（详见 docs §5.10 的说明）。细节与 EntryMode 全表见
 [`docs/jvmti-native.md`](docs/jvmti-native.md) §5.10。
 
+### 启动时序与一劳永逸
+
+**目标：每次启动，在对手第一行代码执行前让它不存在。** 四件套缺一不可：
+
+1. **premain 最先**：`-agentpath`/`-javaagent` 在 `-jar` 之前；`agent status` 显示
+   `order.premain=first`。编辑器/`tools\supervisor` 会检查；
+2. **persist 跨重启**：目标清单、基线、策略写 `config/star_sword/*`，重启先读再处置；
+3. **整组打空**：目标 jar 的全部插件型类 + auto-selfheal 候选，方法体→默认返回，
+   `<clinit>` 由 `keepclinit` 控制，`<init>` 保留；
+4. **链尾保证**：`attachguard=block` 已武装或自证链尾；否则 `refuse reason=chain-order`，
+   非 premain 记 `unavailable reason=no-premain`。
+
+JVMTI 链序 = env 创建顺序，**最后说话**；`redefineClasses` 走 CFLH 且返回值被采纳，
+这是唯一“拒绝”抓手。对手 5s 一轮摘服务席位、FreshLoader 从 jar 重载、AgentRescan 晚 attach
+都已在设计里；native agent 不在 `TransformerManager` 里，席位清扫碰不到。
+完整表与判据见 [`docs/boot-timing.md`](docs/boot-timing.md)。
+
+### 对称性
+
+我们承认这是**同一层能力**：对手能做的（服务层抢跑、late attach、改字节），我们也在做；
+区别只在于三条约束——**点名、可观测、可撤销**。因此：
+
+- 不把“保住服务席位”当目标（5s 内被摘是预期，丢席位记 `seat.stripped`，默认不重加）；
+- 不假装“永久生效”：所有处置只对本次进程，重启复位；
+- 不把 `neutralized` 和 `contested` 混为一谈：链序不满足就报 contested/unavailable。
+
+### 默认共存（coexist）
+
+默认 `mode=coexist`：**只记录，不主动清除**。coexist 下若出现主动清除档
+（`pluginguard=neutralize` / `seatguard=strip-foreign` / `deathtrap.counter=hollow` /
+`contractl2=block` / `s3=enforce`），运行时会强制回落到安全值并记 `policy.forced coexist`。
+要真正处置，必须显式切 `defend`/`purge` 并（对 pluginguard）点名 jar SHA-256。
+开关总表与热加载见 [`docs/policy.md`](docs/policy.md)。
+
+### 双击策略编辑器（2.5.0）
+
+发布 jar 的 manifest 带 `Main-Class`，可以：
+
+```powershell
+javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
+# 或
+tools\policy-editor.cmd C:\mcv\server
+```
+
+纯 JDK Swing，不加载 MC/Forge 类；只读写 `config/star_sword/*`，不碰 `mods/*.jar`。
+可以改档位、看开关总表（含 hot/restart）、编 targets/trust、生成 premain 优先启动参数、
+看诊断文件；保存原子写，purge 有二次确认。
+
 ### 视觉与交互
 
-星空流转剑、tooltip 黑洞、彩色闪电、**机制面板**（游戏内 35 项 / 6 组）与**独立 Swing 编辑器**
+星空流转剑、tooltip 黑洞、彩色闪电、**机制面板**（游戏内 38 项 / 6 组）与**独立 Swing 编辑器**
 （`start-editor.bat`，可在游戏外改配置）。
+2.5.0 起，同一个发布 jar 还能**双击**打开**策略编辑器**：改 `config/star_sword/policy.json`、
+开关总表、pluginguard targets、启动参数，见 [`docs/policy.md`](docs/policy.md)。
 
 ## 安装
 
 1. Minecraft **1.20.1** + **Forge 47.x**，装 **JDK 17**；
-2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.4.1.JAR`，放进 `mods/`；
+2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.5.0.JAR`，放进 `mods/`；
 3. 客户端与服务端都要装（单人游戏只需客户端）；
 4. 断根相关命令与开关见 [`docs/sever-commands.md`](docs/sever-commands.md)。
 
@@ -120,7 +170,7 @@ powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge
 .\build.ps1 --offline build
 
 # 发布包：dist/star_sword_mod-<ver>.JAR + .sha256（自动注入 native DLL）
-.\gradlew.bat distJar -PssNativeLib=native\starsword_jvmti\build-e6\starsword_jvmti.dll
+.\gradlew.bat distJar "-PssNativeLib=native/starsword_jvmti/build-250/starsword_jvmti.dll" -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
 ```
 
 > **构建入口以这两条为准**：`compileJava` 只验编译；`jar reobfJar` 才出可安装产物。

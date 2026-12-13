@@ -17,6 +17,33 @@ public class StarSwordMod {
 
     public StarSwordMod() {
         ModLog.init();
+        // 2.5.0：策略层（policy.json 200ms 热加载 + order.premain 自检）。纯 JDK，
+        // 不依赖游戏类；失败只记日志，不影响 mod 构造。
+        try {
+            cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.start();
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "policy.start.skip reason=" + throwable);
+        }
+        // 2.5.0（P2）：静态识别“抢跑者”jar（mods/*.jar 的 META-INF/services）。
+        // 这类 jar 不在 TransformerManager 里，只能静态识别；结果进 policy.state.tsv 的
+        // pluginsSeen 与 agent status 的 pluginJars=N。
+        try {
+            java.nio.file.Path gameDir = java.nio.file.Path.of(
+                    System.getProperty("user.dir", "."));
+            cn.autoforged.star_sword_mod_1785589476.entry.PluginJarScanner.ScanResult scan =
+                    cn.autoforged.star_sword_mod_1785589476.entry.PluginJarScanner.scan(gameDir);
+            cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap
+                    .markPluginsSeen(scan.pluginJars());
+            ModLog.log(ModLog.AGENT, "plugins " + scan.summary());
+            for (cn.autoforged.star_sword_mod_1785589476.entry.PluginJarScanner.Entry entry
+                    : scan.plugins()) {
+                ModLog.log(ModLog.AGENT, "plugins jar=" + entry.jar().getFileName()
+                        + " sha12=" + entry.sha12()
+                        + " interfaces=" + String.join(",", entry.interfaces()));
+            }
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "plugins.scan.skip reason=" + throwable);
+        }
         // agent 不在这里附加：构造期还处于 mod 加载阶段（其它模组的 sided_setup 正在跑），
         // 此时注入/重放会打断它们的遍历，实测导致别的模组抛 ConcurrentModificationException。
         // 改到 FMLLoadCompleteEvent（ModBusEvents.onLoadComplete）再附加。

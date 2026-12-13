@@ -59,3 +59,7 @@ __pycache__/
 # Local native build output (gcc/CMake; reproducible from src/, not checked in).
 /native/*/build*/
 
+
+# 2.5.0 runtime policy state (rewritten by PolicyRuntime at 200ms; not source)
+config/star_sword/policy.state.tsv
+config/star_sword/selfguard.baseline.tsv

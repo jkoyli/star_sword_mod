@@ -350,6 +350,7 @@ typedef struct ss_agent_state {
     volatile int live;              /* 1 = 已进入 live phase（VMInit 或 OnAttach 之后） */
     volatile int shutting_down;     /* 1 = VMDeath / OnUnload，后续日志尽量少做 */
     volatile int post_init_done;    /* 1 = 类统计 + retransform 已执行过（只做一次） */
+    volatile int attached;          /* 1 = Agent_OnAttach（晚进场）；0 = Agent_OnLoad（premain） */
     volatile long long hook_callbacks;    /* ClassFileLoadHook 总回调数 */
     volatile long long hook_retransforms; /* 其中 retransform/redefine 触发的回调数 */
     volatile long long hook_patched;      /* 实际替换为补丁字节的次数 */

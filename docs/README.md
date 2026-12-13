@@ -1,6 +1,6 @@
 # 文档索引
 
-> 更新：2026-12-13 · 当前版本：**2.4.1**（`gradle.properties` 的 `mod_version`）
+> 更新：2026-12-14 · 当前版本：**2.5.0**（`gradle.properties` 的 `mod_version`）
 > 约定：**新会话先读「入口」**；`archive/` 只读；文档里写死的数字（版本/大小/项数）以代码与 `gradle.properties` 为准。
 
 ## 1. 入口（先读）
@@ -15,6 +15,8 @@
 | 文档 | 用途 | 适用版本 | 状态 |
 | --- | --- | --- | --- |
 | [`jvmti-native.md`](jvmti-native.md) | JVMTI + native 三件套的架构、契约、自测与真机验收 | 2.3.30 | ✅ 当前（2026-12-11 同步） |
+| [`boot-timing.md`](boot-timing.md) | **启动时序与一劳永逸**：进场层、JVMTI 链序、对手反制、四件套、四态、链尾判据 | 2.5.0（2026-12-14） | ✅ 当前 |
+| [`policy.md`](policy.md) | **策略与开关总表**：policy.json、优先级/强制回落、200ms 热加载、targets/trust、双击编辑器 | 2.5.0（2026-12-14） | ✅ 当前 |
 | [`e6-env-premain-deployment.md`](e6-env-premain-deployment.md) | `JAVA_TOOL_OPTIONS` env premain 部署（Phase 2 分发路线） | 2.3.30 | ✅ 当前 |
 | [`sever-commands.md`](sever-commands.md) | 断根（RootSever）指令 / 开关速查 + 验收流程 | 2.3.27 起（含 2.3.30） | ✅ 当前 |
 | [`dispatch.md`](dispatch.md) | 管理员定向处置（dispatch）：点名/确认门、hollow、native CFLH、容器交换与边界 | 2.4.0（2026-12-13） | ✅ 当前 |

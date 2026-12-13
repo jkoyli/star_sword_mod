@@ -15,6 +15,7 @@
 #include "ss_hollowgen.h"
 #include "ss_jvmti.h"
 #include "ss_log.h"
+#include "ss_policy.h"
 #include "ss_restore.h"
 #include "ss_util.h"
 
@@ -846,6 +847,25 @@ static void ss_nc_exec_status(long long seq, ss_nc_result *r)
            "seq=%lld cmd=status ok=1 done=0 failed=0 ms=%lld", seq, r->ms);
 }
 
+static void ss_nc_exec_policy_status(long long seq, ss_nc_result *r)
+{
+    char desc[256];
+
+    ss_nc_result_init(r, seq, "policy.status");
+    s_cmd_start_ms = ss_now_ms();
+    r->ok = 1;
+    r->count = 0;
+    r->done = 0;
+    r->failed = 0;
+    r->has_stat = 1;
+    (void)ss_policy_describe(desc, sizeof(desc));
+    snprintf(r->stat, sizeof(r->stat), "stat\t%s", desc);
+    ss_log(SS_LEVEL_INFO, "nativecmd.begin", "seq=%lld cmd=policy.status count=0", seq);
+    ss_log(SS_LEVEL_INFO, "nativecmd.done",
+           "seq=%lld cmd=policy.status ok=1 done=0 failed=0 ms=%lld",
+           seq, r->ms = ss_now_ms() - s_cmd_start_ms);
+}
+
 static void ss_nc_exec_deepremove(long long seq, const char *uuid, const char *mode,
                                   ss_nc_result *r)
 {
@@ -1251,6 +1271,8 @@ static void ss_nc_process_file(jvmtiEnv *jvmti, const char *dir, long long seq)
                 }
             } else if (strcmp(cmd, "status") == 0) {
                 ss_nc_exec_status(seq, &sub);
+            } else if (strcmp(cmd, "policy.status") == 0) {
+                ss_nc_exec_policy_status(seq, &sub);
             } else if (strcmp(cmd, "panic") == 0) {
                 /* 安全例外：panic 永远不被开关/预算锁死（否则失去最后恢复路径）。 */
                 if (ss_nc_gate(seq, cmd, NULL, arg1, arg2, &sub)) {

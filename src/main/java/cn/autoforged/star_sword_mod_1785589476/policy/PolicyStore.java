@@ -1,0 +1,317 @@
+package cn.autoforged.star_sword_mod_1785589476.policy;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * {@code policy.json} / {@code policy.state.tsv} 的唯一磁盘入口（纯 JDK）。
+ *
+ * <p>默认路径（相对游戏目录）：
+ * <ul>
+ *   <li>{@code config/star_sword/policy.json}</li>
+ *   <li>{@code config/star_sword/policy.state.tsv}</li>
+ *   <li>{@code logs/star_sword_policy.log}</li>
+ * </ul>
+ * 可用系统属性 {@code -Dstar_sword.policy.dir=<dir>} 覆盖配置目录，
+ * {@code -Dstar_sword.policy.log=<file>} 覆盖日志文件（测试/编辑器用）。
+ *
+ * <p><b>加载绝不抛异常</b>：坏文件一律回落 {@link PolicyDocument#defaults()} + coexist，
+ * 并在 {@link LoadResult} 里留下 {@code invalid=true} 与错误原因。
+ * <b>保存先校验再落盘</b>：先 {@code normalized().validate()}，任何错误直接抛
+ * {@link PolicyStoreException}，随后才创建临时文件，因此坏输入不会产生半写文件或临时残留。
+ *
+ * <p>本类不引用 Minecraft / Forge。
+ */
+public final class PolicyStore {
+
+    public static final String DIR_PROPERTY = "star_sword.policy.dir";
+    public static final String LOG_PROPERTY = "star_sword.policy.log";
+    public static final String DEFAULT_DIR = "config/star_sword";
+    public static final String POLICY_FILE = "policy.json";
+    public static final String STATE_FILE = "policy.state.tsv";
+    public static final String DEFAULT_LOG = "logs/star_sword_policy.log";
+
+    /** 保存/写状态失败（校验错误或 IO 错误）。 */
+    public static final class PolicyStoreException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public PolicyStoreException(String message) {
+            super(message);
+        }
+
+        public PolicyStoreException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /**
+     * 一次加载的结果。
+     *
+     * <p>{@code invalid=true} 表示磁盘内容不可用（IOException / JSON 错 / 字段非法），
+     * 此时 {@link #document()} 是 {@link PolicyDocument#defaults()}，{@link #resolved()}
+     * 是默认文档的解析结果；调用方不得把它当成“用户配置为空”。
+     */
+    public record LoadResult(PolicyDocument document, PolicyResolver.Result resolved,
+                             boolean invalid, String error) {
+
+        public boolean forcedCoexist() {
+            return resolved != null && resolved.forcedCoexist;
+        }
+
+        public boolean missing() {
+            return !invalid && "missing".equals(error);
+        }
+    }
+
+    private final Path configDir;
+
+    public PolicyStore() {
+        this(defaultConfigDir());
+    }
+
+    public PolicyStore(Path configDir) {
+        this.configDir = (configDir == null ? defaultConfigDir() : configDir).toAbsolutePath();
+    }
+
+    public static Path defaultConfigDir() {
+        String override = System.getProperty(DIR_PROPERTY);
+        if (override != null && !override.isBlank()) {
+            return Paths.get(override.trim());
+        }
+        return Paths.get(DEFAULT_DIR);
+    }
+
+    /** 默认日志路径；{@code -Dstar_sword.policy.log} 优先。 */
+    public static Path defaultLogFile() {
+        String override = System.getProperty(LOG_PROPERTY);
+        if (override != null && !override.isBlank()) {
+            return Paths.get(override.trim());
+        }
+        return Paths.get(DEFAULT_LOG);
+    }
+
+    public Path configDir() {
+        return configDir;
+    }
+
+    public Path policyFile() {
+        return configDir.resolve(POLICY_FILE);
+    }
+
+    public Path stateFile() {
+        return configDir.resolve(STATE_FILE);
+    }
+
+    public Path logFile() {
+        return defaultLogFile();
+    }
+
+    /**
+     * 读取策略文件。任何失败都回落默认文档，绝不抛。
+     *
+     * <p>{@code purge} 但缺 targets 属于“可降级”状态：这里放行给
+     * {@link PolicyResolver} 记录 {@code policy.forced coexist}，而不是整份文件作废。
+     * 其余未知 mode / 未知开关 / 非法档位 / 非法 SHA-256 一律视为坏文件。
+     */
+    public LoadResult load() {
+        Path file = policyFile();
+        if (!Files.isRegularFile(file)) {
+            return fallbackRead("missing", false);
+        }
+        try {
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            // 注意：normalized() 会丢弃未知 override id，因此字段校验必须先看原始键。
+            PolicyDocument parsed = PolicyDocument.fromJson(text);
+            List<String> unknown = unknownOverrideIds(parsed);
+            if (!unknown.isEmpty()) {
+                return fallbackRead("invalid: unknown switch: " + String.join(", ", unknown), true);
+            }
+            PolicyDocument document = parsed.normalized();
+            List<String> errors = loadBlockingErrors(document.validate());
+            if (!errors.isEmpty()) {
+                return fallbackRead("invalid: " + String.join("; ", errors), true);
+            }
+            return new LoadResult(document, PolicyResolver.resolve(document), false, "");
+        } catch (IOException | RuntimeException error) {
+            return fallbackRead("invalid: " + describe(error), true);
+        }
+    }
+
+    /**
+     * purge 缺 targets 不阻塞加载：交给 resolver 降级并记强制回落事件。
+     * 保存时 {@link #saveAtomic} 仍然会拒绝这种文档。
+     */
+    private static List<String> loadBlockingErrors(List<String> errors) {
+        List<String> blocking = new ArrayList<>();
+        for (String error : errors) {
+            if (error.startsWith("purge requires at least one")) {
+                continue;
+            }
+            blocking.add(error);
+        }
+        return blocking;
+    }
+
+    /** {@code PolicyDocument.normalized()} 会丢掉未知开关，故校验前单独收集。 */
+    private static List<String> unknownOverrideIds(PolicyDocument document) {
+        List<String> unknown = new ArrayList<>();
+        for (String id : document.override.keySet()) {
+            if (PolicyCatalog.get(id) == null && !unknown.contains(id)) {
+                unknown.add(id);
+            }
+        }
+        return unknown;
+    }
+
+    private static LoadResult fallbackRead(String error, boolean invalid) {
+        PolicyDocument defaults = PolicyDocument.defaults();
+        return new LoadResult(defaults, PolicyResolver.resolve(defaults), invalid, error);
+    }
+
+    private static String describe(Throwable error) {
+        String message = error.getMessage();
+        return error.getClass().getSimpleName() + (message == null ? "" : ": " + message);
+    }
+
+    /**
+     * 校验后原子保存。返回写入磁盘的规范化文档。
+     *
+     * @throws PolicyStoreException 校验失败或 IO 失败；失败时目标文件保持原样
+     */
+    public PolicyDocument saveAtomic(PolicyDocument document) {
+        if (document == null) {
+            throw new PolicyStoreException("document is null");
+        }
+        // normalized() 会静默丢弃未知 id；保存前先按原样拒绝，避免“看起来保存成功”。
+        List<String> unknown = unknownOverrideIds(document);
+        if (!unknown.isEmpty()) {
+            throw new PolicyStoreException("invalid policy: unknown switch: " + String.join(", ", unknown));
+        }
+        PolicyDocument normalized = document.normalized();
+        List<String> errors = normalized.validate();
+        if (!errors.isEmpty()) {
+            throw new PolicyStoreException("invalid policy: " + String.join("; ", errors));
+        }
+        try {
+            atomicWrite(policyFile(), normalized.toJson());
+        } catch (IOException error) {
+            throw new PolicyStoreException("cannot write " + policyFile() + ": " + describe(error), error);
+        }
+        return normalized;
+    }
+
+    /**
+     * 原子写 {@code policy.state.tsv}（native 每 200ms 轮询）。
+     *
+     * <p>行格式：{@code key<TAB>value}，键依次为
+     * {@code version, mode, <每个开关 id>, order.premain, pluginsSeen, forced, updatedAt}。
+     * {@code forced} 与 native {@code ss_policy.c} 对齐，只写 {@code 0|1}；回落明细
+     * （id/from/to/reason）在 {@link PolicyRuntime} 日志的 {@code policy.forced} 行里。
+     */
+    public Path writeState(PolicyDocument document, PolicyResolver.Result resolved,
+                           String orderPremain, int pluginsSeen) {
+        PolicyDocument doc = document == null ? PolicyDocument.defaults() : document;
+        PolicyResolver.Result result = resolved == null ? PolicyResolver.resolve(doc) : resolved;
+        String updatedAt = doc.updatedAt == null || doc.updatedAt.isBlank()
+                ? PolicyDocument.now() : doc.updatedAt;
+
+        StringBuilder out = new StringBuilder();
+        line(out, "version", String.valueOf(doc.version));
+        line(out, "mode", result.mode);
+        for (PolicySwitch item : PolicyCatalog.switches()) {
+            line(out, item.id(), result.value(item.id()));
+        }
+        line(out, "order.premain", orderPremain);
+        line(out, "pluginsSeen", String.valueOf(Math.max(0, pluginsSeen)));
+        line(out, "forced", result.forcedCoexist ? "1" : "0");
+        line(out, "updatedAt", updatedAt);
+
+        try {
+            atomicWrite(stateFile(), out.toString());
+            return stateFile();
+        } catch (IOException error) {
+            throw new PolicyStoreException("cannot write " + stateFile() + ": " + describe(error), error);
+        }
+    }
+
+    private static void line(StringBuilder out, String key, String value) {
+        out.append(key).append('\t').append(value == null ? "" : value).append('\n');
+    }
+
+    /**
+     * 读回 {@code policy.state.tsv}。不存在/坏行返回已解析部分，绝不抛。
+     * 键为 {@code version/mode/<id>/order.premain/pluginsSeen/forced/updatedAt}。
+     */
+    public Map<String, String> readState() {
+        Map<String, String> state = new LinkedHashMap<>();
+        Path file = stateFile();
+        if (!Files.isRegularFile(file)) {
+            return state;
+        }
+        try {
+            for (String raw : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                String line = raw.endsWith("\r") ? raw.substring(0, raw.length() - 1) : raw;
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue;
+                }
+                int tab = line.indexOf('\t');
+                if (tab <= 0) {
+                    continue;
+                }
+                state.put(line.substring(0, tab), line.substring(tab + 1));
+            }
+        } catch (IOException ignored) {
+            // 状态文件只是 native 的下行通道，坏了就当没写；不要让运行时崩溃。
+        }
+        return state;
+    }
+
+    /** 解析后回读策略文件（测试/编辑器便捷入口；坏文件仍然回落，不抛）。 */
+    public PolicyDocument loadDocument() {
+        return load().document();
+    }
+
+    /** 临时文件 + ATOMIC_MOVE；失败时清理临时文件。 */
+    private static void atomicWrite(Path target, String content) throws IOException {
+        Path absolute = target.toAbsolutePath();
+        Path dir = absolute.getParent();
+        if (dir != null) {
+            Files.createDirectories(dir);
+        }
+        Path temp = Files.createTempFile(dir, "." + absolute.getFileName() + ".", ".tmp");
+        boolean moved = false;
+        try {
+            try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING)) {
+                ByteBuffer buffer = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+                channel.force(true);
+            }
+            try {
+                Files.move(temp, absolute, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(temp, absolute, StandardCopyOption.REPLACE_EXISTING);
+            }
+            moved = true;
+        } finally {
+            if (!moved) {
+                Files.deleteIfExists(temp);
+            }
+        }
+    }
+}

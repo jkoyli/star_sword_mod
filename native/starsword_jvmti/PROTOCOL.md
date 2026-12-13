@@ -1674,3 +1674,38 @@ nativecmd.refuse seq=<n> cmd=<name> reason=target target=<token>
 - 未知 id `ctrl.set nope 1` ⇒ `unknown-id`，且状态表不含 `nope`。
 
 成功输出 `CTRL SELFTEST OK (N checks)`。
+
+## 4.18 策略状态轮询（policy.*，2.5.0）
+
+Java 侧 `PolicyRuntime` 每 200ms 解析 `config/star_sword/policy.json`，把结果原子写成
+`config/star_sword/policy.state.tsv`（9 个开关 + `policy.mode` + `order.premain` + `pluginsSeen` +
+`forced` + `updatedAt`）。native 侧 `ss_policy.c` 以同样的 200ms 周期**只读**该 TSV：
+内容不变不打日志；变化时写 `policy.loaded`；`forced=1` 时写 `policy.forced`。
+
+### 4.18.1 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `policy.status` | 只读；结果 `stat` 行含 `mode/order.premain/pluginsSeen/attachguard/exitblock/pluginguard/seatguard/forced`；不经过开关/预算闸门 |
+
+`policy.status` 与 `status` 一样永不因开关/预算被拒；它不修改任何状态。
+
+### 4.18.2 事件
+
+```text
+policy.start path=config/star_sword/policy.state.tsv pollMs=200 order.premain=first|later mode=<mode>
+policy.loaded mode=<mode> attachguard=<v> exitblock=<v> pluginguard=<v> seatguard=<v> order.premain=<first|later> pluginsSeen=<n> forced=<0|1> at=<ms>
+policy.forced mode=<mode> forced=1 action=coexist-overrides-active-clear
+policy.missing path=<...> action=keepDefaults err=<reason>
+policy.thread ok=1|0 reason=noJvm|noJniEnv|newThreadFailed|runAgentThreadFailed
+policy.thread.exit mode=<mode>
+policy.done threadStarted=<0|1> mode=<mode> pluginsSeen=<n>
+```
+
+### 4.18.3 边界
+
+- native 不解析 policy.json、不做 `override > mode > default` 判定；唯一映射源与强制回落都在 Java。
+- 文件缺失/坏行只记一次 `policy.missing`，保留默认值；写入方（Java）负责原子写。
+- `order.premain` 在 native 侧按 `Agent_OnLoad`（first）/`Agent_OnAttach`（later）写；
+  Java 侧 `PolicyRuntime.detectOrderPremain()` 只认 `-agentpath`（或
+  `star_sword.agent.entry=STARTUP_AGENTPATH`），两者语义在文档里已区分。

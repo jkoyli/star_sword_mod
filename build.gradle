@@ -311,7 +311,10 @@ dependencies {
 
 jar {
     manifest.attributes([
-            "MixinConfigs": "${mod_id}.mixins.json"
+            "MixinConfigs": "${mod_id}.mixins.json",
+            // 2.5.0：同一个 jar 也能双击当策略编辑器用（纯 JDK Swing，不加载任何
+            // Minecraft/Forge 类；见 docs/policy.md 与 tools/policy-editor.cmd）。
+            "Main-Class": "cn.autoforged.star_sword_mod_1785589476.policyeditor.PolicyEditorMain"
     ])
     // 玩家产物里不放开发/测试钩子：ForceDieTest 只在 -Dstar_sword.poc.forceDie=1 时动作，
     // 但它属于测试脚手架，不该出现在发布包里。

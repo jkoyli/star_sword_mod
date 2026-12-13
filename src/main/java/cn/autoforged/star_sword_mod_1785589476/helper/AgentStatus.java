@@ -703,6 +703,9 @@ public final class AgentStatus {
         }
         lines.add("方法层防御状态: " + effectiveState());
         lines.add("数据层防御: 写侧闸门 / 观察者广播 / 发包过滤 仍生效");
+        // 最小快照也要能看到“是不是 premain 先手”，否则超时降级时最关键的时序事实会丢。
+        lines.add("policy: order.premain=" + cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime
+                .detectOrderPremain());
         // L3 不实现（C）：状态行必须在最小快照里也可见，且不提供任何操作入口。
         lines.add(L3Availability.describe());
         return lines;
@@ -731,6 +734,13 @@ public final class AgentStatus {
         // 放在最前面：RCON 状态输出可能被单包截断，这一行必须稳定可见。
         lines.add("deathtrap: " + DeathTrapStats.describe() + " " + DeathTrapGuardMode.describe()
                 + " accel=" + deathTrapAccelState());
+        // 2.5.0：策略档位 + 每个带档位开关 + order.premain/pluginsSeen（唯一映射源 PolicyCatalog）。
+        lines.addAll(cn.autoforged.star_sword_mod_1785589476.policy.PolicyStatus.describe(
+                cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get()));
+        // P1/P2：进场层事实 + 抢跑者 jar 数（不在 TransformerManager 里，只能静态识别）。
+        lines.add("entry: " + cn.autoforged.star_sword_mod_1785589476.entry.EarlyEntryProbe.statusLine());
+        lines.add("pluginJars=" + cn.autoforged.star_sword_mod_1785589476.entry.PluginJarScanner
+                .publishedPluginsSeen());
         if (entry == EntryMode.RUNTIME_ATTACH) {
             // ⑩（attach 守卫）只会拦运行期 Agent_OnAttach；启动期走 Agent_OnLoad，守卫还不存在。
             lines.add("  建议改为启动期（见 docs/jvmti-native.md §5.10「让启动期生效（推荐）」），不影响当前功能");
