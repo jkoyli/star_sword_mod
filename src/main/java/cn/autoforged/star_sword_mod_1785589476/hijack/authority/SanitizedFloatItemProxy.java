@@ -1,5 +1,6 @@
 package cn.autoforged.star_sword_mod_1785589476.hijack.authority;
 
+import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.world.entity.LivingEntity;
 
@@ -22,18 +23,38 @@ public final class SanitizedFloatItemProxy extends SynchedEntityData.DataItem<Fl
     private final float cap;
     private final SynchedEntityData.DataItem<Float> delegate;
 
-    @SuppressWarnings("unchecked")
     public SanitizedFloatItemProxy(LivingEntity owner, SynchedEntityData.DataItem<?> original) {
         this(owner, original, DEFAULT_CAP);
     }
 
-    @SuppressWarnings("unchecked")
     public SanitizedFloatItemProxy(LivingEntity owner, SynchedEntityData.DataItem<?> original, float cap) {
-        super((net.minecraft.network.syncher.EntityDataAccessor<Float>) original.getAccessor(),
-                (Float) original.getValue());
+        super(requireAccessor(original), requireFloat(original));
         this.owner = owner;
         this.cap = cap > 0.0F ? cap : DEFAULT_CAP;
         this.delegate = (SynchedEntityData.DataItem<Float>) original;
+    }
+
+    /** 构造前置校验：original 非 null、accessor 非 null；安装器应先判并记 proxy.skip。 */
+    @SuppressWarnings("unchecked")
+    private static EntityDataAccessor<Float> requireAccessor(SynchedEntityData.DataItem<?> original) {
+        if (original == null) {
+            throw new IllegalArgumentException("absorption data item is null");
+        }
+        Object accessor = original.getAccessor();
+        if (!(accessor instanceof EntityDataAccessor<?>)) {
+            throw new IllegalArgumentException("absorption data item has no accessor");
+        }
+        return (EntityDataAccessor<Float>) accessor;
+    }
+
+    /** 构造前置校验：非 Float（含 null）拒绝包装；安装器应先判并记 proxy.skip。 */
+    private static Float requireFloat(SynchedEntityData.DataItem<?> original) {
+        Object value = original == null ? null : original.getValue();
+        if (!(value instanceof Float)) {
+            throw new IllegalArgumentException("absorption data item is not a Float: "
+                    + (value == null ? "null" : value.getClass().getName()));
+        }
+        return (Float) value;
     }
 
     /** 被替换掉的原始数据项（还原时用）。 */
@@ -57,7 +78,21 @@ public final class SanitizedFloatItemProxy extends SynchedEntityData.DataItem<Fl
 
     @Override
     public Float getValue() {
-        return super.getValue();
+        Float raw = super.getValue();
+        if (raw == null) {
+            // 与血量代理同一道出口防线：直接字段写 null 时也必须返回合法值，
+            // 否则 Player.getAbsorptionAmount 的自动拆箱会 NPE。
+            super.setValue(DataItemNullGuard.ABSORPTION_DEFAULT);
+            return DataItemNullGuard.ABSORPTION_DEFAULT;
+        }
+        return raw;
+    }
+
+    /** 还原：把代理当前值写回原始项并返回它；供安装器在同一把写锁内换表。 */
+    public SynchedEntityData.DataItem<Float> restore() {
+        Float current = getValue();
+        delegate.setValue(current == null ? DataItemNullGuard.ABSORPTION_DEFAULT : current);
+        return delegate;
     }
 
     /** 所有者（诊断用）。 */

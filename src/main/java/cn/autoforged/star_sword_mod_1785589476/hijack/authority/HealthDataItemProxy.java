@@ -1,5 +1,6 @@
 package cn.autoforged.star_sword_mod_1785589476.hijack.authority;
 
+import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.world.entity.LivingEntity;
 
@@ -34,10 +35,36 @@ public final class HealthDataItemProxy extends SynchedEntityData.DataItem<Float>
 
     @SuppressWarnings("unchecked")
     public HealthDataItemProxy(LivingEntity owner, SynchedEntityData.DataItem<?> original) {
-        super((net.minecraft.network.syncher.EntityDataAccessor<Float>) original.getAccessor(),
-                (Float) original.getValue());
+        super(requireAccessor(original), requireFloat(original));
         this.owner = owner;
         this.delegate = (SynchedEntityData.DataItem<Float>) original;
+    }
+
+    /**
+     * 构造前置校验：original 非 null、accessor 非 null、值必须是非 null 的 Float。
+     *
+     * <p>安装方应先判并返回 false；这里再抛一次是防御性兜底，防止以后新增调用点绕过安装器，
+     * 把 null 复制进代理后由 {@code getHealth} / {@code getAbsorptionAmount} 拆箱炸掉。
+     */
+    @SuppressWarnings("unchecked")
+    private static EntityDataAccessor<Float> requireAccessor(SynchedEntityData.DataItem<?> original) {
+        if (original == null) {
+            throw new IllegalArgumentException("health data item is null");
+        }
+        Object accessor = original.getAccessor();
+        if (!(accessor instanceof EntityDataAccessor<?>)) {
+            throw new IllegalArgumentException("health data item has no accessor");
+        }
+        return (EntityDataAccessor<Float>) accessor;
+    }
+
+    private static Float requireFloat(SynchedEntityData.DataItem<?> original) {
+        Object value = original == null ? null : original.getValue();
+        if (!(value instanceof Float)) {
+            throw new IllegalArgumentException("health data item is not a Float: "
+                    + (value == null ? "null" : value.getClass().getName()));
+        }
+        return (Float) value;
     }
 
     /** 被替换掉的原始数据项（还原时用）。 */
@@ -55,12 +82,28 @@ public final class HealthDataItemProxy extends SynchedEntityData.DataItem<Float>
 
     @Override
     public Float getValue() {
-        return HealthAuthority.renderRead(owner, super.getValue());
+        Float raw = super.getValue();
+        // 外部可以绕过 setValue 直接写 DataItem.value 字段（反射/Unsafe）。一旦写进 null，
+        // 原版 get(...) 的调用方（Player.getAbsorptionAmount / getHealth）会在拆箱时 NPE。
+        // 代理必须在出口把 null 收敛成合法值，而不是把 null 交给调用方。
+        if (raw == null) {
+            super.setValue(DataItemNullGuard.HEALTH_DEFAULT);
+            raw = super.getValue();
+        }
+        return HealthAuthority.renderRead(owner, raw == null
+                ? DataItemNullGuard.HEALTH_DEFAULT : raw);
     }
 
     @Override
     public SynchedEntityData.DataValue<Float> value() {
         return SynchedEntityData.DataValue.create(getAccessor(), getValue());
+    }
+
+    /** 还原：把代理当前值写回原始项并返回它；供安装器在同一把写锁内换表。 */
+    public SynchedEntityData.DataItem<Float> restore() {
+        Float current = getValue();
+        delegate.setValue(current == null ? DataItemNullGuard.HEALTH_DEFAULT : current);
+        return delegate;
     }
 
     /**

@@ -175,6 +175,30 @@ handover §0.2 的状态表。
 会在"取项"和"写值"之间写进一个马上被丢弃的旧项，这次写入就丢了
 （[HealthDataItemInstaller#underItemsLock](../src/main/java/cn/autoforged/star_sword_mod_1785589476/hijack/authority/HealthDataItemInstaller.java)）。
 
+### 4.4 数据项 `value==null`（Bug 1，2026-12-12）
+
+崩溃栈：`Player.m_6103_()`（`getAbsorptionAmount`）→ `SynchedEntityData.get(absorption)` →
+`DataItem.getValue()` 返回 `null`，自动拆箱 NPE。归因边界：**栈只能证明"项存在、值为 null"，
+不能证明 null 是谁写进去的**；可能是第三方反射/Unsafe 直写字段，也可能是 `assignValues`
+收包路径塞进 null。没有现场写者证据时报告必须写"未定位，已自愈"，不能编一个实现名。
+
+防线分四层：
+
+| 层 | 行为 |
+| --- | --- |
+| 代理出口 | 两个代理的 `getValue()` 在 `super.getValue()==null` 时收敛为合法值（吸收 0，血量 1），先保证调用方不拆箱 NPE |
+| 安装门 | 构造前置校验 original 非 null、accessor 非 null、值必须是 `Float`；非 Float/null 记 `proxy.skip reason=non-float` 并返回 false；装后断言失败立即回滚原 item 并记 `proxy.rollback` |
+| 热路径守卫 | **仅吸收量代理开关打开时**每 tick 检查吸收量槽位；`item==null || getValue()==null || 反射字段==null` 立即写回 `0.0F` 并记 `dataprobe.repair … mode=hotpath`。崩溃点在 HUD/伤害结算的即时拆箱，40t 巡逻的 2 秒窗口不够 |
+| 巡逻 | 每 40 tick 检查我方代理过的 id；`item==null || getValue()==null`（含反射直读字段 null）写回默认值并记 `dataprobe.repair … wasNull=1`；单轮最多 4 个、每会话最多 256 个，超预算只记一次 `dataprobe.repair.budget`；巡逻在 `underItemsLock` 内，异常逐个吞掉 |
+
+吸收量代理的开关是 `-Dstar_sword.health.absorptionProxy=true`，**默认 false**：关闭时不 new 代理、
+不改表，只保留 40t 巡逻（仅针对曾经装过代理的 id/玩家）；确认稳定后再放量。`restore()` 现在同时
+还原血量与吸收量代理，且吸收量还原不会因为血量 key 解析失败而跳过。
+
+打点默认开（`-Dstar_sword.health.dataprobe.debug=false` 可整体关闭）：`proxy.pre`、
+`proxy.restore.before/after`、`dataprobe.set`、`dataprobe.assign` 每 key 40t 限频；
+吸收量 id 上出现 null 时记录前 6 个栈帧，用于定位"谁写了 null"；正常写入路径不拼长字符串。
+
 ---
 
 ## 5. 发包侧（服务端 → 客户端）
@@ -336,6 +360,120 @@ getHealth() <= 0  →  isDeadOrDying()  →  tickDeath()  →  deathTime++
 | 状态命令 | `/starsword agent status` | 打印上面这些 + 权威存储 + 同步键 + 实体完整性；**同时整段落 `logs/star_sword_mod_1785589476.log`**（前缀 `agent status |`） |
 | 客户端埋点 | `clientStateBEGIN/END`、`hudHealthRead` | 成对采样"恢复前/恢复后"的 `health/raw/xxa/zza/attackAnim/swingTime/deathTime`；HUD 绘制前再取一次，判断"HUD 读的是不是我们接管的那条" |
 | 统计 | [ReconcileStats.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ReconcileStats.java) | `getHealth/writeGate/outgoing/observer` 四类热路径的窗口计数与耗时 |
+| 契约探针（L0） | [ContractProbe.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ContractProbe.java) · [ContractProbePolicy.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ContractProbePolicy.java) | 白名单 21 项行为探针（默认 60s、只观测、沙箱同 tick 清理）；**分帧**：每 tick 只做预算内原子步（`contractprobe.budget` 默认 5ms）。判据/分帧状态机纯 JDK 可离线测。结果进 `契约探针(L0)` / `契约异常:` |
+| 契约取证（L0） | [ContractProbeDump.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ContractProbeDump.java) | **applied 优先**：请求 native `applydump=1` 用 `GetBytecodes` 落"当前已应用字节"；失败/未配置才回退基线并标 `source=baseline`（每项每小时一次，不影响判定） |
+| L2 策略（干跑默认） | [ContractL2Policy.java](../src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/ContractL2Policy.java) | `contractl2=off|dryrun|block`（**默认 dryrun**）；评审表 + applied 来源 + 限次 + panic 的纯逻辑 |
+| 加载期门 | [WatchdogGate.java](../agent/src/main/java/cn/autoforged/star_sword_mod_1785589476/agent/WatchdogGate.java) | `repairGate(tick,lastTick)`：`tick>0` 且前进过才允许 retransform/redefine/reclaim；加载期只探测 |
+
+---
+
+## 10.1 契约探针与结果裁决的分工（L0 / L1）
+
+两条线解决的是**不同问题**，不要互相替代：
+
+| | L0 契约探针（`ContractProbe`） | L1 结果裁决（现有实现） |
+|---|---|---|
+| 回答 | "白名单里的原版方法，**语义**还是不是原版那一套" | "我们自己的权威值与真实值**是否一致**，被覆盖后能不能补回" |
+| 判据 | 行为探针：字段直读写 X → 方法读回是否等于 X；沙箱 1 点伤害；`removalReason` 是否真被写入；玩家/名册只读自洽 | `RawState` 字段直读、权威血量、存在性账本、移除看门狗、E0–E6 |
+| 频率 | 默认 **60s**（`-Dstar_sword.contractprobe=<ms>`，0=关），只在服务端且有玩家时跑 | 每 tick / 每 40t 窗口 |
+| 副作用 | 只读 + 可丢弃沙箱实体（同 tick 清理，名字 `[contract-probe]`） | 只写我方权威/我方对象 |
+| 结果 | `AgentStatus` 的 `契约探针(L0)` / `契约异常: …` + `FailureReason.SEMANTIC_REPLACED`；**只上报** | 写回权威值、还原 removalReason、恢复玩家列表等 |
+| 不做什么 | 不处置（处置是 ⑧ 的 L2）、不写别人字段、不改别人类 | 不判"原版语义是否被替换"（它只看自己的账本） |
+
+**L1 不做什么**（硬边界，别越界）：不写别人的字段、不改别人的类、不夺权。它只维护**我方**
+权威（权威血量、存在性账本、移除看门狗）与**可观测性**（状态行/日志），
+不替全局做警察（例如不监控非玩家实体的实体表、不遍历/删除别人的 transformer、
+不按服务表做筛选）。
+
+**为什么不能只留一条**：L1 能保证"我们说了算"（血量/死亡/移除的对外结果被纠正），
+但如果对手把 `getHealth()` 换成常量、而我们的注入点恰好也被覆盖，L1 仍会"看起来一切正常"
+（账本里数是对的）。L0 是唯一直接回答"原版契约还在不在"的那一层；反过来，L0 判出替换后
+也只有 L1 能先把结果兜住，给 ⑧ 争取时间。
+
+**取证**（`ContractProbeDump`）：任一项判 `SEMANTIC_REPLACED` 时，向 `logs/contract-dump/`
+写一份人工分析索引，并请 agent 对目标类做一次 retransform，由既有 native `dumpdir` 落盘
+（每项每小时最多一次；失败只记 `contract.dump ok=0 reason=…`，不影响判定）。
+dump **不做自动比对**——自动比对/写回属于 ⑧。入口与限制见
+[`jvmti-native.md` §5.12](jvmti-native.md#512-l0-契约探针的字节取证入口2026-12-12)。
+
+**已知开销（真机实测 ⑦）**：首轮 166–196ms（实体注册 + 受伤事件链），稳态 5–15ms。
+⑧ 起改为**分帧**：一轮拆成 9 个原子步（`sandbox.memory` → `items.health` → `items.hurt` →
+`items.death` → `sandbox.memory.cleanup` → `items.player` → `items.roster` →
+`sandbox.world` → `publish`），每 tick 只做预算内能装下的步（`contractprobe.budget`，默认 5ms），
+单步打 `contract.probe.step step=… tookMs=… budget=…ms over=0/1`。跨 tick 的一致性选择是
+**"一个原子步内部的探针在同一 tick 内开始并结束"**；内存沙箱跨 tick 存活但它不加入世界、
+不参与 tick，只是载体。玩家全部下线/整轮超时 → `contract.probe.abort` 丢弃半轮、不 publish。
+
+---
+
+## 10.2 L2 的分工与边界
+
+L2 把 L0 的"判定"变成"可干跑、可开启、可回滚、可验证"，但**默认不处置**。
+
+| 角色 | 载体 | 做什么 | 不做什么 |
+| --- | --- | --- | --- |
+| 策略 | `helper/ContractL2Policy`（纯 JDK） | 读 `contractl2` 档位；按 §5.1 评审表决定 `eligible`；校验 applied 来源、reclaim 能力、限次、panic；生成计划行 | 不写字节、不调 agent、不做自动升级 |
+| 判定输入 | `ContractProbe`（L0） | 只有 `SEMANTIC_REPLACED` 才进入计划；健康时给首批项做 applied 快照 | 不因为"可疑"就处置 |
+| 执行 | `agent/StarSwordAgent`（`mode=bridge` 的 watchdog 线程） | 只在 `block` 且策略 `eligible=true` 时，经 reclaim 环境写回 `GuardTransformer` 缓存的整类字节 | 不遍历/删除别人的 transformer、不改别人的类、不碰血量通道类 |
+| 生效验证 | `ContractProbe` 下一轮 | 重跑对应 L0 项：OK → `contract.l2 effective after=N probe(s)`；否则 `ineffective` + **立即停用该类** | 不把"没抛异常"当成功；不重复瞎试 |
+
+**两级开关与默认值**
+
+- `contractl2=off|dryrun|block`，**默认 `dryrun`**：`dryrun` 只写
+  `contract.l2 plan item=… class=… method=… source=applied|baseline bytelen=… action=ROLLBACK eligible=…`
+  与一行 `contract.l2 evidence item=… detail=<L0 raw 读数> dumpdir=…`，**不写回任何字节**；
+- `off` 是 panic：本次运行不再出现任何 plan/rollback；系统属性改动即时生效；
+- 评审表首批只接 `getHealth` / `isDeadOrDying`；`die`、`Player.*`、`actuallyHurt`、
+  `setHealth`/`hurt`（首批不接）、`PlayerList`/`Level`/`SectionManager`/`EntityLookup`
+  一律 `eligible=false` 并把原因写进计划行；
+- **applied 硬约束**：`source=baseline` 的计划永远 `eligible=false`（`no-applied-bytes`）；
+  L2 的 `before` 指纹只来自"健康时"的 applied 快照——被替换之后 dump 到的是对手的字节；
+- **限次**：每类每小时默认 2 次（`contractl2.maxperclass`）；同一项连续 3 次 ineffective
+  本会话停用；**第一次 ineffective 即停止该类**（比"连续 3 次"更保守，避免与 attacker 反复赛跑）；
+- **reclaim 不可用**：记 `contract.l2 EXHAUSTED reason=noReclaim action=escalateL1`，不假装执行。
+
+**干跑→执行的门**：必须先有"连续 ≥3 轮干跑、覆盖 ≥2 个项、无误报"的证据，才允许把默认值
+从 `dryrun` 改成 `block`。本任务**没有**改默认值；门的证据在
+`_research/04-证据/logs/2026-12-12-真机-⑧补验.md`（2 项 × 4 轮，全部 `source=applied`）。
+
+## 10.3 exitblock：JVM 退出调用（默认只记录）
+
+`exitblock=off|log|block`，**默认 `log`**。它和 L0/L1/L2 是**不同维度**：L2 处理"原版契约被替换"，
+exitblock 处理"第三方模组要退出整个 JVM"。
+
+| 档位 | 行为 | 用户可见性 |
+| --- | --- | --- |
+| `log`（默认） | 调用点改写成桥接；桥接记录命中后**照常执行**原 `System.exit`/`Runtime.halt` | `exitblock.hit class=… method=… call=… arg=const|var value=…`；状态行 `exitblock: log(…)` |
+| `block` | 记录 WARN 后**不执行**原退出，返回默认值 | `exitblock.blocked …（已中和，未退出 JVM）`；状态行含拦截次数 |
+| `off`（panic） | 不注册变换器；运行期改属性也会让桥接立即放行 | `exitblock: off（…改写 0 类）` |
+
+- **作用面**：只处理启动 classpath 之外的模组类；MC/Forge/JDK 一个字节都不改。
+- **只改三条调用**：`System.exit`、`Runtime.halt`（可选 `ProcessHandle.destroy*`）；
+  不含 `ProcessBuilder`/`Runtime.exec`，不做方法体掏空。
+- **fail-open**：快筛未命中/解析失败/结构校验不通过/桥接不可见 → 放弃改写并记日志。
+- **关服安全是硬前提**：`block` 发布前必须真机验证"正常 stop 服务器"成功；
+  客户端正常退出同样要在有客户端的环境补验。
+- 详细证据：`_research/04-证据/logs/2026-12-12-真机-⑨exitblock.md`。
+
+---
+
+## 10.4 L3：不实现（C，2026-12-13）
+
+L3（写回"原版 + 我方"整类字节）**不实现**，状态行固定为
+`l3: unavailable(reason=no-baseline)`。原因不是"没时间"，而是任务 0 的硬约束判定
+方案 A/B 不可行：
+
+- 构建期能从 SRG 产物生成"原版 + 我方注入"整类基线（可复现、9 条注入、结构不变）；
+- 但真实运行期类先经过 Mixin，目标类会多出 `handler$…` 方法；
+- JVMTI `RedefineClasses` 禁止删除方法，真实试写报
+  `UnsupportedOperationException: class redefinition failed: attempted to delete a method`；
+- 同一份运行期 dump 套用我方注入（结构不变）再 redefine 则成功——能用的只有
+  **运行期 applied 字节**，那是 L2，不是 L3。
+
+因此**不保留 L3 开关/门二状态机/空壳档位**；门一 `ReclaimUnlock` 仍保留（已有回归），
+但**不接任何执行动作**；L2 的开关是 `contractl2`，与它无关。
+替代组合：**L2 回滚（运行期 applied 字节）+ S3′ 可逆隔离 + attachguard**。
+完整证据、试写输出与复现命令见 [`l3-decision.md`](l3-decision.md)。
 
 ---
 
