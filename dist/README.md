@@ -1,13 +1,14 @@
 # 发布产物与下载
 
 > 正式下载请走 GitHub Releases：<https://github.com/jkoyli/star_sword_mod/releases>
-> 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.1.JAR>
+> 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.5.0.JAR>
 >
 > 本目录保留发布包副本与 SHA-256 表，便于在仓库内核对；新版本由 `v*` 标签触发
 > `.github/workflows/release.yml` 自动发布。
 
 | 版本 | 文件 | SHA-256 | 内容摘要 |
 |---|---|---|---|
+| 2.5.0 | [star_sword_mod-2.5.0.JAR](star_sword_mod-2.5.0.JAR) | `2cf1317be7bb1ef712a17a2e613efa8355f36b08ac232ad2aacc101bbb1de36f` | 3,239,287 B。**启动时序层 + 双击策略编辑器**：`policy.json`（coexist/defend/purge，`override > mode > default`，坏文件回落 coexist，主动清除强制回落并记 `policy.forced coexist`）、`PolicyCatalog` 唯一开关总表、200ms 热加载、`policy.state.tsv` native 200ms 轮询 + `policy.status` 命令；`order.premain=first|later` / `pluginsSeen` / `pluginJars` 进 `agent status`；ITDS/ITS 服务层只点火（`candidates()`/`transformers()` 恒空）；P2 抢跑者 jar 静态识别（`sha12 + interfaces`）；P3 pluginguard（tags / 批量 / 四态 / 链序拒绝 / keepclinit）；P4 selfguard（基线/restore/三通道）；P5 T1–T5 离线夹具。**同一个 jar 带 `Main-Class`，可双击当策略编辑器**（纯 JDK Swing，不加载 MC/Forge，不改 `mods/*.jar`）。内嵌 `starsword/native/win-x64/starsword_jvmti.dll` **417,762 B**、sha256 `596880f49b5bb09c722c6a7080f4cd0c900dbd684e006b96a621ed4c2411d724`（MinGW gcc 16.2.0 从当前源码直编，含 `ss_policy.c`；**直编、无 CMake 记录**）；内嵌 `agent/star_sword_agent.jar` 1,087,052 B。**默认姿态 coexist（只记录，不主动清除）**。**已知未验证：① 真机启动顺序自检（`order.premain=first` 在真实 Forge 客户端/服务端的表现）；② 黏性 T1–T5 真机版（FreshLoader/attachLate 实际 5s 时序）；③ 编辑器真机双击（文件关联/`javaw` 打开窗口）；④ 本版 native DLL 未做真机 attach 验收。** |
 | 2.4.1 | [star_sword_mod-2.4.1.JAR](star_sword_mod-2.4.1.JAR) | `f9b69a0bb61474f41c3047eb7812aaadaaeb6c2a0eea26b7fd55964795815bba` | 2,876,461 B。2.4.0 之后工作树的快照发布。**新增「危险区面板」**：机制面板（M）的攻击栏/移除栏底部各加一节红字「危险区」，三条开关（`attack_dispatch_hollow`、`attack_dispatch_swapcontainer`、`attack_remove_including_players`）**默认全关**、需 OP（`star_sword.mechanic.dangerousOpLevel`，**默认 ≥ 2**）、每会话限 3 次、**重启即恢复默认**；服务端在攻击那一刻再做一次权限/目标/潜行门校验。**「管理员定向处置」（dispatch，2.4.0 引入、本版沿用）**：点名 jar / 默认关 / `--confirm` / 逐条日志 / 重启即撤销；`hollow`、`swapcontainer`、`remove_including_players`。native CFLH **优先在 C 侧生成打空字节**（`source=nativeGenerated`），失败回退 Java 预生成/原字节。内嵌 `starsword/native/win-x64/starsword_jvmti.dll` **319,149 B**、sha256 `2501ab30e932399243a16c627c4f266470716b5b98198292a7b5031fc05c2cdb`（MinGW gcc 16.2.0 从当前源码直编，源集含 `ss_hollow.c` + `ss_hollowgen.c` + MinHook；本机 CMake/Ninja 的 try-compile 在本会话沙箱内会挂住，故改用与 CMakeLists 等价的 gcc 命令直编）；内嵌 `agent/star_sword_agent.jar` 1,087,052 B。**已知未验证：① 危险区面板的真机交互（M 面板点击 / 潜行攻击触发）未在真机验收；② dispatch 的 D1–D5 与 dist 冒烟均在 workspace 等价 Forge 1.20.1 专用服完成，未在 `C:\mcv` 原服复跑；③ 本版 native DLL 未做真机 attach 验收。** |
 | 2.4.1-cosmic-on | [star_sword_mod-2.4.1-cosmic-on.jar](star_sword_mod-2.4.1-cosmic-on.jar) | `3fcc8f3f90443ba0b8d4d9d66b637db045f69e3eefdd4df394d2ccc853b8883d` | 3,022,671 B。**当前工作树（A2/B/D/E）特化构建：宇宙特效默认开启**（`star_sword.fx.cosmic` 默认 true，仅本包；源码默认仍为 false）。内嵌新 native DLL 407,992 B / sha256 `454028c8c12be25cb0a7ba4e41ece5c25de8064ecbecdff0ab338532cddd1961`。**未做真机验证。** |
 | 2.4.1-cosmic-off | [star_sword_mod-2.4.1-cosmic-off.jar](star_sword_mod-2.4.1-cosmic-off.jar) | `6f9b4c26323a4e11067054c2152de063f8d56b196724ece239c6d3a1330a212f` | 3,022,680 B。同一工作树的**特效默认关闭**变体（标准默认，`star_sword.fx.cosmic` 默认 false）；内嵌同上新 native DLL。**未做真机验证。** |
@@ -22,14 +23,16 @@
 ## 直接下载
 
 - Releases 页面：<https://github.com/jkoyli/star_sword_mod/releases>
-- 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.1.JAR>
-- 仓库内副本：[`star_sword_mod-2.4.1.JAR`](star_sword_mod-2.4.1.JAR)
+- 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.5.0.JAR>
+- 仓库内副本：[`star_sword_mod-2.5.0.JAR`](star_sword_mod-2.5.0.JAR)
 
 ## 安装
 
 1. Minecraft 1.20.1 + Forge 47.x；
 2. 把 jar 放进 `mods/`（客户端与服务端都要装；单人游戏装客户端即可）；
-3. 断根相关指令/开关见 [`docs/sever-commands.md`](../docs/sever-commands.md)。
+3. 断根相关指令/开关见 [`docs/sever-commands.md`](../docs/sever-commands.md)；
+4. 同一份 jar 可双击打开**策略编辑器**（需要 JDK 17 + `javaw`；也可 `javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir <dir>`）。
+   编辑器只读写 `config/star_sword/*`，不碰 `mods/*.jar`；策略/开关表见 [`docs/policy.md`](../docs/policy.md)。
 
 ## 管理员处置（dispatch，2.4.0）
 
@@ -47,21 +50,27 @@
 补充：`swapcontainer` 换的是服务端共享容器（其它模组也会看到新容器），只对本次进程生效、重启恢复；
 `loadclass` 是验收门控命令（需 `-Dstar_sword.dispatch.testload=true`），不属于生产命令面。
 
-## 默认姿态（2.4.0）
+## 默认姿态（2.5.0：coexist）
 
 | 开关 | 默认 | 说明 |
 |---|---|---|
-| dispatch 执行 | 关 | 无 `--confirm` 只出计划 |
+| `policy.mode` | `coexist` | **只记录，不主动清除**；主动清除档在 coexist 下强制回落并记 `policy.forced coexist` |
+| `attachguard` | `audit` | 只记录运行期 java agent；`block` 需显式开启（restart） |
+| `exitblock` | `log` | 只记录 exit/halt；`block` 需显式开启（restart） |
+| `pluginguard` | `report` | 只扫描/打标；`neutralize` 需显式 + targets SHA-256（restart） |
+| `seatguard` | `off` | 默认不重加、不摘外来席位（hot） |
+| `deathtrap.counter` / `deathtrap.yield` | `report` / `on` | 死亡陷阱默认只报告/礼让原生屏（hot） |
+| `contractl2` / `s3` | `dryrun` / `dryrun` | 只写计划/只审计（hot） |
+| `dispatch` 执行 | 关 | 无 `--confirm` 只出计划 |
 | 危险区三条开关（hollow / swapcontainer / 移除不豁免玩家） | 关 | 2.4.1 起上机制面板；OP 门控（默认 OP ≥ 2）、每会话限 3 次、重启即恢复默认 |
-| `star_sword.health.absorptionProxy` | 关 | 打开才安装吸收量代理 |
 | `loadclass` 测试命令 | 不注册 | 仅验收服显式开启 |
 
 ## 说明
 
 - 本目录只放发布用构建产物，源码构建见仓库根 [`README.md`](../README.md)。
 - 每个版本的 SHA-256 以本表为准；校验命令（PowerShell）：
-  `Get-FileHash -Algorithm SHA256 .\star_sword_mod-2.4.1.JAR`
-- `star_sword_mod-2.4.1.sha256` 是 `distJar` 生成的机器可读记录
+  `Get-FileHash -Algorithm SHA256 .\star_sword_mod-2.5.0.JAR`
+- `star_sword_mod-2.5.0.sha256` 是 `distJar` 生成的机器可读记录
   （jar 大小 / jar sha / 内嵌 DLL sha），与上表冲突时以该文件为准。
 - 目录结构、可再生成文件、清理命令见 [`docs/workspace-map.md`](../docs/workspace-map.md)。
 
