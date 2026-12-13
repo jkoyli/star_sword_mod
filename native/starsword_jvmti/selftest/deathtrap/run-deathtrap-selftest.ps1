@@ -90,6 +90,7 @@ function Run-Case([string]$hp, [string]$name) {
         'deathtrapmousefield=mouseHandler',
         'deathtrapmousedesc=Lfixture/FakeMouseHandler#',
         'deathtrapgrab=grabMouse',
+        'deathtrapcallback=fixture.Hook:onNativeClose:(Lfixture/FakeScreen#)V',
         "deathtrapstatus=$($work -replace '\\','/')/status.txt"
     ) -join ','
     Write-Host ("--- case {0} (hp={1}) ---" -f $name, $hp)
@@ -109,6 +110,7 @@ Check ($script:LastOut -match 'REMOVED=1') 'alive: removed() called on old death
 Check ($script:LastOut -match 'GRABS=1') 'alive: grabMouse() called'
 Check ($script:LastOut -match 'STATUS_ARMED=1') 'alive: Java can read status armed=1 while running'
 Check ($script:LastOut -match 'STATUS_PID_OK=1') 'alive: status pid matches current process'
+Check ($script:LastOut -match 'NATIVE_CALLBACKS=1') 'alive: A3 Java callback ran exactly once'
 Check ($script:LastLog -match 'event=deathtrap\.native\.armed') 'alive: native guard armed'
 Check ($script:LastLog -match 'event=deathtrap\.native\.close count=1 .*path=native') 'alive: log deathtrap.native.close path=native'
 Check ($script:LastLog -match 'early=1') 'alive: ForceEarlyReturnVoid succeeded'
@@ -118,6 +120,7 @@ Check ($script:LastLog -notmatch '"setScreen"') 'alive: no Java setScreen call i
 Check ($script:LastOut -match 'FINAL_SCREEN=FakeDeathScreen') 'dead: death screen allowed (hp=0)'
 Check ($script:LastOut -match 'SET_CALLS=2') 'dead: original setScreen body executed'
 Check ($script:LastOut -notmatch 'NORMAL_OK=false') 'dead: normal screen still allowed'
+Check ($script:LastOut -match 'NATIVE_CALLBACKS=0') 'dead: no A3 callback on fail-open'
 Check ($script:LastLog -notmatch 'event=deathtrap\.native\.close') 'dead: no native close recorded'
 Check ($script:LastLog -match 'health-dead-or-unavailable') 'dead: fail-open reason logged'
 

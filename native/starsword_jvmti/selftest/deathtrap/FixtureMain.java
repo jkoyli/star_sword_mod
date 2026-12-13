@@ -17,6 +17,8 @@ public final class FixtureMain {
         Health.AUTHORITY_HEALTH = hp;
 
         // 先加载目标类，再给 native 解析线程一点时间；真实环境里它早在玩家进服前就武装好了。
+        // 先加载回调类（真实环境里 NativeDeathScreenBridge 早已加载）。
+        Hook.calls = 0;
         FakeMinecraft mc = new FakeMinecraft();
         FakeScreen normal = new FakeScreen("normal");
         try {
@@ -47,6 +49,7 @@ public final class FixtureMain {
         System.out.println("SET_CALLS=" + mc.setCalls);
         System.out.println("REMOVED=" + death.removedCount);
         System.out.println("GRABS=" + mc.mouseHandler.grabs);
+        System.out.println("NATIVE_CALLBACKS=" + Hook.calls);
         System.out.println("FIXTURE_DONE=1");
     }
 }
@@ -91,4 +94,14 @@ final class FakeMinecraft {
 
 final class Health {
     public static volatile float AUTHORITY_HEALTH = 20.0f;
+}
+
+/** 模拟 A3 的 Java 回调：native 命中后应调用一次（fixture 里只计数并打印）。 */
+final class Hook {
+    static int calls;
+
+    public static void onNativeClose(FakeScreen screen) {
+        calls++;
+        System.out.println("NATIVE_CALLBACK=" + (screen == null ? "null" : "ok"));
+    }
 }
