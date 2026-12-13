@@ -16,6 +16,7 @@
 #include "ss_types.h"
 #include "ss_baseline.h"
 #include "ss_check.h"
+#include "ss_ctrl.h"
 #include "ss_deathtrap.h"
 #include "ss_dump.h"
 #include "ss_hook.h"
@@ -565,6 +566,9 @@ static void ss_run_post_init(void)
     (void)ss_ticktrigger_start(g_ss.jvmti);
     /* A2：假死亡屏 native 守卫（默认开；目标类/线程未就绪时后台等待） */
     (void)ss_deathtrap_start(g_ss.jvmti);
+    /* D 段：ctrl 状态表（native 权威）+ 轮询线程；必须在 nativecmd 之前就绪，
+     * 这样第一条命令的闸门判定读到的是已加载的 38 项开关。 */
+    (void)ss_ctrl_start(g_ss.jvmti);
     /* B 段：nativecmd 文件式命令（目录存在才起轮询/自检线程）；默认启用 */
     (void)ss_nativecmd_start(g_ss.jvmti);
     ss_log(SS_LEVEL_INFO, "agent.post-init.done",
@@ -607,6 +611,7 @@ static void JNICALL ss_cb_vm_death(jvmtiEnv *jvmti_env, JNIEnv *env)
     ss_fieldwatch_done();
     ss_ticktrigger_done();
     ss_deathtrap_done();
+    ss_ctrl_done();
     ss_nativecmd_done();
     ss_log_close();
 }
@@ -895,6 +900,7 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
     ss_fieldwatch_done();
     ss_ticktrigger_done();
     ss_deathtrap_done();
+    ss_ctrl_done();
     ss_nativecmd_done();
     ss_patch_free(g_ss_patches, g_ss_patch_count);
     g_ss_patch_count = 0;

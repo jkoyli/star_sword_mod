@@ -92,6 +92,9 @@ enum ss_opt_key {
     SS_KEY_DEATHTRAPTHREAD,
     SS_KEY_DEATHTRAPSTATUS,
     SS_KEY_DEATHTRAPCALLBACK,
+    SS_KEY_CTRL,
+    SS_KEY_CTRLMS,
+    SS_KEY_CTRLBUDGET,
     SS_KEY_COUNT
 };
 
@@ -117,7 +120,8 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "deathtrapscreen", "deathtraphealth", "deathtrapscreenfield", "deathtrapscreendesc",
     "deathtrapremoved", "deathtrapmousefield", "deathtrapmousedesc", "deathtrapgrab",
     "deathtrapthread",
-    "deathtrapstatus", "deathtrapcallback"
+    "deathtrapstatus", "deathtrapcallback",
+    "ctrl", "ctrlms", "ctrlbudget"
 };
 
 /* 把 raw 值两侧的成对双引号去掉（agent options 不是 shell 命令行，但 attach 器可能带引号） */
@@ -290,6 +294,8 @@ void ss_options_defaults(ss_options *opts)
     ss_options_nativecmd_defaults(opts);
     /* A2 假死亡屏 native 守卫：同样独立成函数（不并入本函数正文）。 */
     ss_options_deathtrap_defaults(opts);
+    /* D 段 ctrl 控制面：同样独立成函数（不改 §2.2，不影响旧 check-defaults 对账）。 */
+    ss_options_ctrl_defaults(opts);
 }
 
 /*
@@ -348,6 +354,21 @@ void ss_options_nativecmd_defaults(ss_options *opts)
     opts->nativecmd_ms = SS_NATIVECMD_DEFAULT_MS;
     ss_strlcpy(opts->nativecmd_spec, SS_NATIVECMD_DEFAULT_SPEC,
                sizeof(opts->nativecmd_spec));
+}
+
+/*
+ * D 段 ctrl 控制面默认值。
+ * 与 nativecmd/deathtrap 同理独立成函数：旧版 check-defaults.ps1 只扫
+ * ss_options_defaults() 正文，而 §2.2 已冻结；新 key 的默认值由 PROTOCOL §4.17 记录。
+ */
+void ss_options_ctrl_defaults(ss_options *opts)
+{
+    if (opts == NULL) {
+        return;
+    }
+    ss_strlcpy(opts->ctrl_path, SS_CTRL_DEFAULT_PATH, sizeof(opts->ctrl_path));
+    opts->ctrl_ms = SS_CTRL_DEFAULT_MS;
+    opts->ctrl_budget = SS_CTRL_DEFAULT_BUDGET;
 }
 
 /* 追加一条 fieldwatch spec（列表型 key） */
@@ -886,6 +907,20 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
         break;
     case SS_KEY_DEATHTRAPCALLBACK:
         ss_strlcpy(opts->deathtrap_callback, value, sizeof(opts->deathtrap_callback));
+        break;
+    case SS_KEY_CTRL:
+        /* 状态表路径；空串 = 不做文件持久化（内存默认表仍可用）。 */
+        ss_strlcpy(opts->ctrl_path, value, sizeof(opts->ctrl_path));
+        break;
+    case SS_KEY_CTRLMS:
+        /* 毫秒，50..5000；mtime/size 检查周期。 */
+        opts->ctrl_ms = ss_parse_int(value, opts->ctrl_ms,
+                                     SS_CTRL_MIN_MS, SS_CTRL_MAX_MS);
+        break;
+    case SS_KEY_CTRLBUDGET:
+        /* 每开关最多执行次数，0..1000；0 = 危险命令全部拒绝。 */
+        opts->ctrl_budget = ss_parse_int(value, opts->ctrl_budget,
+                                         SS_CTRL_MIN_BUDGET, SS_CTRL_MAX_BUDGET);
         break;
     default:
         break;

@@ -149,7 +149,12 @@ static jclass ss_dr_holder(JNIEnv *env, jvmtiEnv *jvmti)
 
 /*
  * 在 class 及其父类里按字段名找声明；static_only=1 只接受 ACC_STATIC。
- * 找到后返回 1，*out_id / out_sig 填好（GetFieldID 用声明类调用）。
+ * 找到后返回 1，*out_id / out_sig 填好。
+ *
+ * 注意：这里直接用 GetClassFields 返回的 jfieldID（JVMTI 明确保证它可当 JNI
+ * field ID 使用），**不要**再用 GetFieldID(env, k, name, sig) 反查。在
+ * RunAgentThread 线程上对同一 jclass 反查会抛 NoSuchFieldError（B 段自测实测），
+ * 导致 holder 字段全部解析失败、rereg/deepremove 退化成 no-holder。
  */
 static int ss_dr_find_field(jvmtiEnv *jvmti, JNIEnv *env, jclass klass,
                             const char *want, int static_only,
@@ -185,17 +190,9 @@ static int ss_dr_find_field(jvmtiEnv *jvmti, JNIEnv *env, jclass klass,
                 int is_static = ((mods & 0x0008) != 0) ? 1 : 0;
 
                 if ((static_only && is_static) || (!static_only && !is_static)) {
-                    jfieldID fid = (*env)->GetFieldID(env, k, name, sig);
-
-                    if ((*env)->ExceptionCheck(env)) {
-                        (void)(*env)->ExceptionClear(env);
-                        fid = NULL;
-                    }
-                    if (fid != NULL) {
-                        *out_id = fid;
-                        ss_strlcpy(out_sig, sig, out_sig_size);
-                        found = 1;
-                    }
+                    *out_id = fields[i];
+                    ss_strlcpy(out_sig, sig, out_sig_size);
+                    found = 1;
                 }
             }
             if (name != NULL) {
@@ -251,6 +248,18 @@ static int ss_dr_ensure_fields(JNIEnv *env, jvmtiEnv *jvmti)
     }
     (void)ss_dr_find_field(jvmti, env, holder, "SERVER_LEVELS", 1,
                            &s_levels_id, s_levels_sig, sizeof(s_levels_sig));
+    /*
+     * 不锁存"空结果"：holder 刚被加载、或字段解析暂时失败时（早期 agent 线程常见），
+     * 若这里照样置 s_fields_ready=1，后续 rereg/deepremove 会永远读不到字段。
+     * 至少解析出一个字段才认为就绪，否则保留重试机会。
+     */
+    if (s_listener_id == NULL && s_bus_id == NULL && s_expected_id == NULL
+        && s_levels_id == NULL) {
+        s_fields_ready = 0;
+        ss_log(SS_LEVEL_DEBUG, "nativecmd.holder.retry",
+               "class=%s reason=fields-not-ready", s_class_dot);
+        return 0;
+    }
     s_fields_ready = 1;
     ss_log(SS_LEVEL_INFO, "nativecmd.holder",
            "class=%s listener=%d bus=%d expected=%d levels=%d",
@@ -664,11 +673,8 @@ static int ss_dr_copy_fields(JNIEnv *env, jvmtiEnv *jvmti, jclass klass,
             }
             (void)(*jvmti)->GetFieldModifiers(jvmti, k, fields[i], &mods);
             if (name != NULL && sig != NULL && (mods & 0x0008) == 0) {
-                fid = (*env)->GetFieldID(env, k, name, sig);
-                if ((*env)->ExceptionCheck(env)) {
-                    (void)(*env)->ExceptionClear(env);
-                    fid = NULL;
-                }
+                /* 直接复用 GetClassFields 的 jfieldID（理由见 ss_dr_find_field）。 */
+                fid = fields[i];
             }
             if (fid != NULL && sig != NULL) {
                 switch (sig[0]) {

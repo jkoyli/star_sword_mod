@@ -47,6 +47,13 @@ void ss_options_nativecmd_defaults(ss_options *opts);
 void ss_options_deathtrap_defaults(ss_options *opts);
 
 /*
+ * D 段 ctrl 控制面默认值（ctrl/ctrlms/ctrlbudget）。同样独立成函数：
+ * 旧版 check-defaults.ps1 只扫描 ss_options_defaults() 正文，而 §2.2 已冻结。
+ * 调用方：ss_options_defaults()。
+ */
+void ss_options_ctrl_defaults(ss_options *opts);
+
+/*
  * 解析 options 字符串（raw 可为 NULL / 空串）。
  * 返回 0 = 解析完成（个别 key 非法不会失败，只会记录）；当前实现恒返回 0。
  */

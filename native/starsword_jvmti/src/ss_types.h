@@ -181,6 +181,21 @@ extern "C" {
 #define SS_NATIVECMD_DEFAULT_DIR     "config/star_sword/nativecmd"
 #define SS_NATIVECMD_DEFAULT_SPEC    "cn.autoforged.star_sword_mod_1785589476.dispatch.NativeCmdBridge:REREG_LISTENER:EVENT_BUS:EXPECTED_LISTENERS"
 
+/* ---- D 段 ctrl 控制面（native 权威状态表 + 危险命令闸门） ----------------- */
+#define SS_CTRL_DEFAULT_PATH        "config/star_sword/mechanic.state.tsv"
+#define SS_CTRL_DEFAULT_MS          200   /* ctrlms= 默认轮询周期 */
+#define SS_CTRL_MIN_MS              50    /* ctrlms= 下限 */
+#define SS_CTRL_MAX_MS              5000  /* ctrlms= 上限 */
+#define SS_CTRL_DEFAULT_BUDGET      3     /* ctrlbudget= 每开关默认执行次数 */
+#define SS_CTRL_MIN_BUDGET          0
+#define SS_CTRL_MAX_BUDGET          1000
+#define SS_CTRL_MAX_ENTRIES         64    /* 状态表容量（当前默认表 38 项） */
+#define SS_CTRL_ID_LEN              96    /* 机制 id 上限 */
+#define SS_CTRL_BY_LEN              32    /* 写入者标识上限 */
+#define SS_CTRL_MAX_FILE            (256u * 1024u) /* 状态表文件上限 */
+#define SS_CTRL_BOOL                0     /* bool 类型（与 Java MechanicRegistry 对拍） */
+#define SS_CTRL_NUM                 1     /* num 类型 */
+
 
 /* ---- 日志级别（数值越大越详细） ------------------------------------------ */
 #define SS_LEVEL_ERROR 0
@@ -243,6 +258,10 @@ typedef struct ss_options {
     char nativecmd_dir[SS_MAX_PATH];                     /* nativecmd=<目录>，空串 = 禁用 */
     int  nativecmd_ms;                                   /* nativecmdms=<毫秒>，轮询周期，50..5000，默认 50 */
     char nativecmd_spec[SS_NATIVECMD_SPEC_LEN];          /* nativecmdspec=<holder:listener:bus:expected> */
+    /* ---- D 段 ctrl 控制面（native 权威状态表） ------------------------------- */
+    char ctrl_path[SS_MAX_PATH];                         /* ctrl=<路径>，默认 config/star_sword/mechanic.state.tsv */
+    int  ctrl_ms;                                        /* ctrlms=<毫秒>，mtime/size 检查周期，50..5000，默认 200 */
+    int  ctrl_budget;                                    /* ctrlbudget=<n>，每开关最多执行次数，0..1000，默认 3 */
     /* ---- A2：假死亡屏 native 判定/关屏 ------------------------------------- */
     int  deathtrap;                                      /* deathtrap=1|0，默认 1 */
     char deathtrap_class[SS_MAX_CLASS_NAME];             /* deathtrapclass=，默认 Minecraft */

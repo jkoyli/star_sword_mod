@@ -1211,6 +1211,192 @@ mismatch=1        # CodeSource 归属拒绝次数
 Java 侧 `/starsword dispatch status` 读它显示 `持久化: classes=... jars=... native=已加载 hits=...`。
 `dispatch persist clear` 显式删除 `persist.tsv`/`persist.status`；不删除 active.tsv。
 
+## 4.15 nativecmd 文件式命令通道（B 段）
+
+> 本节（§4.15）定义 B 段 native 侧“目录轮询 + 命令文件 + 原子结果文件”的对外契约。
+> 全部执行发生在 `RunAgentThread` 后台线程，JVM 热路径不等待；任何 JNI/JVMTI
+> 失败只写日志/结果，不向 VM 抛异常。`ctrl.*` 命名空间未实现，保留给后续 D 段。
+
+### 4.15.1 目录与文件
+
+默认目录 `config/star_sword/nativecmd`（`nativecmd=` 可改；空串 = 显式禁用）。
+
+```text
+<nativecmd>/
+  <seq>.cmd.tsv     Java 侧写入的命令（本模块只读）
+  <seq>.res.tsv     native 原子写回的结果（本模块只写）
+```
+
+- `<seq>` 为十进制非负整数；启动时扫描已有 `.cmd.tsv`，把**最大 seq 记为基线**，
+  之后只处理 `seq > baseline` 的新文件，历史命令不重放。
+- 轮询周期 `nativecmdms`（默认 50ms，范围 50..5000）；每轮最多取 16 个新 seq，
+  升序执行。
+- 单文件上限 2 MiB，单行上限 4096 字节；超出按坏文件/坏行处理。
+- 文件为 UTF-8 文本、LF 或 CRLF 均可；以 `#` 开头的行与空行被忽略。
+
+### 4.15.2 PID 校验（强制）
+
+`.cmd.tsv` 的第一个**非空、非注释**行必须是：
+
+```text
+pid=<当前 JVM 进程 pid>
+```
+
+校验失败（缺失、非数字、与 `GetCurrentProcessId()/getpid()` 不一致）时：
+
+- **整份文件不执行**（不会执行后续任何命令行）；
+- 结果文件仍会生成，`ok=0`、`count=0/done=0/failed=0`、`reason=no-pid|pid-mismatch`；
+- 日志记 `nativecmd.skip seq=<n> reason=pid-mismatch`。
+
+### 4.15.3 命令行格式
+
+pid 行之后每行一条命令，TAB 分隔：
+
+```text
+<cmd>[\t<arg1>[\t<arg2>]]
+```
+
+- 字段数 > 3、未知命令：该行失败（`bad-line` / `unknown-command`），
+  同一文件里的其它命令仍按顺序执行；结果按文件聚合。
+- `hollow` / `restore` 的 `<arg1>` 是逗号分隔的点号类名；空白被裁剪。
+  单命令最多 50 类；0 类记 `no-classes`，>50 类记 `too-many-classes`。
+- 平台/只读前缀（`java.` `javax.` `jdk.` `sun.` `com.sun.` `org.w3c.`
+  `org.xml.` `org.omg.` `netscape.`）一律拒绝，逐类 `reason=platform-class`。
+- 类名含 `/`、空格或为空：逐类 `reason=bad-name`。
+
+### 4.15.4 七条命令
+
+| 命令 | 参数 | 语义 | 主要失败 token |
+| --- | --- | --- | --- |
+| `status` | 无 | 只返回进程内计数；`ok=1`，附 `stat` 行（cache/hollow/budget） | — |
+| `hollow` | 类清单 | 先抓原字节（RetransformClasses + ClassFileLoadHook 只读复制），再用生成器打空并 `RedefineClasses` | `not-loaded` `unmodifiable` `capture-unavailable` `retransform-failed` `generate-failed` `redefine-failed` |
+| `restore` | 类清单 | 用 hollow 时缓存的原字节 `RedefineClasses` 回写 | `undo-unavailable` `not-loaded` `redefine-failed` |
+| `deepremove` | `<uuid> <KILLED\|DISCARDED>` | 读 holder 的静态 `SERVER_LEVELS`，对每个 ServerLevel 的实体索引做 remove | `bad-mode` `no-holder` `no-levels` `bad-uuid` `no-container` |
+| `swapcontainer` | `<entities\|sections>` | 用 `sun.misc.Unsafe.allocateInstance` 建同类型空容器，逐字段拷贝后换入并读回校验；失败自动换回 | `bad-kind` `no-holder` `no-levels` `no-container` `foreign-class` `allocate-failed` `copy-failed` `set-field-failed` `verify-failed` |
+| `rereg` | 无 | 读 holder 的 listener/bus/expected；count < expected 时 `bus.register(listener)` 并复读 | `no-holder` `no-field` `no-bus` `no-count` `no-register` `no-listener` `register-failed` `restore-noop` |
+| `panic` | 无 | 回写全部缓存类 + rereg + 可选 `holder.panic()` | `restore-failed` `rereg-failed` `panic-failed` |
+
+holder 契约（`nativecmdspec`）：
+
+```text
+<点号类>:<listener字段>:<bus字段>:<expected字段>
+```
+
+三个字段都按静态字段解析（`ACC_STATIC`），另按名解析静态 `SERVER_LEVELS`（`Object[]`）。
+字段解析直接复用 JVMTI `GetClassFields` 返回的 `jfieldID`（不再用 JNI `GetFieldID`
+反查，避免 agent 线程上的 `NoSuchFieldError`）；holder 未就绪时不锁存空结果，下一轮重试。
+
+`hollow/restore` 的 undo 缓存是**进程内**的（最多 64 类）：同一类重复 hollow 不会覆盖
+第一次抓到的原字节；`restore` 后缓存保留，便于再次 hollow。缓存不落盘，VM 退出即释放。
+
+`deepremove` / `swapcontainer` 目前只做“单维度/主世界可用”的最小实现，成功路径
+**未在真实 Forge 服务端离线验证**；实现保证不构造新的 MC 世界对象，字段缺失时干净失败。
+
+### 4.15.5 结果文件
+
+`<seq>.res.tsv` 由 native 原子发布：先写 `<seq>.res.tsv.tmp`，再
+`MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)`（POSIX 为 `rename`）。格式（UTF-8，LF）：
+
+```text
+pid=<pid>
+seq=<seq>
+cmd=<命令名|multi|?>
+ok=<0|1>
+count=<本文件命令段声明的任务数>
+done=<成功数>
+failed=<失败数>
+reason=<短 token，成功时为空>
+ms=<从读到文件到写结果的毫秒数>
+class=<点号类名>\tok=<0|1>\treason=<token>\tbytes=<n>\tundo=<available|unavailable>
+stat\tcache=<n>\thollow=<n>\tbudget=<n>
+```
+
+- `class` 行逐类一条、按执行顺序；成功行带 `bytes`/`undo`，失败行只有
+  `class/ok/reason`（`bytes`/`undo` 可缺省，解析方按 key=value 容错）。
+- `stat` 行仅 `status` 命令输出。
+- 文件级 `ok=1` 要求所有命令段都成功且 `done>0`；`reason` 取**第一条**失败原因。
+- `pid` 是 native 当前进程 pid（Java 侧据此排除陈旧结果）。
+
+### 4.15.6 预算与失败隔离
+
+| 预算 | 值 | 位置 |
+| --- | --- | --- |
+| 轮询周期 | 50ms（`nativecmdms`，50..5000） | `SS_NATIVECMD_DEFAULT_MS/MIN_MS/MAX_MS` |
+| 类间隔 | 每 50ms 至多 1 类 | `SS_NATIVECMD_CLASS_INTERVAL_MS` + `ss_nc_wait_class_budget` |
+| 单命令类数 | 至多 50 | `SS_NATIVECMD_MAX_CLASSES` |
+| 每轮新 seq | 至多 16 | `SS_NATIVECMD_SEQ_PER_POLL` |
+| 单文件/单行 | 2 MiB / 4096 B | `SS_NATIVECMD_MAX_FILE/LINE_MAX` |
+| undo 缓存 | 64 类 | `ss_restore.c` `SS_RESTORE_MAX_CLASSES` |
+
+失败隔离：
+
+- `hollow`/`restore` 逐类执行，单类失败只记该类的 `class` 行与日志，继续下一个类；
+  不会因为一个坏类回滚已成功的类。
+- `deepremove` 每个 ServerLevel/容器独立计数 `done/failed`；某层失败不阻断其它层。
+- `swapcontainer` 每次交换都做“写入后读回校验”，失败立刻换回原对象并记
+  `swap.rollback class=<...> reason=<...>`；成功记 `swap.done`。
+- 所有 JNI 异常在调用点 `ExceptionCheck/Clear`，JVMTI 错误只记日志/结果，绝不
+  抛到 JVM 或终止轮询线程。
+
+### 4.15.7 options 默认值
+
+| key（小写） | 默认 | 说明 |
+| --- | --- | --- |
+| `nativecmd` | `config/star_sword/nativecmd` | 命令目录；空串 = 显式禁用 |
+| `nativecmdms` | `50` | 轮询周期（50..5000） |
+| `nativecmdspec` | `cn.autoforged.star_sword_mod_1785589476.dispatch.NativeCmdBridge:REREG_LISTENER:EVENT_BUS:EXPECTED_LISTENERS` | holder 四段 |
+
+- 目录不存在：只记一条 `nativecmd.disabled reason=dirMissing`（INFO），不建线程；
+- `nativecmdspec` 解析失败：`nativecmd.spec ok=0`，目录轮询仍启动，只是 rereg 自检线程不建；
+- B 段默认启用；不需要时显式 `nativecmd=`。
+
+### 4.15.8 事件
+
+```text
+nativecmd.disabled reason=emptyOption|dirMissing|noJniEnv|runAgentThreadFailed
+nativecmd.spec ok=0|1 spec=<...>
+nativecmd.start dir=<...> intervalMs=<..> baselineSeq=<..> maxClasses=50 classIntervalMs=50
+nativecmd.skip seq=<n> reason=bad-file|no-pid|pid-mismatch
+nativecmd.begin seq=<n> cmd=<name> count=<n>
+nativecmd.done seq=<n> cmd=<name> ok=<0|1> done=<n> failed=<n> ms=<n>
+nativecmd.fail seq=<n> cmd=<name> reason=<token>
+nativecmd.hollow class=<dot> ok=<0|1> methods=<n> bytes=<n> undo=<available|unavailable> [reason=<token>]
+nativecmd.restore class=<dot> ok=<0|1> bytes=<n> [reason=<token>]
+nativecmd.restore.capture class=<dot> bytes=<n>
+nativecmd.holder class=<dot> listener=<0|1> bus=<0|1> expected=<0|1> levels=<0|1>
+nativecmd.rereg ok=<0|1> got=<n> expected=<n> action=already|register
+nativecmd.panic ok=<0|1> restore=<n> restoreFailed=<n> rereg=<0|1> panic=<rc>
+nativecmd.summary commands=<n> hollowed=<n> restored=<n> cache=<n> started=<0|1>
+nativecmd.thread.exit commands=<n>
+events.restored count=<n> expected=<n>
+events.restore.noop got=<n> expected=<n> action=register
+swap.rollback class=<dot> reason=<token>
+swap.done class=<dot> fields=<n> kind=entities|sections
+```
+
+### 4.15.9 离线自测
+
+`selftest/run-nativecmd-selftest.ps1` 用 CMake + Ninja 构建 DLL，启动纯 JVM 夹具
+（`selftest/src/starsword/selftest/NC*.java`），通过
+`-agentpath:<dll>=nativecmd=<tmp>,nativecmdms=50,...` 驱动真实文件协议，覆盖：
+
+- `status` ok=1；
+- `hollow` 后目标方法变 no-op（返回值变默认值、计数器不再增长）、`restore` 后恢复；
+- 错误 pid 文件整份拒绝（`reason=pid-mismatch`）；
+- `java.lang.String` 被拒（`reason=platform-class`）；
+- 同一命令 1 好 1 坏类：好的成功、坏的失败（失败隔离）；
+- 结果文件 `ok/count/done/failed/reason/class` 可解析，日志含
+  `nativecmd.begin/nativecmd.done`。
+
+成功输出 `NATIVECMD SELFTEST OK (N checks)`。`deepremove` / `swapcontainer` 的成功路径
+没有 Forge 夹具，本节只承诺干净失败与 `swap.rollback` 契约。
+
+### 4.15.10 与 D 段的边界
+
+`ctrl.*`（控制通道/新命令族）**不在 B 段实现**，保留给后续 D 段扩展：本版本遇到
+`ctrl.*` 或任何未列出的命令一律 `reason=unknown-command`，不会误执行。D 段可在
+不改变本节结果文件/预算/失败隔离语义的前提下追加命令与事件。
+
 ## 5. 能力位说明
 
 | 需求 | 能力位 | 说明 |
@@ -1300,3 +1486,191 @@ Java 侧 `/starsword dispatch status` 读它显示 `持久化: classes=... jars=
 
 离线验证：`native/starsword_jvmti/selftest/deathtrap/run-deathtrap-selftest.ps1`（纯 JVM 夹具，
 覆盖命中/真死放行/血量不可读 fail-open）。
+
+## 4.17 D 段 ctrl 控制面：native 权威状态表 + 危险命令闸门（2026-12-14）
+
+> 本节（§4.17）定义 D 段新增的对外契约：`mechanic.state.tsv` 状态表、`ctrl.*` 文件命令、
+> 危险命令闸门与每开关执行预算。§4.15（B 段）的目录 / PID 校验 / 结果文件字段 /
+> 逐类失败隔离语义**完全不变**；`ctrl.*` 是 §4.15.10 预留的 D 段扩展。
+> 状态表是 **native 权威**：闸门只从它读开关，绝不读 Java。
+
+### 4.17.1 状态表文件
+
+`ctrl=<path>` 默认 `config/star_sword/mechanic.state.tsv`，UTF-8、LF。格式：
+
+```text
+version 1
+pid <最后写入者 pid>
+<id>\t<bool|num>\t<value>\t<updatedAtMs>\t<by>
+```
+
+- `version` 行必须存在（当前为 `1`），写盘时原样保留；`pid` 只是“最后写入者标识”，
+  **读取时不校验 pid**：运行者手工改文件是合法用法，pid 不符不会拒绝加载。
+- 启动时文件不存在：用编译期默认表（`src/ss_ctrl.c` 的 `SS_CTRL_DEFAULTS`，38 项）
+  **原子生成**；文件存在：逐行读取，坏行跳过并记
+  `ctrl.reload.skip id=<id|version|pid|?> reason=<token>`。
+- 每 `ctrlms`（默认 200ms，50..5000）比较文件 mtime/size，变化即重读并记
+  `ctrl.reload changed=N skipped=M`（N = 值真正变化的行数，M = 坏行数）。
+- 所有写盘都是 `tmp + ReplaceFileW/MoveFileExW`（POSIX `rename`）原子发布；写盘时保留
+  version 行、刷新 pid，并刷新内存的 mtime/size 缓存（避免把自己的写入当外部改动重读）。
+- 外部手改导致的重载只更新 value / updatedAtMs，**不改 by**；by 始终表示最后一次显式
+  `ctrl.set` 的写入者（默认表生成时是 `default`）。
+- 进程内一把锁：优先 JVMTI `RawMonitor`（`CreateRawMonitor("starsword.ctrl")`）；
+  创建/进入失败降级为进程内自旋锁并记
+  `ctrl.lock ok=0 action=degraded mode=spin`，功能继续可用（轮询/命令在同一线程串行）。
+
+默认表（顺序与 Java `MechanicRegistry` 注册顺序一致；`tools/CtrlPlaneTest` 会逐行解析
+`src/ss_ctrl.c` 的 `{"id", SS_CTRL_BOOL|SS_CTRL_NUM, <double>},` 行并做 38 项一致性断言）：
+
+```text
+anti_disarm                            bool 0
+counterattack                          bool 0
+reflection                             bool 0
+spawn_prevention                       bool 0
+health_lock_strict                     bool 0
+attack_blade_damage                    num  2048.0
+attack_star_damage                     bool 0
+attack_star_damage_value               num  0.0
+attack_all_damage_types                bool 0
+attack_death_lock                      bool 0
+attack_item_attraction                 bool 0
+attack_area_radius                     num  128.0
+attack_projectile_splash               num  6.0
+attack_dispatch_hollow                 bool 0
+attack_dispatch_swapcontainer          bool 0
+attack_clear_remove                    bool 0
+attack_root_sever                      bool 0
+attack_root_sever_mode                 num  1.0
+attack_root_sever_remove_entity        bool 1
+attack_root_sever_only_when_survives   bool 1
+attack_clear_items                     bool 0
+attack_clear_xp                        bool 0
+attack_remove_depth                    num  0.0
+attack_remove_finish_hooks             bool 0
+attack_remove_including_players        bool 0
+attack_set_health                      bool 0
+attack_set_health_value                num  0.0
+attack_max_health                      bool 0
+attack_max_health_value                num  0.0
+attack_bytecode_health                 bool 0
+attack_shadow_write                    bool 0
+attack_write_layer                     num  0.0
+attack_get_health                      bool 0
+attack_reflection_zeroing              bool 0
+attack_blind_zeroing                   bool 0
+attack_zeroing_mode                    num  0.0
+attack_ray_distance_check              bool 0
+attack_ray_los_check                   bool 0
+```
+
+### 4.17.2 ctrl.* 命令（文件通道）
+
+命令仍走 §4.15 的 `<seq>.cmd.tsv`（首行 `pid=<JVM pid>`，TAB 分隔），结果仍写
+`<seq>.res.tsv`。顶部字段（`pid/seq/cmd/ok/count/done/failed/reason/ms`）格式不变；
+`ctrl.*` 在附加行区输出（`ctrl.*` 与 `status` 永远不受闸门限制）：
+
+| 命令 | 参数 | 结果行 |
+| --- | --- | --- |
+| `ctrl.set` | `<id>\t<value>` | `ok=1` + 一行 `ctrl\t<id>\t<bool\|num>\t<value>\t<updated>\t<by>` |
+| `ctrl.get` | `<id>` | 只读；`ok=1` + 一行同样的 `ctrl` 行 |
+| `ctrl.dump` | 无 | `ok=1` + `snapshot\t<version>\t<pid>\t<count>\t<atMs>` + 每个 id 一行 `ctrl` |
+
+- `ctrl.set`：`id` 必须已存在（未知 id ⇒ `ok=0 reason=unknown-id`，**绝不自动新增**）；
+  bool 接受 `0/1/true/false/on/off`，num 接受有限浮点，非法值 ⇒ `reason=bad-value`；
+  写盘成功 `by` 固定写 `java`，日志
+  `ctrl.set id=<id> old=<v> new=<v> by=java`；写盘失败 ⇒ `reason=write-failed`。
+- `ctrl.get`：只读、不写盘；未知 id ⇒ `ok=0 reason=unknown-id`。
+- `ctrl.dump`：`count` = 状态表条目数（当前 38）；`snapshot` 的 pid 是状态表里的写入者 pid。
+- `ctrl.set` / `ctrl.get` / `ctrl.dump` 执行前都会强制检测一次 mtime/size（`ss_ctrl_poll_now`），
+  因此外部手改在下一条命令前即可见，不必等满 `ctrlms`。
+
+### 4.17.3 危险命令闸门（D3）
+
+| 命令 | 开关 id |
+| --- | --- |
+| `hollow` / `restore` | `attack_dispatch_hollow` |
+| `swapcontainer` | `attack_dispatch_swapcontainer` |
+| `deepremove` | `attack_remove_including_players` |
+| `rereg` / `panic` | **安全例外：不受开关/预算门控**（panic 被锁死会失去最后恢复路径），但仍受目标/PID 校验 |
+| `status` / `ctrl.*` | 永不门控 |
+
+- 开关位只从 native 状态表读（`ss_ctrl_get_bool`），不读 Java。
+- 预算：native 侧每进程**每个开关**最多执行 `ctrlbudget` 次（默认 3，0..1000，0 = 全部拒绝）；
+  成功与尝试都计数（逐类失败仍算一次命令执行）。超限：
+  `nativecmd.refuse reason=budget switch=<id> used=3`，结果 `ok=0 reason=budget`，不执行。
+- 目标粗校验沿用现有规则：PID 在 §4.15.2 文件级校验；平台/我方、`modifiable`、
+  `not-loaded` 等逐类规则仍留在各命令实现里，保持逐类失败隔离不变。
+  目标本身不合法（类清单为空/不可解析、deepremove 缺 uuid、swapcontainer 缺 kind、
+  rereg 的 holder 配置缺失）⇒ `reason=target`，不执行。
+- 任一不满足：日志
+  `nativecmd.refuse seq=<n> cmd=<name> reason=switch-off|budget|target ...`，
+  结果文件 `ok=0`、`reason=switch-off|budget|target`，命令**不执行**（`count=0`，无 class 行）。
+- `panic` 安全例外：所有开关为 0、预算已耗尽时 `panic` 仍会执行（只受 §4.15.2 PID 校验），
+  不会出现 `reason=switch-off`；`rereg` 同理不受开关/预算限制，但仍要求 holder 配置可用。
+
+### 4.17.4 options 默认值
+
+| key（小写） | 默认 | 说明 |
+| --- | --- | --- |
+| `ctrl` | `config/star_sword/mechanic.state.tsv` | 状态表路径；空串 = 不读写文件（内存默认表仍可用） |
+| `ctrlms` | `200` | mtime/size 检查周期（50..5000） |
+| `ctrlbudget` | `3` | 每开关最多执行次数（0..1000） |
+
+- 默认值放在 `ss_options_ctrl_defaults()` 独立助手（与 `ss_options_nativecmd_defaults` /
+  `ss_options_deathtrap_defaults` 同模式），不并入 `ss_options_defaults()` 正文，
+  因此 §2.2 与旧 `check-defaults.ps1` 不受影响。
+- 状态表路径的父目录不存在时自动递归创建。
+- `ctrl=` 空串：不读写文件，直接用内存默认表；危险命令仍按默认值 0 被门控。
+
+### 4.17.5 事件
+
+```text
+ctrl.start path=<...> pollMs=<n> budget=<n> count=38 version=1
+ctrl.disabled reason=emptyOption count=38
+ctrl.init created=<0|1> count=38 version=<v> skipped=<n> path=<...>
+ctrl.reload changed=<n> skipped=<n> count=<n>
+ctrl.reload.skip id=<id|version|pid|?> reason=bad-field-count|unknown-id|type-mismatch|bad-value|bad-updated|bad-version|bad-pid|file-missing
+ctrl.set id=<id> old=<v> new=<v> by=java
+ctrl.set id=<id> ok=0 reason=unknown-id|bad-value|write-failed
+ctrl.get id=<id> ok=<0|1>
+ctrl.dump count=<n> version=<v> pid=<pid>
+ctrl.lock ok=0 action=degraded mode=spin [err=<n>]
+ctrl.write ok=0 reason=open-failed|write-failed|replace-failed path=<...>
+ctrl.thread ok=1 pollMs=<n> | ok=0 reason=noJvm|noJniEnv|newThreadFailed|runAgentThreadFailed
+ctrl.thread.exit count=<n>
+ctrl.done count=<n> version=<v> threadStarted=<0|1> budgetUsed=<n> path=<...>
+nativecmd.refuse seq=<n> cmd=<name> reason=switch-off switch=<id>
+nativecmd.refuse seq=<n> cmd=<name> reason=budget switch=<id> used=<n>
+nativecmd.refuse seq=<n> cmd=<name> reason=target target=<token>
+```
+
+### 4.17.6 如何手工改状态文件
+
+1. 直接编辑 `config/star_sword/mechanic.state.tsv`：保留 5 个 TAB 列
+   （`id / bool|num / value / updatedAtMs / by`）；bool 可写 `0/1/true/false/on/off`，
+   num 写有限浮点。保存后下一个 `ctrlms` 周期内 native 重读并记 `ctrl.reload`；
+   也可立即发一条 `ctrl.dump` 触发强制刷新。
+2. `version` 行保留 `1`；写坏会被当坏行跳过（原版本保留）。`pid` 行可保留或改成任意
+   写入者 pid，只作标识，不参与校验。
+3. 坏行不会中断其它行：该行被跳过并记 `ctrl.reload.skip`；文件中缺失的 id 保持内存中的
+   旧值（不会被重置为默认值）。
+4. 手工改 `value` **不会**改 `by`；要让 `by` 变成自己的标识，请走 `ctrl.set`（by=java）。
+5. 建议整文件替换（先写 `.tmp` 再改名），避免 native 在半个文件上重读；native 自己的写入
+   已经保证原子性。
+
+### 4.17.7 离线自测
+
+`selftest/ctrl/run-ctrl-selftest.ps1` 用 CMake + Ninja 构建 DLL，启动纯 JVM 夹具
+（`selftest/ctrl/CtrlFixture.java`，只 sleep + 轮询退出文件），PowerShell 侧写
+`<seq>.cmd.tsv` / 读 `<seq>.res.tsv` / 改状态文件，覆盖：
+
+- 初始 `ctrl.dump` = 38 项、默认值正确、`snapshot` 行可解析；
+- `ctrl.set attack_dispatch_hollow 1` → 状态表出现 `id=1`，`ctrl.get`/`ctrl.dump` 复核；
+- 外部手改状态表（value 改 0 + 插入一行坏行）→ 400ms 内 `ctrl.reload` +
+  `ctrl.reload.skip`，`ctrl.dump` 读回 0，by 保持 java；
+- 闸门：开关 0 时 `hollow` ⇒ `reason=switch-off` 且无 class 行；开关 1 后不再 switch-off；
+- 预算：开 1 后连发 4 条 `hollow`（不存在的类）⇒ 第 4 条 `reason=budget`；
+- panic 安全例外：所有开关 0 时 `panic` 仍执行，不得 reason=switch-off；
+- 未知 id `ctrl.set nope 1` ⇒ `unknown-id`，且状态表不含 `nope`。
+
+成功输出 `CTRL SELFTEST OK (N checks)`。

@@ -10,6 +10,7 @@
  *   - 任何 JNI/JVMTI 异常都清除并记日志，绝不让 JVM 崩溃。
  */
 #include "ss_nativecmd.h"
+#include "ss_ctrl.h"
 #include "ss_deepremove.h"
 #include "ss_hollowgen.h"
 #include "ss_jvmti.h"
@@ -131,6 +132,16 @@ static void ss_nc_result_add_class(ss_nc_result *r, const char *dot, int ok,
                  (reason != NULL && reason[0] != '\0') ? reason : "");
     }
     ss_strlcpy(r->classes[r->class_count], line, sizeof(r->classes[r->class_count]));
+    r->class_count++;
+}
+
+/* ctrl.* 命令的原始结果行（snapshot / ctrl）；直接追加到结果文件的附加行区。 */
+static void ss_nc_result_add_row(ss_nc_result *r, const char *row)
+{
+    if (r->class_count >= SS_NATIVECMD_MAX_CLASSES || row == NULL) {
+        return;
+    }
+    ss_strlcpy(r->classes[r->class_count], row, sizeof(r->classes[r->class_count]));
     r->class_count++;
 }
 
@@ -293,6 +304,60 @@ static int ss_nc_seq_cmp(const void *a, const void *b)
     return 0;
 }
 
+/*
+ * 把 seq 放进容量 max_count 的序列数组：
+ *   keep_largest=0（轮询）：保留 > min_seq 的**最小** N 个；
+ *   keep_largest=1（基线）：保留**最大** N 个（scan_max_seq 用 N=1）。
+ * 这样目录里累积超过数组容量（256）的历史文件时，基线仍取真正的最大 seq，
+ * 不会因为只看到前 N 个文件而把旧命令当成新命令重放。
+ */
+static void ss_nc_keep_seq(long long seq, long long *seqs, int *n, int max_count,
+                           int keep_largest)
+{
+    int i = 0;
+
+    for (i = 0; i < *n; i++) {
+        if (seqs[i] == seq) {
+            return;
+        }
+    }
+    if (*n < max_count) {
+        seqs[(*n)++] = seq;
+    } else if (keep_largest) {
+        int min_i = 0;
+        for (i = 1; i < *n; i++) {
+            if (seqs[i] < seqs[min_i]) {
+                min_i = i;
+            }
+        }
+        if (seq < seqs[min_i]) {
+            return;
+        }
+        seqs[min_i] = seq;
+    } else {
+        int max_i = 0;
+        for (i = 1; i < *n; i++) {
+            if (seqs[i] > seqs[max_i]) {
+                max_i = i;
+            }
+        }
+        if (seq > seqs[max_i]) {
+            return;
+        }
+        seqs[max_i] = seq;
+    }
+    /* 插入排序：输出始终升序、去重 */
+    for (i = 1; i < *n; i++) {
+        long long v = seqs[i];
+        int j = i - 1;
+        while (j >= 0 && seqs[j] > v) {
+            seqs[j + 1] = seqs[j];
+            j--;
+        }
+        seqs[j + 1] = v;
+    }
+}
+
 /* 扫描目录，收集 > min_seq 的序号（去重、升序、最多 max_count 个）。 */
 static int ss_nc_list_new_seqs(const char *dir, long long min_seq,
                                long long *out, int max_count)
@@ -300,9 +365,13 @@ static int ss_nc_list_new_seqs(const char *dir, long long min_seq,
     long long seqs[256];
     int n = 0;
     int i = 0;
+    int cap = max_count;
 
     if (dir == NULL || dir[0] == '\0' || out == NULL || max_count <= 0) {
         return 0;
+    }
+    if (cap > (int)(sizeof(seqs) / sizeof(seqs[0]))) {
+        cap = (int)(sizeof(seqs) / sizeof(seqs[0]));
     }
 #ifdef _WIN32
     {
@@ -334,20 +403,7 @@ static int ss_nc_list_new_seqs(const char *dir, long long min_seq,
             if (!ss_nc_name_is_cmd(name, &seq) || seq <= min_seq) {
                 continue;
             }
-            if (n < (int)(sizeof(seqs) / sizeof(seqs[0]))) {
-                int dup = 0;
-                int k = 0;
-
-                for (k = 0; k < n; k++) {
-                    if (seqs[k] == seq) {
-                        dup = 1;
-                        break;
-                    }
-                }
-                if (!dup) {
-                    seqs[n++] = seq;
-                }
-            }
+            ss_nc_keep_seq(seq, seqs, &n, cap, min_seq < 0);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
@@ -371,27 +427,25 @@ static int ss_nc_list_new_seqs(const char *dir, long long min_seq,
             if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
                 continue;
             }
-            if (n < (int)(sizeof(seqs) / sizeof(seqs[0]))) {
-                seqs[n++] = seq;
-            }
+            ss_nc_keep_seq(seq, seqs, &n, cap, min_seq < 0);
         }
         closedir(d);
     }
 #endif
 
     qsort(seqs, (size_t)n, sizeof(seqs[0]), ss_nc_seq_cmp);
-    for (i = 0; i < n && i < max_count; i++) {
+    for (i = 0; i < n; i++) {
         out[i] = seqs[i];
     }
-    return (n < max_count) ? n : max_count;
+    return n;
 }
 
 static long long ss_nc_scan_max_seq(const char *dir)
 {
-    long long seqs[256];
-    int n = ss_nc_list_new_seqs(dir, -1, seqs, (int)(sizeof(seqs) / sizeof(seqs[0])));
+    long long seqs[1];
+    int n = ss_nc_list_new_seqs(dir, -1, seqs, 1);
 
-    return (n > 0) ? seqs[n - 1] : 0;
+    return (n > 0) ? seqs[0] : 0;
 }
 
 /* ---- 命令实现 ------------------------------------------------------------ */
@@ -467,6 +521,111 @@ static int ss_nc_parse_classes(const char *arg, char names[][SS_MAX_CLASS_NAME],
         return 0;
     }
     return n;
+}
+
+/*
+ * D3 闸门：危险命令执行前的统一检查。
+ *
+ * 顺序：开关位（native 状态表）-> 每开关预算 -> 目标粗校验。
+ *   - rereg/panic 安全例外：switch_id == NULL，不受开关与预算门控（panic 被锁死会让
+ *     运行者失去最后一条恢复路径），但仍走同一函数的目标/PID 校验；
+ *   - 目标校验只做"派发前"粗判（类清单可解析、uuid/kind 非空、rereg 的 holder 配置
+ *     存在）；平台类 / modifiable / not-loaded 等逐类规则仍留在各命令实现里，保持 B 段
+ *     的逐类失败隔离不变；
+ *   - status / ctrl.* 永远不经过本函数。
+ */
+static int ss_nc_target_ok(const char *cmd, const char *arg1, const char *arg2,
+                           char *reason, size_t reason_size)
+{
+    if (reason != NULL && reason_size > 0) {
+        reason[0] = '\0';
+    }
+    if (strcmp(cmd, "hollow") == 0 || strcmp(cmd, "restore") == 0) {
+        char names[SS_NATIVECMD_MAX_CLASSES][SS_MAX_CLASS_NAME];
+        char parse_reason[64];
+
+        parse_reason[0] = '\0';
+        if (ss_nc_parse_classes(arg1, names, SS_NATIVECMD_MAX_CLASSES,
+                                parse_reason, sizeof(parse_reason)) <= 0) {
+            if (reason != NULL && reason_size > 0) {
+                ss_strlcpy(reason, "bad-classes", reason_size);
+            }
+            return 0;
+        }
+        return 1;
+    }
+    if (strcmp(cmd, "deepremove") == 0) {
+        if (arg1 == NULL || arg1[0] == '\0') {
+            if (reason != NULL && reason_size > 0) {
+                ss_strlcpy(reason, "no-target", reason_size);
+            }
+            return 0;
+        }
+        return 1;
+    }
+    if (strcmp(cmd, "swapcontainer") == 0) {
+        if (arg1 == NULL || arg1[0] == '\0') {
+            if (reason != NULL && reason_size > 0) {
+                ss_strlcpy(reason, "no-target", reason_size);
+            }
+            return 0;
+        }
+        return 1;
+    }
+    if (strcmp(cmd, "rereg") == 0) {
+        if (!ss_deepremove_spec_ok()) {
+            if (reason != NULL && reason_size > 0) {
+                ss_strlcpy(reason, "no-holder", reason_size);
+            }
+            return 0;
+        }
+        return 1;
+    }
+    /* panic 只依赖进程内缓存/可选 holder；不做额外目标前置判断，保证可执行。 */
+    (void)arg2;
+    return 1;
+}
+
+static int ss_nc_gate(long long seq, const char *cmd, const char *switch_id,
+                      const char *arg1, const char *arg2, ss_nc_result *r)
+{
+    char target_reason[64];
+    int used = 0;
+
+    /* 让闸门读到磁盘上的最新状态（外部手改在命令前立即生效）。 */
+    ss_ctrl_poll_now();
+
+    if (switch_id != NULL) {
+        if (!ss_ctrl_get_bool(switch_id)) {
+            ss_nc_result_init(r, seq, cmd);
+            r->ok = 0;
+            ss_strlcpy(r->reason, "switch-off", sizeof(r->reason));
+            ss_log(SS_LEVEL_WARN, "nativecmd.refuse",
+                   "seq=%lld cmd=%s reason=switch-off switch=%s", seq, cmd, switch_id);
+            return 0;
+        }
+        if (!ss_ctrl_budget_charge(switch_id, g_ss_opts.ctrl_budget, &used)) {
+            ss_nc_result_init(r, seq, cmd);
+            r->ok = 0;
+            ss_strlcpy(r->reason, "budget", sizeof(r->reason));
+            ss_log(SS_LEVEL_WARN, "nativecmd.refuse",
+                   "seq=%lld cmd=%s reason=budget switch=%s used=%d",
+                   seq, cmd, switch_id, used);
+            return 0;
+        }
+    }
+
+    target_reason[0] = '\0';
+    if (!ss_nc_target_ok(cmd, arg1, arg2, target_reason, sizeof(target_reason))) {
+        ss_nc_result_init(r, seq, cmd);
+        r->ok = 0;
+        ss_strlcpy(r->reason, "target", sizeof(r->reason));
+        ss_log(SS_LEVEL_WARN, "nativecmd.refuse",
+               "seq=%lld cmd=%s reason=target target=%s", seq, cmd,
+               (target_reason[0] != '\0') ? target_reason : "invalid");
+        return 0;
+    }
+    return 1;
 }
 
 static void ss_nc_wait_class_budget(void)
@@ -814,6 +973,114 @@ static void ss_nc_exec_panic(long long seq, ss_nc_result *r)
            seq, r->ok, r->done, r->failed, ss_now_ms() - s_cmd_start_ms);
 }
 
+/* ---- ctrl.* 控制面命令（D 段） ------------------------------------------- */
+
+static void ss_nc_ctrl_row(const ss_ctrl_entry *entry, char *out, size_t out_size)
+{
+    char value[64];
+
+    ss_ctrl_format_value(entry, value, sizeof(value));
+    snprintf(out, out_size, "ctrl\t%s\t%s\t%s\t%lld\t%s",
+             entry->id, ss_ctrl_kind_name(entry->kind), value, entry->updated_ms,
+             (entry->by[0] != '\0') ? entry->by : "native");
+}
+
+static void ss_nc_exec_ctrl_dump(long long seq, ss_nc_result *r)
+{
+    char row[SS_MAX_CLASS_NAME];
+    char snap[SS_MAX_CLASS_NAME];
+    int count = 0;
+    int i = 0;
+
+    ss_ctrl_poll_now();
+    ss_nc_result_init(r, seq, "ctrl.dump");
+    s_cmd_start_ms = ss_now_ms();
+    count = ss_ctrl_count();
+    r->ok = 1;
+    r->count = count;
+    r->done = 0;
+    r->failed = 0;
+    snprintf(snap, sizeof(snap), "snapshot\t%d\t%lu\t%d\t%lld",
+             ss_ctrl_version(), ss_ctrl_writer_pid(), count, ss_now_ms());
+    ss_nc_result_add_row(r, snap);
+    for (i = 0; i < count; i++) {
+        const ss_ctrl_entry *entry = ss_ctrl_at(i);
+
+        if (entry == NULL) {
+            continue;
+        }
+        ss_nc_ctrl_row(entry, row, sizeof(row));
+        ss_nc_result_add_row(r, row);
+    }
+    ss_log(SS_LEVEL_INFO, "ctrl.dump", "count=%d version=%d pid=%lu",
+           count, ss_ctrl_version(), ss_ctrl_writer_pid());
+    r->ms = ss_now_ms() - s_cmd_start_ms;
+    ss_log(SS_LEVEL_INFO, "nativecmd.done",
+           "seq=%lld cmd=ctrl.dump ok=1 done=0 failed=0 ms=%lld", seq, r->ms);
+}
+
+static void ss_nc_exec_ctrl_get(long long seq, const char *id, ss_nc_result *r)
+{
+    const ss_ctrl_entry *entry = NULL;
+    char row[SS_MAX_CLASS_NAME];
+
+    ss_ctrl_poll_now();
+    ss_nc_result_init(r, seq, "ctrl.get");
+    s_cmd_start_ms = ss_now_ms();
+    entry = ss_ctrl_find(id);
+    if (entry == NULL) {
+        r->ok = 0;
+        ss_strlcpy(r->reason, "unknown-id", sizeof(r->reason));
+        ss_log(SS_LEVEL_WARN, "ctrl.get", "id=%s ok=0 reason=unknown-id",
+               (id != NULL && id[0] != '\0') ? id : "?");
+        return;
+    }
+    r->ok = 1;
+    r->count = 1;
+    ss_nc_ctrl_row(entry, row, sizeof(row));
+    ss_nc_result_add_row(r, row);
+    ss_log(SS_LEVEL_INFO, "ctrl.get", "id=%s ok=1", entry->id);
+}
+
+static void ss_nc_exec_ctrl_set(long long seq, const char *id, const char *value_text,
+                                ss_nc_result *r)
+{
+    const ss_ctrl_entry *entry = NULL;
+    char reason[64];
+    char old_value[64];
+    char row[SS_MAX_CLASS_NAME];
+
+    ss_ctrl_poll_now();
+    ss_nc_result_init(r, seq, "ctrl.set");
+    s_cmd_start_ms = ss_now_ms();
+    reason[0] = '\0';
+    old_value[0] = '\0';
+    entry = ss_ctrl_find(id);
+    if (entry != NULL) {
+        ss_ctrl_format_value(entry, old_value, sizeof(old_value));
+    }
+    if (!ss_ctrl_set_text(id, value_text, "java", reason, sizeof(reason))) {
+        r->ok = 0;
+        ss_strlcpy(r->reason, reason, sizeof(r->reason));
+        ss_log(SS_LEVEL_WARN, "ctrl.set", "id=%s ok=0 reason=%s",
+               (id != NULL && id[0] != '\0') ? id : "?", r->reason);
+        return;
+    }
+    r->ok = 1;
+    r->count = 1;
+    r->done = 1;
+    entry = ss_ctrl_find(id);
+    if (entry != NULL) {
+        char new_value[64];
+
+        ss_ctrl_format_value(entry, new_value, sizeof(new_value));
+        ss_nc_ctrl_row(entry, row, sizeof(row));
+        ss_nc_result_add_row(r, row);
+        ss_log(SS_LEVEL_INFO, "ctrl.set", "id=%s old=%s new=%s by=java",
+               entry->id, old_value, new_value);
+    }
+}
+
 /* ---- 单文件解析/执行 ----------------------------------------------------- */
 
 static int ss_nc_file_regular(const char *path)
@@ -960,19 +1227,41 @@ static void ss_nc_process_file(jvmtiEnv *jvmti, const char *dir, long long seq)
             const char *arg2 = (field_count >= 2) ? ss_trim(fields[2]) : NULL;
 
             if (strcmp(cmd, "hollow") == 0) {
-                ss_nc_exec_hollow(seq, arg1, &sub);
+                if (ss_nc_gate(seq, cmd, "attack_dispatch_hollow", arg1, arg2, &sub)) {
+                    ss_nc_exec_hollow(seq, arg1, &sub);
+                }
             } else if (strcmp(cmd, "restore") == 0) {
-                ss_nc_exec_restore(seq, arg1, &sub);
+                if (ss_nc_gate(seq, cmd, "attack_dispatch_hollow", arg1, arg2, &sub)) {
+                    ss_nc_exec_restore(seq, arg1, &sub);
+                }
             } else if (strcmp(cmd, "deepremove") == 0) {
-                ss_nc_exec_deepremove(seq, arg1, arg2, &sub);
+                if (ss_nc_gate(seq, cmd, "attack_remove_including_players",
+                               arg1, arg2, &sub)) {
+                    ss_nc_exec_deepremove(seq, arg1, arg2, &sub);
+                }
             } else if (strcmp(cmd, "swapcontainer") == 0) {
-                ss_nc_exec_swapcontainer(seq, arg1, &sub);
+                if (ss_nc_gate(seq, cmd, "attack_dispatch_swapcontainer",
+                               arg1, arg2, &sub)) {
+                    ss_nc_exec_swapcontainer(seq, arg1, &sub);
+                }
             } else if (strcmp(cmd, "rereg") == 0) {
-                ss_nc_exec_rereg(seq, &sub);
+                /* 安全例外：不受开关/预算门控，但仍做目标校验。 */
+                if (ss_nc_gate(seq, cmd, NULL, arg1, arg2, &sub)) {
+                    ss_nc_exec_rereg(seq, &sub);
+                }
             } else if (strcmp(cmd, "status") == 0) {
                 ss_nc_exec_status(seq, &sub);
             } else if (strcmp(cmd, "panic") == 0) {
-                ss_nc_exec_panic(seq, &sub);
+                /* 安全例外：panic 永远不被开关/预算锁死（否则失去最后恢复路径）。 */
+                if (ss_nc_gate(seq, cmd, NULL, arg1, arg2, &sub)) {
+                    ss_nc_exec_panic(seq, &sub);
+                }
+            } else if (strcmp(cmd, "ctrl.dump") == 0) {
+                ss_nc_exec_ctrl_dump(seq, &sub);
+            } else if (strcmp(cmd, "ctrl.get") == 0) {
+                ss_nc_exec_ctrl_get(seq, arg1, &sub);
+            } else if (strcmp(cmd, "ctrl.set") == 0) {
+                ss_nc_exec_ctrl_set(seq, arg1, arg2, &sub);
             } else {
                 ss_nc_result_init(&sub, seq, cmd);
                 sub.ok = 0;
