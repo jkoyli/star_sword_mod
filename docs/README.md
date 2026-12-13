@@ -1,6 +1,6 @@
 # 文档索引
 
-> 更新：2026-12-13 · 当前版本：**2.4.0**（`gradle.properties` 的 `mod_version`）
+> 更新：2026-12-13 · 当前版本：**2.4.1**（`gradle.properties` 的 `mod_version`）
 > 约定：**新会话先读「入口」**；`archive/` 只读；文档里写死的数字（版本/大小/项数）以代码与 `gradle.properties` 为准。
 
 ## 1. 入口（先读）

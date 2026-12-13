@@ -1,13 +1,14 @@
 # 发布产物与下载
 
 > 正式下载请走 GitHub Releases：<https://github.com/jkoyli/star_sword_mod/releases>
-> 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.0.JAR>
+> 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.1.JAR>
 >
 > 本目录保留发布包副本与 SHA-256 表，便于在仓库内核对；新版本由 `v*` 标签触发
 > `.github/workflows/release.yml` 自动发布。
 
 | 版本 | 文件 | SHA-256 | 内容摘要 |
 |---|---|---|---|
+| 2.4.1 | [star_sword_mod-2.4.1.JAR](star_sword_mod-2.4.1.JAR) | `f9b69a0bb61474f41c3047eb7812aaadaaeb6c2a0eea26b7fd55964795815bba` | 2,876,461 B。2.4.0 之后工作树的快照发布。**新增「危险区面板」**：机制面板（M）的攻击栏/移除栏底部各加一节红字「危险区」，三条开关（`attack_dispatch_hollow`、`attack_dispatch_swapcontainer`、`attack_remove_including_players`）**默认全关**、需 OP（`star_sword.mechanic.dangerousOpLevel`，**默认 ≥ 2**）、每会话限 3 次、**重启即恢复默认**；服务端在攻击那一刻再做一次权限/目标/潜行门校验。**「管理员定向处置」（dispatch，2.4.0 引入、本版沿用）**：点名 jar / 默认关 / `--confirm` / 逐条日志 / 重启即撤销；`hollow`、`swapcontainer`、`remove_including_players`。native CFLH **优先在 C 侧生成打空字节**（`source=nativeGenerated`），失败回退 Java 预生成/原字节。内嵌 `starsword/native/win-x64/starsword_jvmti.dll` **319,149 B**、sha256 `2501ab30e932399243a16c627c4f266470716b5b98198292a7b5031fc05c2cdb`（MinGW gcc 16.2.0 从当前源码直编，源集含 `ss_hollow.c` + `ss_hollowgen.c` + MinHook；本机 CMake/Ninja 的 try-compile 在本会话沙箱内会挂住，故改用与 CMakeLists 等价的 gcc 命令直编）；内嵌 `agent/star_sword_agent.jar` 1,087,052 B。**已知未验证：① 危险区面板的真机交互（M 面板点击 / 潜行攻击触发）未在真机验收；② dispatch 的 D1–D5 与 dist 冒烟均在 workspace 等价 Forge 1.20.1 专用服完成，未在 `C:\mcv` 原服复跑；③ 本版 native DLL 未做真机 attach 验收。** |
 | 2.4.0 | [star_sword_mod-2.4.0.JAR](star_sword_mod-2.4.0.JAR) | `da66632b83434bd4f192c849be6f57449b96c674dcd9caa524ff49d72ba9d424` | 2,850,908 B。**管理员定向处置（dispatch）**：点名 jar / 默认关 / `--confirm` / 逐条日志 / 重启即撤销；`hollow`、`swapcontainer`。native CFLH **优先在 C 侧生成打空字节**（`source=nativeGenerated`），失败回退 Java 预生成/原字节。内嵌 `starsword/native/win-x64/starsword_jvmti.dll` **301,904 B**、sha256 `04cc6a97a344257ec884b02927c8e4bc862e4a870415e5290f6ff65cd881ae17`（MinGW gcc 直编，含 `ss_hollow.c` + `ss_hollowgen.c`）；内嵌 `agent/star_sword_agent.jar` 1,087,052 B。**边界：A 段真机死亡→复活→重进已跑通（清剑等宽限过期后 `/kill`，收到 Respawn，重进成功）；B 段 D1–D5 只在 workspace 等价 Forge 1.20.1 专用服跑过，不是 `C:\mcv` 原服；native 生成已在真实 Forge 服务器命中 `source=nativeGenerated`；本 dist 只在 workspace 等价服做过启动/命令面冒烟，未在客户端冒烟。** |
 | 2.3.30 | [star_sword_mod-2.3.30.JAR](star_sword_mod-2.3.30.JAR) | `31d9002c2ec55a3ab6feb5e1569330f2121d0a4bbe40628e37a3abf415c313cd` | 上一版：防移除链 E0–E3 + E6 + E5 客户端兜底；内嵌 0.4.0-e6 native DLL（213,445 B）。 |
 | 2.3.28 | [star_sword_mod-2.3.28.jar](star_sword_mod-2.3.28.jar) | `805c4e136c7d05e0028eda44f955ce681330a46d2f5091d250877447650c1370` | 出站 channel 层拦截 + 容器巡检/重挂载看门狗 + 静态容器身份隔离。 |
@@ -19,8 +20,8 @@
 ## 直接下载
 
 - Releases 页面：<https://github.com/jkoyli/star_sword_mod/releases>
-- 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.0.JAR>
-- 仓库内副本：[`star_sword_mod-2.4.0.JAR`](star_sword_mod-2.4.0.JAR)
+- 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.1.JAR>
+- 仓库内副本：[`star_sword_mod-2.4.1.JAR`](star_sword_mod-2.4.1.JAR)
 
 ## 安装
 
@@ -49,6 +50,7 @@
 | 开关 | 默认 | 说明 |
 |---|---|---|
 | dispatch 执行 | 关 | 无 `--confirm` 只出计划 |
+| 危险区三条开关（hollow / swapcontainer / 移除不豁免玩家） | 关 | 2.4.1 起上机制面板；OP 门控（默认 OP ≥ 2）、每会话限 3 次、重启即恢复默认 |
 | `star_sword.health.absorptionProxy` | 关 | 打开才安装吸收量代理 |
 | `loadclass` 测试命令 | 不注册 | 仅验收服显式开启 |
 
@@ -56,7 +58,7 @@
 
 - 本目录只放发布用构建产物，源码构建见仓库根 [`README.md`](../README.md)。
 - 每个版本的 SHA-256 以本表为准；校验命令（PowerShell）：
-  `Get-FileHash -Algorithm SHA256 .\star_sword_mod-2.4.0.JAR`
-- `star_sword_mod-2.4.0.sha256` 是 `distJar` 生成的机器可读记录
+  `Get-FileHash -Algorithm SHA256 .\star_sword_mod-2.4.1.JAR`
+- `star_sword_mod-2.4.1.sha256` 是 `distJar` 生成的机器可读记录
   （jar 大小 / jar sha / 内嵌 DLL sha），与上表冲突时以该文件为准。
 - 目录结构、可再生成文件、清理命令见 [`docs/workspace-map.md`](../docs/workspace-map.md)。

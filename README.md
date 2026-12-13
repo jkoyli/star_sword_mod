@@ -9,8 +9,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 当前版本 | **2.4.0**（`gradle.properties` 的 `mod_version`） |
-| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.4.0.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.0.JAR)（内嵌 native DLL，含 native CFLH） |
+| 当前版本 | **2.4.1**（`gradle.properties` 的 `mod_version`） |
+| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.4.1.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.4.1.JAR)（内嵌 native DLL，含 native CFLH） |
 | 运行环境 | Minecraft 1.20.1 · Forge 47.x · JDK 17 |
 | 构建 | Gradle 8.14.x（wrapper 已带）+ JDK 17 |
 | 许可 | All Rights Reserved（见 [许可与声明](#许可与声明)） |
@@ -43,7 +43,7 @@
 | --- | --- | --- |
 | Mixin | 默认 | 编译期织入，失败可见 |
 | Java agent | 默认开（`bridge`） | 从独立进程 attach，方法层注入；可 `-PssAgent=0` 关闭 |
-| JVMTI + native | 可选分发 | 内嵌于 2.4.0 的 dist 包（含 native CFLH）；三件套见 [`native/README.md`](native/README.md) |
+| JVMTI + native | 可选分发 | 内嵌于 2.4.1 的 dist 包（含 native CFLH）；三件套见 [`native/README.md`](native/README.md) |
 
 #### 让启动期生效（推荐）
 
@@ -75,7 +75,7 @@ powershell -ExecutionPolicy Bypass -File tools\gen-launch-args.ps1 -Target forge
 ## 安装
 
 1. Minecraft **1.20.1** + **Forge 47.x**，装 **JDK 17**；
-2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.4.0.JAR`，放进 `mods/`；
+2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.4.1.JAR`，放进 `mods/`；
 3. 客户端与服务端都要装（单人游戏只需客户端）；
 4. 断根相关命令与开关见 [`docs/sever-commands.md`](docs/sever-commands.md)。
 
