@@ -15,10 +15,10 @@
 | 项 | 值 |
 | --- | --- |
 | 版本 | `2.6.3`（`gradle.properties`） |
-| 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,602,032 B（2026-12-14 23:35 原地重打，含启动参数修复 + 危险区自锁修复） |
-| SHA-256 | `e90475cec63e9a9a1c1fe81cab4e767d31478aff4a6ff39bb34c1981afe96d3f` |
-| 内嵌 DLL | 440,677 B · `34322798e57815f787f7d77c4f199f219489b853d563679cfce97b3e3995617f`（`build-260`） |
-| 构建 | 真 `reobfJar`（129 个类带 SRG 引用）；`--self-test` 203/203；`AdmissionTest` 51/51 |
+| 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,641,037 B（2026-12-15 01:46 原地重打，含 F1/F5 native hook、身份守卫/selfheal、编辑器修复） |
+| SHA-256 | `98c48ca53ab4d3bb2c4cac5c741f4744538fbfaa253c4d732f809cf056b6f6aa` |
+| 内嵌 DLL | 481,431 B · `3e04d83c9b7bc20b3832a1977adf4502cf57bb608a5a24d5a0d2f25e1d7879e9`（`build-260`，含 F1/F5 native hook） |
+| 构建 | 真 `reobfJar`；`--self-test` 211/211；`PolicyEditorTest` 236/236；native selfcheck 648 项 |
 | tag | **未创建、未推送**（`v*` 会触发 GitHub Release，需人工确认） |
 
 近期提交：
@@ -44,7 +44,7 @@ fa0b10c fix(release): 2.6.1 用 gradle reobf 重建，撤回未 reobf 的 2.6.0 
 java -jar dist\star_sword_mod-2.6.3.JAR --self-test
 
 # 离线测试（已编译产物，不重新编译 tools/）
-java -cp "build\tools-260;build\classes\java\main" PolicyEditorTest     # 228/228
+java -cp "build\tools-260;build\classes\java\main" PolicyEditorTest     # 236/236
 java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 ```
 
@@ -136,11 +136,10 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   保留 OP/持剑/限频与 native 执行面判定；`CtrlPlane.gateAllows` 已删除。
   验证：`--self-test` **203/203**、`PolicyEditorTest` **228/228**、`PolicyCoreTest` **592/592**、
   `CtrlPlaneTest` **37/37**、`MechanicDangerousTest` **111/111**。
-- **已原地重建 2.6.3 dist**（同一版本，未打 tag；含上述两项修复）：`dist/star_sword_mod-2.6.3.JAR`
-  3,602,032 B / sha256 `e90475cec63e9a9a1c1fe81cab4e767d31478aff4a6ff39bb34c1981afe96d3f`；
-  `--self-test` 203/203；内嵌 DLL 仍为 `build-260`（440,677 B / `34322798…`）。
+- **已原地重建 2.6.3 dist**（同一版本，未打 tag；含上述两项修复；随后 12-15 再次重打，见 §11）：
+  当时为 3,602,032 B / sha256 `e90475cec6…`；`--self-test` 203/203；内嵌 DLL 当时为 `build-260`（440,677 B / `34322798…`）。
 
-## 11. 2026-12-15 P4 Native Hook v1（F1/F5，工作树）
+## 11. 2026-12-15 P4 Native Hook v1（F1/F5，已打包）
 
 - **F1**：`ss_guardhooks.c` 把 JVMTI 47 个敏感槽原子替换为 wrapper（`ss_hook.c` 安装/回滚），按 `jvmtilock.mode=report|silent|error|off` 记录/拒绝/停用；我方 env、平台/未知调用 fail-open；`off` 不装锁。状态 `jvmtilock: ... native=installed|not-installed`。
 - **F5**：10 条注入 API + `jvm.dll!GetEnv` 真实 detour；`instrument.dll!Agent_OnAttach` 沿用 attachguard 钩子并叠加 F5 判定。`injectguard=report` 记录后放行、`deny` 只拒绝已识别外来调用方；未知 fail-open + `injectguard.unknown`；E1–E7 与 attachguard 的 trust/sskey 分离。
@@ -148,4 +147,8 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **默认档位未改**：`attachguard=audit`、`injectguard=report`、`jvmtilock.mode=report`、`libguard=report`；未改 `PolicyCatalog` / `PolicyResolver` / `assertDefaults()`，未把 block/deny 设为默认。
 - **与第三档解耦**：F1/F5 不引用 `AdmissionWhitelist` / `pluginguard.tier` / W1–W3；`run-jvmtilock-selftest` 含 tier=3 用例，`tools/WhitelistDecouplingTest.java` 覆盖 W3 trust 增删。
 - **离线验证（2026-12-15，本轮实际输出）**：`selfcheck.ps1` 648 项 OK；`run-jvmtilock-selftest.ps1` 38 项 OK；`run-injectguard-selftest.ps1` 43 项 OK；`run-attachguard-selftest.ps1` 99 项 OK（`-SoakSeconds 10`）；M0 19 / M2 40 / DUMP 24 / CHECK 11 / SELFHEAL 30 项 OK。Java：`--self-test` 211/211、`PolicyEditorTest` 236/236、`PolicyCoreTest` 592/592、`CtrlPlaneTest` 37/37、`MechanicDangerousTest` 111/111、`WhitelistDecouplingTest` 11/11。
-- **边界/未做**：不真机、不重建 dist、不改版本号、不打 tag；F2/F4/F6/F7 未动；不承诺 MPatch/JCplrMsg 或任意改类执行已被根治。
+- **打包**：2026-12-15 已原地重打 `dist/star_sword_mod-2.6.3.JAR`（同一版本、未打 tag）：
+  3,641,037 B / sha256 `98c48ca53ab4d3bb2c4cac5c741f4744538fbfaa253c4d732f809cf056b6f6aa`；
+  内嵌 DLL 481,431 B / sha256 `3e04d83c9b7bc20b3832a1977adf4502cf57bb608a5a24d5a0d2f25e1d7879e9`（`build-260`）；
+  `--self-test` 211/211。
+- **边界/未做**：不真机、不改版本号、不打 tag；F2/F4/F6/F7 未动；不承诺 MPatch/JCplrMsg 或任意改类执行已被根治。

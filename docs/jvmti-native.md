@@ -83,7 +83,7 @@
 | --- | --- | --- |
 | `tools/jvmti-attach` | ✅ 编译 + **145 项自测**（dummy JVM attach / 无 marker 立即注入 / 标记等待 / **`--marker-optional`/`--marker-wait` 超时仍注入** / PID 跟随 / `--once` / 加载失败 / java 回退 / **`--watch` died→7、alive→0** / **`--supervise` 监护换 PID 重附、giveup→8** / 退出码 / 真实 DLL 走 `mode=path`） | 同（进程外 attach） |
 | `native/patch` | ✅ 编译 + **1935 项自测**（纯合成类：spec/patch/verify/javap/URLClassLoader 真加载/版本锁/拒绝用例；kind 支持 `boolean/int/void/null/identity`；不依赖任何第三方 jar） | 同 |
-| `native/starsword_jvmti` | ✅ **GCC16 构建 DLL 成功**（440,677 B，`build-260`，协议 `0.5.0-snap`）；✅ 普通 JDK17 测试 JVM 真实 attach：`M0` 19 项 + `M2` 40 项 + `DUMP` 24 项 + `CHECK` 11 项 + **`JNIOPS` 66 项** + **`WATCHDOG` 92 项** + **`M-E verify` 77 项** + **`M-E invariant` 153 项**全过；selfcheck **636 项**；E6 `fieldwatch` 14 项 + `ticktrigger` 9 项 | 客户端 C7 已验证；换对手版本需回归 hook 顺序与稳定性 |
+| `native/starsword_jvmti` | ✅ **GCC16 构建 DLL 成功**（481,431 B，`build-260`，协议 `0.5.0-snap`）；✅ 普通 JDK17 测试 JVM 真实 attach：`M0` 19 项 + `M2` 40 项 + `DUMP` 24 项 + `CHECK` 11 项 + **`JNIOPS` 66 项** + **`WATCHDOG` 92 项** + **`M-E verify` 77 项** + **`M-E invariant` 153 项**全过；selfcheck **648 项**；F1/F5 native hook 自检 38/43 项；E6 `fieldwatch` 14 项 + `ticktrigger` 9 项 | 客户端 C7 已验证；换对手版本需回归 hook 顺序与稳定性 |
 | E6 字段写闸门/备份/冗余触发 | ✅ `build-260` DLL（协议 `0.5.0-snap`，含 E6）：`run-fieldwatch-selftest.ps1` **14 项** + `run-ticktrigger-selftest.ps1` **9 项**（`-agentpath` 直启） | 真机待验（配置见 defense-worklog §18/§19、[`archive/handover-jvmti-native-2026-12-11.md`](archive/handover-jvmti-native-2026-12-11.md) §0.1） |
 | E5 客户端存在性兜底（Java 侧） | ✅ `tools/E5ClientPresenceTest.java` **19 项**（纯 JDK） | 真机待验（交接 §0.1） |
 
@@ -161,7 +161,7 @@ mod 侧自动走 native 通道（`通道选择 request=NATIVE` → helper exit=0
 ```powershell
 cmd /c tools\jvmti-attach\build.cmd                                                        # ATTACH SELFTEST OK（145 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1              # PATCH SELFTEST OK（1935 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1   # SS_JYMTI SELFCHECK OK（636 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1   # SS_JYMTI SELFCHECK OK（648 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m0-selftest.ps1  # M0（19 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m2-selftest.ps1  # M2（40 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-dump-selftest.ps1 # DUMP（24 项）
@@ -184,7 +184,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1" ^
   -BuildDir "<repo>\native\starsword_jvmti\build-260"
 # 产物（真机验收/取证用这份）：native\starsword_jvmti\build-260\starsword_jvmti.dll
-#       （2.6.3 实测 440,677 B / sha256 34322798...5617f（0.5.0-snap，含 M-E-c + E6-A/B）；导出 Agent_OnLoad/Agent_OnAttach/JNI_OnLoad）
+#       （2.6.3 实测 481,431 B / sha256 3e04d83c...879e9（0.5.0-snap，含 M-E-c + E6-A/B + F1/F5 native hook）；导出 Agent_OnLoad/Agent_OnAttach/JNI_OnLoad）
 #       注：工具链 out 里的旧版 DLL 已被本产物取代；每次重链接 sha 会变（PE 时间戳），功能看行为/自测
 # build-win.ps1 是 MSVC-only（找不到 cl.exe 会 exit 2）；本机用上面的 MinGW 脚本。
 # build-linux.sh 走 gcc/clang（Linux）。

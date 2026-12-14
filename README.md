@@ -51,9 +51,10 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 - **P3 第三档准入制**：`pluginguard.tier=3` 时，`mods/` 下不在 W1/W2/W3 白名单里的 jar 会被
   **立即全向量拦截**（V9→V8→V4→V5→V1→V2→V3→V6→V7→V11→V10）。完整后果见
   [`docs/learn.md`](docs/learn.md) 与编辑器“第三档”页；**包括你没有主动怀疑过的模组**。
-- **P4 拦截面**：F1 JVMTI 47 槽锁、F2 服务表、F3 事件闸门、F4 Mixin handler 抹除、
-  F5 注入 API、F6 字段/原生库/线程、F7 渲染层（不白屏）、F8 nativecmd。三态对照见
-  [`docs/echoes-adopted.md`](docs/echoes-adopted.md)。
+- **P4 拦截面**：F1 JVMTI 47 槽 native 锁、F5 注入 API / Agent_OnAttach / GetEnv native hook
+  已实装（默认 `report`/`audit`，可配置）；F2 服务表、F3 事件闸门、F4 Mixin handler 抹除、
+  F6 字段/原生库/线程、F7 渲染层（不白屏）、F8 nativecmd 仍按各自文档标注的判定层/API 状态。
+  三态对照见 [`docs/echoes-adopted.md`](docs/echoes-adopted.md)。
 - **P5 控制面**：native 持有 `config/star_sword/mechanic.state.tsv` 权威状态；Java 面板只做薄视图，
   顶部显示 `control=native|java-fallback|degraded`。
 - **P6 双击编辑器**：双击 `dist/policy-editor.cmd`（自动找 JDK 17 + `--self-test`），六页签：
@@ -322,8 +323,8 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 | P4 事件闸门 | `EventGateTest` 67 | 同上，`EventGateTest` |
 | P4 服务表/Mixin/字段 | `P4TransformTest` 107 | 同上（需 ASM 9.x classpath） |
 | P4 注入/库/线程/渲染 | `P4NativeGuardTest` 107 | 同上，`P4NativeGuardTest` |
-| P6 编辑器 | `PolicyEditorTest` 228 + `--self-test` 203 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.3.JAR --self-test` |
-| 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 592 + PolicyEditorTest 225 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 25 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
+| P6 编辑器 | `PolicyEditorTest` 236 + `--self-test` 211 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.3.JAR --self-test` |
+| 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 592 + PolicyEditorTest 236 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 25 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
 
 完整清单与真机验收项见 [`docs/handover-2.6.3.md`](docs/handover-2.6.3.md) §3 与
 [`native/README.md`](native/README.md)。
@@ -397,19 +398,19 @@ powershell -ExecutionPolicy Bypass -File tools\mc-watchdog-verify.ps1 -Scenario 
 
 ## 关于运行期附加守卫（attachguard）
 
-**默认档是 `audit`：只审计，不拒绝。** native 只在一处 inline hook
-（`instrument.dll!Agent_OnAttach`）上工作；`block` 必须显式开启，绝不能默认拒绝。
+**默认档是 `audit`：只审计，不拒绝。** native 在 `instrument.dll!Agent_OnAttach` 和
+`GetProcAddress(..., "Agent_OnAttach")` 两个入口做 inline hook；`block` 必须显式开启，绝不能默认拒绝。
 
 状态行（`/starsword agent status`）原样输出：
 
 ```text
-attachguard: block armed (native mode=block target=Agent_OnAttach); covers=java-agent only; native loadAgentPath/-agentpath NOT covered
+attachguard: block armed (native mode=block target=Agent_OnAttach); covers=java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered
 ```
 
 请求 block 但就绪文件没到/超时（详情见下面"启动期 `-agentpath` + block"）：
 
 ```text
-attachguard: block requested -> audit degraded(ready-timeout); covers=java-agent only; ...
+attachguard: block requested -> audit degraded(ready-timeout); covers=java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered; ...
 ```
 
 四档：
@@ -480,16 +481,18 @@ TSV 缺失/为空/读失败 ⇒ trust 不可用，只剩 `sskey`；**绝不因�
 
 **它能挡什么 / 挡不了什么（明确写清）**：
 
-- **覆盖范围 = 仅 Java agent 入口**：`covers=java-agent only;
-  native loadAgentPath/-agentpath NOT covered`（状态行原样显示）。不要把它当成"防 native 注入"。
+- **覆盖范围**：`covers=java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered`
+  （状态行原样显示）。覆盖运行期 Java agent 的 `instrument.dll!Agent_OnAttach`，以及通过
+  `GetProcAddress` 解析 native `Agent_OnAttach` 的路径（native `loadAgentPath`/`loadAgentLibrary`、
+  JNA 经 `GetProcAddress` 的调用）。启动期 `-agentpath`、不经过 `GetProcAddress` 的直接调用不在覆盖内。
 - 能做的：按豁免判据**拒绝**通过 `instrument.dll!Agent_OnAttach` 进来的运行期
-  **Java agent jar**（`loadAgent` / 运行期 `-javaagent`）。
+  **Java agent jar**（`loadAgent` / 运行期 `-javaagent`），以及经 `GetProcAddress` 解析的
+  native `Agent_OnAttach`。
 - **attachguard 本身挡不了进程注入**：`WriteProcessMemory` + `CreateRemoteThread` / APC / 映射注入
-  完全不经过这个入口。注入 API 是另一层能力（P4 F5，见 [`docs/echoes-adopted.md`](docs/echoes-adopted.md)），
-  目前只有判定层、默认保守且可关，不要把它算作 attachguard 的覆盖范围。
-- **挡不了运行期 native 库附加**：`loadAgentPath` / `loadAgentLibrary` 由 AttachListener
-  直接对**目标 DLL** 调 `Agent_OnAttach`，不经过 `instrument.dll`；`tools/jvmti-attach --lib`
-  在 block 档下仍会成功，这是**已知未覆盖**。
+  完全不经过这个入口。注入 API 是另一层能力（P4 F5，native hook 已实装，默认 report/audit 保守；
+  10 条注入 API + GetEnv + Agent_OnAttach），不要把它算作 attachguard 的覆盖范围。
+- **运行期 native 库附加**：经 `GetProcAddress` 的路径已覆盖；直接调用目标 DLL 的
+  `Agent_OnAttach` 或启动期 `-agentpath` 仍不在覆盖范围（`native-direct-call-not-covered`）。
 - **`sskey` 不是安全边界**：凭据写在"仅本用户可读"的临时文件里，同一个 OS 用户能读就能伪造。
   它只用来**防止我方自己的 helper / reclaim 被自己的守卫误伤**，不防人类 attacker。
 - **block 的兼容性代价**：其它模组如果在运行期 `loadAgent` 自己的 agent jar，会被 block
