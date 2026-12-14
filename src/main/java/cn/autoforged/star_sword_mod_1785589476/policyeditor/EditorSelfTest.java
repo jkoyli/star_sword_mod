@@ -7,6 +7,7 @@ import cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicySwitch;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -74,6 +75,7 @@ public final class EditorSelfTest {
         trustChecks();
         startupChecks();
         diagnosticsChecks();
+        defaultGameDirChecks();
     }
 
     private void tableChecks() {
@@ -237,6 +239,20 @@ public final class EditorSelfTest {
                 !PolicyEditorFrame.saveFailureReason(
                                 new PolicyStore.PolicyStoreException("invalid policy: bad value"))
                         .contains("invalid policy"));
+
+        Path failedPolicy = Path.of("C:/game/config/star_sword/policy.json");
+        String deniedWithPath = PolicyEditorFrame.saveFailureReason(
+                new PolicyStore.PolicyStoreException(
+                        "cannot write " + failedPolicy + ": AccessDeniedException",
+                        new AccessDeniedException(failedPolicy.toString()), failedPolicy));
+        check("没有写入权限原因带出实际 policy.json 路径",
+                deniedWithPath.contains("没有写入权限")
+                        && deniedWithPath.contains(failedPolicy.toString()));
+        String deniedFallback = PolicyEditorFrame.saveFailureReason(
+                new AccessDeniedException("denied"), failedPolicy);
+        check("异常未携带目标时仍用当前 policy.json 补全路径",
+                deniedFallback.contains("没有写入权限")
+                        && deniedFallback.contains(failedPolicy.toString()));
     }
 
     private void modsScannerChecks() {
@@ -483,6 +499,49 @@ public final class EditorSelfTest {
             System.clearProperty(StartupArgs.AGENT_JAR_PROPERTY);
             System.clearProperty(StartupArgs.NATIVE_LIB_PROPERTY);
             deleteTree(gameDir);
+        }
+    }
+
+    private void defaultGameDirChecks() {
+        String previousHome = System.getProperty("user.home");
+        Path home = null;
+        Path valid = null;
+        try {
+            home = Files.createTempDirectory("ss-prefs-home-");
+            valid = Files.createTempDirectory("ss-prefs-valid-");
+            System.setProperty("user.home", home.toString());
+
+            EditorPrefs.saveGameDir(Path.of("C:\\WINDOWS\\system32"));
+            Path badRemembered = EditorPrefs.loadGameDir();
+            check("偏好文件里的 System32 路径可复现",
+                    badRemembered != null && PolicyEditorMain.isWindowsSystemDir(badRemembered));
+            Path chosen = PolicyEditorMain.defaultGameDir();
+            check("记住的 System32 不被 defaultGameDir 采用",
+                    chosen != null && !PolicyEditorMain.isWindowsSystemDir(chosen));
+
+            EditorPrefs.saveGameDir(Path.of("c:\\windows\\system32\\"));
+            check("偏好里大小写/末尾分隔符不同的 System32 也被拒绝",
+                    !PolicyEditorMain.isWindowsSystemDir(PolicyEditorMain.defaultGameDir()));
+            check("isWindowsSystemDir 识别 system32/syswow64/windows 并忽略大小写",
+                    PolicyEditorMain.isWindowsSystemDir(Path.of("C:\\Windows\\System32"))
+                            && PolicyEditorMain.isWindowsSystemDir(Path.of("C:\\Windows\\SysWOW64\\"))
+                            && PolicyEditorMain.isWindowsSystemDir(Path.of("c:\\WINDOWS")));
+
+            EditorPrefs.saveGameDir(valid);
+            check("合法记忆目录仍优先采用",
+                    valid.toAbsolutePath().normalize().equals(PolicyEditorMain.defaultGameDir()));
+            check("普通目录不被判成系统目录",
+                    !PolicyEditorMain.isWindowsSystemDir(valid));
+        } catch (Exception error) {
+            fail("默认游戏目录自检异常: " + error);
+        } finally {
+            if (previousHome == null) {
+                System.clearProperty("user.home");
+            } else {
+                System.setProperty("user.home", previousHome);
+            }
+            deleteTree(home);
+            deleteTree(valid);
         }
     }
 

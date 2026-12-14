@@ -112,16 +112,16 @@ public final class PolicyEditorMain {
         return 0;
     }
 
-    private static Path defaultGameDir() {
+    static Path defaultGameDir() {
         Path remembered = EditorPrefs.loadGameDir();
-        if (remembered != null) {
+        if (remembered != null && !isWindowsSystemDir(remembered)) {
             return remembered;
         }
+        // 旧版本记住的目录可能就是 C:\Windows\System32；不能只修 cwd 的回退而继续采用坏偏好。
         Path cwd = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
         // 双击 jar / 从资源管理器启动时，user.dir 可能是 C:\Windows\System32，直接当游戏目录会误导。
         // 这种情况下回退到"本 jar 所在目录"，至少不会指向系统目录。
-        String s = cwd.toString().toLowerCase(Locale.ROOT);
-        if (s.endsWith("\\system32") || s.endsWith("\\syswow64") || s.endsWith("\\windows")) {
+        if (isWindowsSystemDir(cwd)) {
             try {
                 Path self = Path.of(PolicyEditorMain.class.getProtectionDomain()
                         .getCodeSource().getLocation().toURI());
@@ -134,6 +134,19 @@ public final class PolicyEditorMain {
             }
         }
         return cwd;
+    }
+
+    /** Windows 系统目录（大小写不敏感，忽略末尾分隔符）。 */
+    static boolean isWindowsSystemDir(Path dir) {
+        if (dir == null) {
+            return false;
+        }
+        String s = dir.toAbsolutePath().normalize().toString()
+                .replace('/', '\\').toLowerCase(Locale.ROOT);
+        while (s.length() > 1 && s.endsWith("\\")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s.endsWith("\\system32") || s.endsWith("\\syswow64") || s.endsWith("\\windows");
     }
 
     private static void launchGui(Path gameDir, PrintStream out, PrintStream err) {

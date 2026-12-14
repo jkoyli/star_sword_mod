@@ -115,19 +115,22 @@ public final class PolicyFiles {
         try {
             readBack = store.load();
         } catch (RuntimeException error) {
-            throw new PolicyStore.PolicyStoreException("read-back failed: " + error.getMessage(), error);
+            throw new PolicyStore.PolicyStoreException("read-back failed: " + error.getMessage(),
+                    error, policyFile);
         }
         if (readBack.invalid()) {
-            throw new PolicyStore.PolicyStoreException("read-back invalid: " + readBack.error());
+            throw new PolicyStore.PolicyStoreException("read-back invalid: " + readBack.error(),
+                    null, policyFile);
         }
         if (!saved.contentKey().equals(readBack.document().contentKey())) {
             throw new PolicyStore.PolicyStoreException("read-back mismatch: wrote "
-                    + saved.contentKey() + " but read " + readBack.document().contentKey());
+                    + saved.contentKey() + " but read " + readBack.document().contentKey(),
+                    null, policyFile);
         }
         List<String> errors = readBack.document().validate();
         if (!errors.isEmpty()) {
             throw new PolicyStore.PolicyStoreException("read-back validation failed: "
-                    + String.join("; ", errors));
+                    + String.join("; ", errors), null, policyFile);
         }
         return readBack.document();
     }

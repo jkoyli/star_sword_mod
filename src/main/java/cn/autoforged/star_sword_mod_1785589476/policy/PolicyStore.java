@@ -47,12 +47,24 @@ public final class PolicyStore {
     public static final class PolicyStoreException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
+        /** 实际尝试写入的目标文件（可空）；供界面提示“写到哪里失败”。 */
+        private final String targetPath;
+
         public PolicyStoreException(String message) {
-            super(message);
+            this(message, null, null);
         }
 
         public PolicyStoreException(String message, Throwable cause) {
+            this(message, cause, null);
+        }
+
+        public PolicyStoreException(String message, Throwable cause, Path targetPath) {
             super(message, cause);
+            this.targetPath = targetPath == null ? null : targetPath.toString();
+        }
+
+        public String targetPath() {
+            return targetPath;
         }
     }
 
@@ -207,7 +219,8 @@ public final class PolicyStore {
         try {
             atomicWrite(policyFile(), normalized.toJson());
         } catch (IOException error) {
-            throw new PolicyStoreException("cannot write " + policyFile() + ": " + describe(error), error);
+            throw new PolicyStoreException("cannot write " + policyFile() + ": " + describe(error),
+                    error, policyFile());
         }
         return normalized;
     }
@@ -242,7 +255,8 @@ public final class PolicyStore {
             atomicWrite(stateFile(), out.toString());
             return stateFile();
         } catch (IOException error) {
-            throw new PolicyStoreException("cannot write " + stateFile() + ": " + describe(error), error);
+            throw new PolicyStoreException("cannot write " + stateFile() + ": " + describe(error),
+                    error, stateFile());
         }
     }
 

@@ -838,9 +838,11 @@ public final class PolicyEditorFrame extends JFrame {
             trustStatus.setText("已原子写回合法行：" + trust.file());
         } catch (RuntimeException error) {
             trustStatus.setForeground(ERROR);
-            trustStatus.setText("保存 trust.jsonl 失败（未写盘）：" + saveFailureReason(error));
+            trustStatus.setText("保存 trust.jsonl 失败（未写盘）："
+                    + saveFailureReason(error, files.trustFile()));
             JOptionPane.showMessageDialog(this,
-                    "保存 trust.jsonl 失败（未写盘）。\n\n原因：" + saveFailureReason(error)
+                    "保存 trust.jsonl 失败（未写盘）。\n\n原因："
+                            + saveFailureReason(error, files.trustFile())
                             + "\n\n修复：" + saveFailureRepair(error),
                     "保存 trust.jsonl 失败", JOptionPane.ERROR_MESSAGE);
         }
@@ -1115,6 +1117,29 @@ public final class PolicyEditorFrame extends JFrame {
      * 只描述“为什么没写盘”，技术细节由调用方决定是否写日志。
      */
     public static String saveFailureReason(Throwable error) {
+        return saveFailureReason(error, null);
+    }
+
+    /**
+     * 同 {@link #saveFailureReason(Throwable)}，并在已知目标文件时追加“目标：<完整路径>”，
+     * 避免把“目录选错”误判成权限问题。fallbackTarget 仅在异常本身未携带路径时使用。
+     */
+    public static String saveFailureReason(Throwable error, Path fallbackTarget) {
+        String reason = saveFailureReasonText(error);
+        String target = null;
+        if (error instanceof PolicyStore.PolicyStoreException storeError) {
+            target = storeError.targetPath();
+        }
+        if ((target == null || target.isBlank()) && fallbackTarget != null) {
+            target = fallbackTarget.toAbsolutePath().normalize().toString();
+        }
+        if (target == null || target.isBlank()) {
+            return reason;
+        }
+        return reason + "（目标：" + target + "）";
+    }
+
+    private static String saveFailureReasonText(Throwable error) {
         if (error == null) {
             return "未知错误，本次没有写盘。";
         }
@@ -1204,7 +1229,7 @@ public final class PolicyEditorFrame extends JFrame {
 
     /** IO/校验异常的可操作对话框（同样三件套中文按钮，绝不展示英文原串）。 */
     private void showSaveFailure(Throwable error) {
-        String reason = saveFailureReason(error);
+        String reason = saveFailureReason(error, files.policyFile());
         String repair = saveFailureRepair(error);
         String body = "以下原因导致本次没有写盘：\n\n"
                 + "• " + reason + "\n"
@@ -1243,7 +1268,8 @@ public final class PolicyEditorFrame extends JFrame {
             refreshAll();
             return true;
         } catch (RuntimeException error) {
-            status.setText("保存失败（未写盘）：" + saveFailureReason(error));
+            status.setText("保存失败（未写盘）："
+                    + saveFailureReason(error, files.policyFile()));
             if (interactive) {
                 showSaveFailure(error);
             }
@@ -1402,7 +1428,8 @@ public final class PolicyEditorFrame extends JFrame {
             this.trust = files.readTrust();
             refreshTrustList();
             modsStatus.setForeground(ERROR);
-            modsStatus.setText("写入 trust.jsonl 失败（未写盘）：" + saveFailureReason(error));
+            modsStatus.setText("写入 trust.jsonl 失败（未写盘）："
+                    + saveFailureReason(error, files.trustFile()));
             return;
         }
         refreshTrustList();
