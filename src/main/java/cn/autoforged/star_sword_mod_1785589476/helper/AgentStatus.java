@@ -807,6 +807,8 @@ public final class AgentStatus {
         lines.add("方法层心跳: " + MethodLayerState.describe());
         lines.add("逐钩子存活: " + HookLiveness.describe());
         lines.add("实体完整性: " + EntityIntegrityProbe.describe());
+        String identity = invokeString(PLAYER_IDENTITY_GUARD, "statusLine");
+        lines.add("玩家身份: " + (identity.isEmpty() ? "unavailable" : shorten(identity, IDENTITY_LINE_MAX)));
         lines.add("存在性权威: " + ExistenceAuthority.describe());
         // L0（默认开、只观测）：白名单全量行为探针 + 可疑时的字节取证。
         lines.add("契约探针(L0): " + ContractProbe.describe());
@@ -863,6 +865,13 @@ public final class AgentStatus {
     /** 自保护运行时的全限定名（由 selfguard 层提供；类可能尚未加载）。 */
     private static final String GUARD_RUNTIME =
             "cn.autoforged.star_sword_mod_1785589476.selfguard.GuardRuntime";
+
+    /** 玩家对象身份守卫（服务端适配层；固定开启、无档位，状态经反射读取）。 */
+    private static final String PLAYER_IDENTITY_GUARD =
+            "cn.autoforged.star_sword_mod_1785589476.selfguard.identity.PlayerIdentityGuard";
+
+    /** 身份守卫状态行的最大长度。 */
+    private static final int IDENTITY_LINE_MAX = 240;
 
     /**
      * 「恢复接线」状态行（R-EOL-61/62 的可见证据）：

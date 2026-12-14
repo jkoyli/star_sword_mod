@@ -54,6 +54,16 @@ static unsigned int ss_name_hash(const char *s)
     return h;
 }
 
+/*
+ * selfheal 的链尾前提：只有 attachguard=block 已武装时才认为“后来者插不进 CFLH 链尾”。
+ * 任何不满足（默认 audit、未武装、off）都返回 0，由调用方 fail-open 并记 selfheal.refuse。
+ * 这是项目既有链序口径（boot-timing.md §5/§7）；不自称已证明链尾。
+ */
+static int ss_selfheal_chain_ready(void)
+{
+    return ss_attachguard_armed() && strcmp(ss_attachguard_mode_name(), "block") == 0;
+}
+
 /* 是否为抽样类（点号前缀匹配；"*" 表示全采样） */
 static int ss_is_sampled(const char *dotted)
 {
@@ -297,6 +307,72 @@ void JNICALL ss_class_file_load_hook(jvmtiEnv *jvmti_env,
             } else {
                 ss_log(SS_LEVEL_ERROR, "restore.apply.failed",
                        "seq=%lld name=%s err=%d action=keepOriginal", seq, dotted, (int)berr);
+            }
+        }
+    }
+
+    /* ---- 2.6) selfheal：CFLH/retransform 上回放基线（2026-12-14 原型） -------
+     * 目标：在对手后写（retransform/redefine）时，由本回调直接把整类字节顶回基线，而不是等
+     * verify 周期检测后再恢复。**默认关闭**（selfheal=0）；开启条件：
+     *   - 仅处理已定义/重定义回调（is_redefined），load 期不动，避免破坏 Mixin/ModLauncher 结果；
+     *   - 仅处理 patchdir 未接管的类（patch==NULL），补丁优先；
+     *   - 必须有可用基线条目，且当前收到字节与基线 SHA 不同；
+     *   - 必须先满足链尾前提：attachguard=block 已武装；否则 fail-open、保留原字节并记
+     *     selfheal.refuse reason=chain-order。
+     * 失败（Allocate 失败/指针缺失）一律保留原字节并记 selfheal.fail，绝不中断类加载。
+     */
+    if (!replaced && is_redefined && patch == NULL && !name_null && name[0] != '['
+        && g_ss_opts.selfheal && g_ss_baseline_count > 0) {
+        ss_baseline_entry *heal = ss_baseline_find(name_slash);
+
+        if (heal != NULL && heal->usable) {
+            if (!have_sha) {
+                ss_sha256_hex_of(class_data, (size_t)class_data_len, sha);
+                have_sha = 1;
+            }
+            if (!ss_hex_equal(sha, heal->expected_sha)) {
+                if (!ss_selfheal_chain_ready()) {
+                    long long refusals = ss_atomic_inc64(&g_ss.selfheal_refusals);
+                    if (refusals <= 5 || (refusals % 100) == 0) {
+                        ss_log(SS_LEVEL_WARN, "selfheal.refuse",
+                               "seq=%lld mode=%s name=%s reason=chain-order attachguard=%s "
+                               "armed=%d action=keepIncoming",
+                               seq, mode, dotted, ss_attachguard_mode_name(),
+                               ss_attachguard_armed());
+                    }
+                } else {
+                    jvmtiError herr = JVMTI_ERROR_NONE;
+                    unsigned char *mem = NULL;
+
+                    herr = (*jvmti_env)->Allocate(jvmti_env, (jlong)heal->bytes_len, &mem);
+                    if (herr == JVMTI_ERROR_NONE && mem != NULL
+                        && new_class_data != NULL && new_class_data_len != NULL) {
+                        long long applies = 0;
+                        long long restore_count = 0;
+
+                        memcpy(mem, heal->bytes, heal->bytes_len);
+                        *new_class_data = mem;
+                        *new_class_data_len = (jint)heal->bytes_len;
+                        replaced = 1;
+                        applies = ss_atomic_inc64(&g_ss.selfheal_applies);
+                        restore_count = ss_atomic_inc64(&heal->restore_count);
+                        (void)ss_atomic_inc64(&g_ss.hook_patched);
+                        if (applies <= 10 || (applies % 100) == 0) {
+                            ss_log(SS_LEVEL_INFO, "selfheal.apply",
+                                   "seq=%lld mode=%s name=%s len=%ld baselineSha12=%.12s "
+                                   "applyCount=%lld restoreCount=%lld",
+                                   seq, mode, dotted, (long)heal->bytes_len,
+                                   heal->expected_sha, applies, restore_count);
+                        }
+                    } else {
+                        long long failures = ss_atomic_inc64(&g_ss.selfheal_failures);
+                        if (failures <= 5 || (failures % 100) == 0) {
+                            ss_log(SS_LEVEL_ERROR, "selfheal.fail",
+                                   "seq=%lld mode=%s name=%s err=%d action=keepIncoming",
+                                   seq, mode, dotted, (int)herr);
+                        }
+                    }
+                }
             }
         }
     }

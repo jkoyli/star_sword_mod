@@ -54,6 +54,12 @@ void ss_options_deathtrap_defaults(ss_options *opts);
 void ss_options_ctrl_defaults(ss_options *opts);
 
 /*
+ * selfheal（CFLH 基线自愈）默认值单独成函数，理由同上：旧 check-defaults 只扫描
+ * ss_options_defaults() 正文；默认 0 = 关闭。调用方：ss_options_defaults()。
+ */
+void ss_options_selfheal_defaults(ss_options *opts);
+
+/*
  * 解析 options 字符串（raw 可为 NULL / 空串）。
  * 返回 0 = 解析完成（个别 key 非法不会失败，只会记录）；当前实现恒返回 0。
  */

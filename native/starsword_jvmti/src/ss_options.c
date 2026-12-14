@@ -45,6 +45,7 @@ enum ss_opt_key {
     SS_KEY_BASELINEDIR,
     SS_KEY_VERIFY,
     SS_KEY_RESTORE,
+    SS_KEY_SELFHEAL,
     SS_KEY_INVARIANTS,
     SS_KEY_INVARIANTMS,
     SS_KEY_INVARIANTRESTORE,
@@ -104,7 +105,7 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "maxperclass", "maxtotal", "selftest", "checkclasses", "checkdelay",
     "jniops", "jnioplayat", "jniopswaitclass", "jniopstries", "jniopsinterval",
     "jniopsrepeat", "jniopsrepeatcount",
-    "watchdog", "baselinedir", "verify", "restore",
+    "watchdog", "baselinedir", "verify", "restore", "selfheal",
     "invariants", "invariantms", "invariantrestore", "invariantrestoremax",
     "fieldwatch", "fieldguard", "fieldreport", "fieldwatchms",
     "fieldbackup", "fieldbackupms",
@@ -296,6 +297,8 @@ void ss_options_defaults(ss_options *opts)
     ss_options_deathtrap_defaults(opts);
     /* D 段 ctrl 控制面：同样独立成函数（不改 §2.2，不影响旧 check-defaults 对账）。 */
     ss_options_ctrl_defaults(opts);
+    /* selfheal（CFLH 基线自愈）：同样独立成函数，默认 0 = 关闭。 */
+    ss_options_selfheal_defaults(opts);
 }
 
 /*
@@ -369,6 +372,18 @@ void ss_options_ctrl_defaults(ss_options *opts)
     ss_strlcpy(opts->ctrl_path, SS_CTRL_DEFAULT_PATH, sizeof(opts->ctrl_path));
     opts->ctrl_ms = SS_CTRL_DEFAULT_MS;
     opts->ctrl_budget = SS_CTRL_DEFAULT_BUDGET;
+}
+
+/*
+ * selfheal 默认值：0 = 关闭。开启后只在 ClassFileLoadHook 的 redefine/retransform
+ * 回调里回放 baselinedir 基线，且必须满足链尾/attachguard 前提（见 ss_hook.c）。
+ */
+void ss_options_selfheal_defaults(ss_options *opts)
+{
+    if (opts == NULL) {
+        return;
+    }
+    opts->selfheal = 0;
 }
 
 /* 追加一条 fieldwatch spec（列表型 key） */
@@ -703,6 +718,10 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
         break;
     case SS_KEY_RESTORE:
         opts->restore = ss_parse_bool(value, opts->restore);
+        break;
+    case SS_KEY_SELFHEAL:
+        /* 0（默认）= 关；1 = 在 CFLH/retransform 上回放基线（需 attachguard=block 已武装） */
+        opts->selfheal = ss_parse_bool(value, opts->selfheal);
         break;
     case SS_KEY_INVARIANTS:
         /* 运行者本地不变量数据文件；空值等价于关闭 */

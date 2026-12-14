@@ -11,6 +11,7 @@ import cn.autoforged.star_sword_mod_1785589476.util.ShadowFieldSampler;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthDataItemInstaller;
 import cn.autoforged.star_sword_mod_1785589476.hijack.authority.VanillaStateLock;
 import cn.autoforged.star_sword_mod_1785589476.item.ModItems;
+import cn.autoforged.star_sword_mod_1785589476.selfguard.identity.PlayerIdentityGuard;
 import net.minecraft.core.BlockPos;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
@@ -521,6 +522,11 @@ public class ModForgeEvents {
         SwordGuard.serverTick(player);
 
         if (player instanceof ServerPlayer serverPlayer) {
+            // 玩家对象身份守卫（固定开启、无档位）：观察实际类/SynchedEntityData 实际类；
+            // 只要受保护玩家实际类偏离 managed（exact 或 foreign 子类），立即恢复到无实例字段的
+            // ManagedServerPlayer。不处理客户端 LocalPlayer。
+            PlayerIdentityGuard.serverTick(serverPlayer);
+
             // 保护状态同步：状态发生变化时广播给所有客户端（客户端不再依赖本地物品栏判断是否有剑）。
             // [DEFENSE-MARK] 防御：保护状态跨端同步。
             ProtectedState.serverTick(serverPlayer);

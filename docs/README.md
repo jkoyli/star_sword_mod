@@ -33,6 +33,7 @@
 | 文档 | 用途 | 适用版本 | 状态 |
 | --- | --- | --- | --- |
 | [`health-defense.md`](health-defense.md) | 血量接管 + 死亡语义解耦的分层实现；假死屏判据矩阵 | 2.6.3（基线 2.3.30） | ✅ 当前 |
+| [`player-identity-guard.md`](player-identity-guard.md) | 玩家对象身份守卫（固定开启、无档位；实际类/SynchedEntityData 观察 + 偏离即恢复 managed）；native CFLH `selfheal` 原型 | 2.6.3 工作树（身份守卫固定开启；selfheal 默认关） | ✅ 当前（原型，未真机） |
 | [`exitblock-takeover.md`](exitblock-takeover.md) | `exitblock=block` 的关停接管 vs 放行语义、窗口关闭路径、fail-open | 2.3.30 起（2.6.3 核对） | ✅ 当前 |
 | [`l3-decision.md`](l3-decision.md) | **L3 不实现（C）**：原版字节不可得的证据、真实 redefine 试写、替代组合 | 2.3.30 起（2.6.3 核对） | ✅ 当前 |
 | [`attack-handover.md`](attack-handover.md) | 攻击侧：代码地图、调用链、开关总表、硬契约、已知缺陷 | 2.3.30 基线（2.6.3 核对） | ✅ 参考 |

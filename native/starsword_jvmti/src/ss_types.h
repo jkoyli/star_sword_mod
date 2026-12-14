@@ -238,6 +238,7 @@ typedef struct ss_options {
     char baseline_dir[SS_MAX_PATH];                      /* baselineDir=<目录>，默认空 = 关闭（M-E 类字节基线） */
     int  verify_ms;                                      /* verify=<毫秒>，0 = 关闭（默认），非 0 范围 500..3600000 */
     int  restore;                                        /* restore=0|1，检测到 drift 时是否用基线字节恢复，默认 1 */
+    int  selfheal;                                       /* selfheal=0|1，默认 0：CFLH/retransform 上无条件回放基线（需链尾前提） */
     char invariants_file[SS_MAX_PATH];                   /* invariants=<文件>，默认空 = 关闭（M-E-b 结构不变量） */
     int  invariant_ms;                                   /* invariantms=<毫秒>，0 = 关闭，非 0 范围 500..3600000，默认 2000 */
     int  invariant_restore;                              /* invariantrestore=0|1，默认 1 = 有 restore 列即自动恢复（M-E-c） */
@@ -393,6 +394,9 @@ typedef struct ss_agent_state {
     volatile long long verify_restores;   /* M-E：restore.done ok=1 次数 */
     volatile long long verify_restore_failures; /* M-E：restore.fail 次数 */
     volatile long long restore_applied;   /* M-E：hook 里真正用基线字节替换的次数（restore.apply） */
+    volatile long long selfheal_applies;  /* selfheal：CFLH/retransform 上回放基线的次数 */
+    volatile long long selfheal_refusals; /* selfheal：因链尾/attachguard 前提不满足被拒的次数 */
+    volatile long long selfheal_failures; /* selfheal：分配/写回失败（fail-open 保留原字节）次数 */
     volatile int verify_thread_started;   /* 1 = verify agent 线程已启动（只启动一次） */
     volatile long long invariant_entries; /* M-E-b：已加载的不变量条目数 */
     volatile long long invariant_rounds;  /* M-E-b：不变量检测轮次 */

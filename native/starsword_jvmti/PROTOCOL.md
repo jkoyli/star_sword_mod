@@ -1709,3 +1709,16 @@ policy.done threadStarted=<0|1> mode=<mode> pluginsSeen=<n>
 - `order.premain` 在 native 侧按 `Agent_OnLoad`（first）/`Agent_OnAttach`（later）写；
   Java 侧 `PolicyRuntime.detectOrderPremain()` 只认 `-agentpath`（或
   `star_sword.agent.entry=STARTUP_AGENTPATH`），两者语义在文档里已区分。
+
+## 4.19 CFLH 基线自愈（`selfheal`，2026-12-14 原型）
+
+- option：`selfheal=0|1`，默认 **0（关闭）**；与 `baselinedir=<dir>` 配合使用。
+- 行为：只在 `ClassFileLoadHook` 的 **redefine/retransform** 回调里，对 patchdir 未接管、有可用基线的类，
+  当收到字节的 SHA-256 与基线不同时，把整类字节替换为 `baselinedir` 里的基线字节。
+  load 期不改（保留 Mixin/ModLauncher 结果）；`patchdir` 与 M-E `restore_pending` 优先。
+- 链尾前提：必须 `attachguard=block` 且已武装。不满足时 **fail-open**，保留原字节并记
+  `selfheal.refuse seq=.. mode=.. name=.. reason=chain-order attachguard=<mode> armed=<0|1> action=keepIncoming`。
+- 失败（Allocate 失败 / 指针缺失）：保留原字节并记 `selfheal.fail ... action=keepIncoming`。
+- 成功事件：`selfheal.apply seq=.. mode=.. name=.. len=.. baselineSha12=.. applyCount=.. restoreCount=..`。
+- 边界：基线应是运行期 applied 字节；不跨重启；不改文件/版本；不是 MPatch/JCplrMsg 的解决方案。
+- 离线夹具：`selftest/run-selfheal-selftest.ps1`（selfheal-on / chain-refused / selfheal-off）。
