@@ -25,7 +25,7 @@ import java.util.stream.Stream;
  * </pre>
  *
  * <p>覆盖：默认表与 native 头文件一致、ctrl.set 文件格式、ctrl.dump 快照解析、
- * 超时降级、{@code -Dstar_sword.ctrl=off} 的 java-fallback、危险区闸门。
+ * 超时降级、{@code -Dstar_sword.ctrl=off} 的 java-fallback、危险区开关值不阻断编辑。
  */
 public final class CtrlPlaneTest {
 
@@ -256,10 +256,10 @@ public final class CtrlPlaneTest {
         System.setProperty(CtrlPlane.PROP_ENABLED, "off");
         check("-Dstar_sword.ctrl=off 时 mode()==JAVA_FALLBACK",
                 CtrlPlane.mode() == CtrlPlane.Mode.JAVA_FALLBACK);
-        check("java-fallback 下 gateAllows 恒 true（危险项也 true）",
-                CtrlPlane.gateAllows("attack_dispatch_hollow")
-                        && CtrlPlane.gateAllows("attack_remove_including_players")
-                        && CtrlPlane.gateAllows("anti_disarm"));
+        check("java-fallback 下 native 快照不可用（snapshotBool 返回 null，由 Java 兜底）",
+                CtrlPlane.snapshotBool("attack_dispatch_hollow") == null
+                        && CtrlPlane.snapshotBool("attack_remove_including_players") == null
+                        && CtrlPlane.snapshotBool("anti_disarm") == null);
         check("java-fallback 下 describeControl()==java-fallback",
                 "java-fallback".equals(CtrlPlane.describeControl()));
         check("java-fallback 下 origin==java-fallback",
@@ -269,7 +269,7 @@ public final class CtrlPlaneTest {
         System.setProperty(CtrlPlane.PROP_ENABLED, "true");
     }
 
-    // ===================== 6. 危险区闸门 =====================
+    // ===================== 6. 危险区开关值不阻断编辑 =====================
 
     private static void testDangerousGate() throws Exception {
         Path dir = Files.createTempDirectory("ss-ctrl-gate-");
@@ -288,16 +288,25 @@ public final class CtrlPlaneTest {
                 StandardCharsets.UTF_8);
         CtrlPlane.applySnapshotForTest(NativeCmdClient.readResult(7L));
 
-        check("native 快照闸门 false → gateAllows(hollow)==false",
-                !CtrlPlane.gateAllows("attack_dispatch_hollow"));
-        check("native 快照闸门 false → gateAllows(swapcontainer)==false",
-                !CtrlPlane.gateAllows("attack_dispatch_swapcontainer"));
-        check("native 快照闸门 false → gateAllows(remove_players)==false",
-                !CtrlPlane.gateAllows("attack_remove_including_players"));
-        // 与 MechanicService.validate 的危险项拒绝条件等价的纯逻辑断言。
-        boolean serviceWouldReject = CtrlPlane.isNative()
-                && !CtrlPlane.gateAllows("attack_dispatch_hollow");
-        check("MechanicService 危险项拒绝条件为真", serviceWouldReject);
+        check("native 快照中三条危险开关为 false（默认关）",
+                Boolean.FALSE.equals(CtrlPlane.snapshotBool("attack_dispatch_hollow"))
+                        && Boolean.FALSE.equals(CtrlPlane.snapshotBool("attack_dispatch_swapcontainer"))
+                        && Boolean.FALSE.equals(CtrlPlane.snapshotBool("attack_remove_including_players")));
+        check("native 快照仍可读，模式判定不受编辑准入影响", CtrlPlane.isNative());
+
+        String service = Files.readString(Path.of("src/main/java/cn/autoforged/star_sword_mod_1785589476/helper/MechanicService.java"), StandardCharsets.UTF_8);
+        check("MechanicService 不再用 CtrlPlane/当前开关值做危险项编辑准入",
+                !service.contains("CtrlPlane")
+                        && !service.contains("native 闸门关闭"));
+        check("MechanicService 仍保留 OP 与持剑校验",
+                service.contains("hasPermissions(def.opLevel())")
+                        && service.contains("isHoldingSword(player)"));
+        String panel = Files.readString(Path.of("src/main/java/cn/autoforged/star_sword_mod_1785589476/client/gui/MechanicPanelScreen.java"), StandardCharsets.UTF_8);
+        check("MechanicPanelScreen 不再用 gateAllows 额外灰掉危险项",
+                !panel.contains("gateAllows")
+                        && panel.contains("ClientMechanicState.editable(def.id)"));
+        check("危险区开关值不再反向阻断编辑（native 快照为 false 不再是拒绝条件）",
+                !service.contains("!CtrlPlane.gateAllows"));
     }
 
     // ===================== harness =====================

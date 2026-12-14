@@ -465,14 +465,11 @@ public class MechanicPanelScreen extends Screen {
     /**
      * 以服务端下发的 editable 为准（未收到快照时一律灰掉）。
      *
-     * <p>危险区三条额外要求 {@link CtrlPlane#gateAllows(String)}：native 模式下快照闸门为 false
-     * 时面板也点不动；非 native 模式该闸门恒 true，保持原有权限判定。
+     * <p>危险区与其它开关共用同一条准入：当前开关值只用于显示，不参与编辑判定，
+     * 因此默认关闭的危险项也能在 OP、持剑等条件满足时从 off 切到 on。
      */
     private boolean canEdit(MechanicRegistry.Def def) {
-        if (!ClientMechanicState.hasData() || !ClientMechanicState.editable(def.id)) {
-            return false;
-        }
-        return !def.isDangerous() || CtrlPlane.gateAllows(def.id);
+        return ClientMechanicState.hasData() && ClientMechanicState.editable(def.id);
     }
 
     private boolean isInCloseButton(double x, double y) {

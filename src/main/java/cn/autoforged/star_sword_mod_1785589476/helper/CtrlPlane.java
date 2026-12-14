@@ -13,11 +13,13 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * <b>控制面薄视图</b>：把 native 的 {@code ctrl.*} 命令通道包装成“模式 + 快照 + 闸门”。
+ * <b>控制面薄视图</b>：把 native 的 {@code ctrl.*} 命令通道包装成“模式 + 快照”。
  *
  * <p>权威值始终在 native（{@code config/star_sword/mechanic.state.tsv}）。本类<b>不缓存</b>独立
  * 写值：后台 daemon 线程每 2 秒发一次 {@code ctrl.dump}，面板打开时再强制 {@link #refresh()}；
- * Java 侧只保留“最近一次 dump 的快照”，用于显示和 {@link #gateAllows(String)}。
+ * Java 侧只保留“最近一次 dump 的快照”，用于显示（{@link #snapshotBool(String)} /
+ * {@link #snapshotNumber(String)}）。危险命令的执行闸门由 native 按同一份权威状态表判定，
+ * Java 侧不参与编辑准入。
  *
  * <h2>模式</h2>
  * <ul>
@@ -242,18 +244,6 @@ public final class CtrlPlane {
         }
         Item item = current.item(id);
         return item != null && !item.isBool ? item.numberValue : null;
-    }
-
-    /**
-     * 危险项闸门：native 模式下必须快照里该 bool 为 {@code true} 才允许改；
-     * 非 native 模式恒 {@code true}（由 Java 自己管）。
-     */
-    public static boolean gateAllows(String id) {
-        if (!isNative()) {
-            return true;
-        }
-        Boolean value = snapshotBool(id);
-        return value != null && value;
     }
 
     // ===================== 写命令 =====================

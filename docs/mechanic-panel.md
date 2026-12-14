@@ -419,12 +419,15 @@ pid <最后写入者 pid>
 | `degraded` | 命令 500ms 无结果 | 退回 Java 实现，危险区标 `fallback`，日志 `ctrl.timeout`（限频） |
 | `java-fallback` | 无 DLL / 命令通道关闭 | 完全走现有 Java 实现，能力不减但更易被拦 |
 
-### 危险区与闸门
+### 危险区与执行闸门
 
 - 危险区三条（`attack_dispatch_hollow` / `attack_dispatch_swapcontainer` /
-  `attack_remove_including_players`）在 native 模式下，除 OP/持剑外还必须 **native 闸门为开**
-  才可编辑；native 执行 `hollow/restore/swapcontainer/deepremove` 前也会再查一次状态表，
-  不满足记 `nativecmd.refuse reason=switch-off`，**不执行**。
+  `attack_remove_including_players`）的**编辑准入**与其它开关一致：OP 权限（默认 2）、
+  手持星辉剑、限频。当前开关值只用于显示，**不会**因为 native 快照里该开关仍为关闭
+  就禁止把它打开；面板与服务端都不会再用“当前值/闸门”卡住编辑（否则默认关闭时会自锁）。
+- **执行面**仍由 native 把关：native 执行 `hollow/restore/swapcontainer/deepremove` 前会查
+  权威状态表，开关为关闭时记 `nativecmd.refuse reason=switch-off`，**不执行**；这只是
+  执行时的判定，不是编辑权限。
 - 每进程每个开关最多执行 3 次（`ctrlbudget`），超限 `reason=budget`。
 - `rereg` / `panic` 是安全例外：不受开关门控（否则 panic 会被锁死），但仍受目标/预算校验。
 
