@@ -438,8 +438,12 @@ public final class EditorSelfTest {
             return;
         }
         try {
-            System.setProperty(StartupArgs.AGENT_JAR_PROPERTY, "C:/tmp/star_sword_mod-2.5.0.jar");
-            System.setProperty(StartupArgs.NATIVE_LIB_PROPERTY, "C:/tmp/starsword_jvmti.dll");
+            Path fakeJar = gameDir.resolve("star_sword_mod-test.jar");
+            Path fakeDll = gameDir.resolve("starsword_jvmti.dll");
+            Files.write(fakeJar, new byte[]{1});
+            Files.write(fakeDll, new byte[]{1});
+            System.setProperty(StartupArgs.AGENT_JAR_PROPERTY, fakeJar.toString());
+            System.setProperty(StartupArgs.NATIVE_LIB_PROPERTY, fakeDll.toString());
             PolicyDocument doc = PolicyDocument.defaults();
             PolicyResolver.Result resolved = PolicyResolver.resolve(doc);
             StartupArgs.Plan plan = StartupArgs.build(gameDir, resolved);
@@ -456,12 +460,25 @@ public final class EditorSelfTest {
                     plan.text().contains("-Dstar_sword.attachguard=audit"));
             check("包含 agent.entry=STARTUP_AGENTPATH",
                     plan.text().contains("-Dstar_sword.agent.entry=STARTUP_AGENTPATH"));
-            System.setProperty(StartupArgs.NATIVE_LIB_PROPERTY,
-                    "C:/tmp/dir with space/starsword_jvmti.dll");
+            Path spacedDir = gameDir.resolve("dir with space");
+            Files.createDirectories(spacedDir);
+            Path spacedDll = spacedDir.resolve("starsword_jvmti.dll");
+            Files.write(spacedDll, new byte[]{1});
+            System.setProperty(StartupArgs.NATIVE_LIB_PROPERTY, spacedDll.toString());
             StartupArgs.Plan spaced = StartupArgs.build(gameDir, resolved);
             check("带空格路径时选项串仍可单独复制",
                     spaced.agentPathOptions().contains("log=")
                             && spaced.agentPathOptions().contains("selftest=1"));
+            // 显式指定一个不存在的 DLL：不得输出 -agentpath（否则 JVM 初始化直接退出）。
+            System.setProperty(StartupArgs.NATIVE_LIB_PROPERTY,
+                    gameDir.resolve("missing/starsword_jvmti.dll").toString());
+            StartupArgs.Plan fallback = StartupArgs.build(gameDir, resolved, false);
+            check("DLL 不存在时不输出 -agentpath", !fallback.text().contains("-agentpath:"));
+            check("DLL 不存在时仍输出 -javaagent", fallback.text().contains("-javaagent:"));
+            check("DLL 不存在时进场标记降为 STARTUP_JAVAAGENT",
+                    fallback.text().contains("-Dstar_sword.agent.entry=STARTUP_JAVAAGENT"));
+        } catch (Exception error) {
+            fail("启动参数自测失败: " + error);
         } finally {
             System.clearProperty(StartupArgs.AGENT_JAR_PROPERTY);
             System.clearProperty(StartupArgs.NATIVE_LIB_PROPERTY);

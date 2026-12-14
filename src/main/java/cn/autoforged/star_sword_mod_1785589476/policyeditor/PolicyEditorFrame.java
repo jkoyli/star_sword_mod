@@ -1510,7 +1510,7 @@ public final class PolicyEditorFrame extends JFrame {
     private void refreshStartup() {
         StartupArgs.Plan plan = StartupArgs.build(gameDir, resolved);
         StringBuilder text = new StringBuilder();
-        // 第一行必须就是 -agentpath（判据文本在下方 JLabel 单独展示，不插在参数前面）。
+        // 有可用 DLL 时第一行就是 -agentpath；没有 DLL 时只输出 -javaagent，避免 JVM 初始化失败。
         text.append(plan.text());
         text.append("\n# jar: ").append(plan.agentJar())
                 .append(plan.agentJarExists() ? "" : "（缺失）").append('\n');
@@ -1524,7 +1524,9 @@ public final class PolicyEditorFrame extends JFrame {
 
     private void copyStartupArgs() {
         StartupArgs.Plan plan = StartupArgs.build(gameDir, resolved);
-        copyText(plan.text(), "启动参数已复制（-agentpath 在最前）");
+        copyText(plan.text(), plan.first().startsWith("-agentpath:")
+                ? "启动参数已复制（-agentpath 在最前）"
+                : "启动参数已复制（未找到 native DLL，仅 -javaagent）");
     }
 
     private void refreshDiagnostics() {

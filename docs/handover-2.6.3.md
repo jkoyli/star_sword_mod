@@ -18,7 +18,7 @@
 | 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,600,604 B |
 | SHA-256 | `3ce0ec48c0f5b2466261629dcb68274754f917a8852cbb7553a5d96d2ca5ea40` |
 | 内嵌 DLL | 440,677 B · `34322798e57815f787f7d77c4f199f219489b853d563679cfce97b3e3995617f`（`build-260`） |
-| 构建 | 真 `reobfJar`（129 个类带 SRG 引用）；`--self-test` 200/200；`AdmissionTest` 51/51 |
+| 构建 | 真 `reobfJar`（129 个类带 SRG 引用）；`--self-test` 203/203；`AdmissionTest` 51/51 |
 | tag | **未创建、未推送**（`v*` 会触发 GitHub Release，需人工确认） |
 
 近期提交：
@@ -44,7 +44,7 @@ fa0b10c fix(release): 2.6.1 用 gradle reobf 重建，撤回未 reobf 的 2.6.0 
 java -jar dist\star_sword_mod-2.6.3.JAR --self-test
 
 # 离线测试（已编译产物，不重新编译 tools/）
-java -cp "build\tools-260;build\classes\java\main" PolicyEditorTest     # 225/225
+java -cp "build\tools-260;build\classes\java\main" PolicyEditorTest     # 228/228
 java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 ```
 
@@ -114,7 +114,20 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 
 ## 9. 推荐下一步（按顺序）
 
-1. 打一个 `v2.6.3` tag + Release（先看 `dist/README.md` 的未验证清单，确认可接受）。
+1. 先处理 §10（重建含启动参数修复的 dist 或升版本），再打 tag + Release
+   （先看 `dist/README.md` 的未验证清单，确认可接受）。
 2. **接线轮**：`AdmissionHold` → native CFLH；`V1 keepclinit`；F1/F5/F7 的真实 hook 安装。
 3. 真机轮：`C:\mcv` 原服或等价服复跑 P1/P2/P3 清单；把 `dist/README.md` 的未验证项逐个划掉。
 4. 收尾：清理 2.6.0 残留、统一旧文档措辞。
+
+## 10. 2026-12-14 后续修复（待发版）
+
+- **编辑器启动参数生成不再输出失效的 `-agentpath`**：在 `C:\Windows\System32` 工作目录下双击 jar 时，
+  `StartupArgs.resolveNativeLib()` 会把第一个候选拼成 `C:\Windows\System32\native\...`，且 DLL 不存在
+  仍写入 `-agentpath`；JVM 在初始化阶段因 agent 库加载失败直接退出，Minecraft 没有启动，
+  导出日志只剩几行（看起来像“被清空”）。
+- 修复：DLL 查找改为“显式属性 → 工作目录 → 自身 jar 目录/仓库根 → 游戏目录 → 从自身 jar 提取内嵌库”；
+  找不到时**不输出 `-agentpath`，只输出 `-javaagent`**，进场标记降为 `STARTUP_JAVAAGENT`。
+- 验证：`--self-test` **203/203**、`PolicyEditorTest` **228/228**、`PolicyCoreTest` **592/592**、
+  `AdmissionTest` **51/51**（2026-12-14）。
+- **dist 仍是旧的 2.6.3，未重建**；发版前需升版本、重建 `distJar` 并更新 `dist/README.md` 与 SHA。

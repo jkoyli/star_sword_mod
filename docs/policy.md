@@ -324,7 +324,8 @@ dist\policy-editor.cmd C:\mcv\server
    restart 行灰底标“需要重启”，hot 行实时写文件；
 3. **targets**：pluginguardTargets（64 hex 校验）+ trust.jsonl（增删 + SHA 校验）；
    purge 且 targets 空 ⇒ 保存禁用；
-4. **启动参数**：按游戏目录生成 premain 优先参数（`-agentpath` 最前 + `-javaagent` + 选项串），可复制；
+4. **启动参数**：按游戏目录生成 premain 优先参数（有可用 DLL 时 `-agentpath` 最前 + `-javaagent` +
+   选项串；找不到 DLL 时只输出 `-javaagent`，不写失效的 `-agentpath`），可复制；
 5. **诊断（只读）**：policy.json / mechanic.state.tsv / persist.tsv / active.tsv /
    `logs/star_sword_early.marker` 的存在、mtime、摘要；当前进程是否在跑、是否 premain 先手。
 6. **保存**：原子写 + 确认框（只说明“只对本次进程生效、重启复位”的范围，

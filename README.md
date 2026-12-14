@@ -181,6 +181,10 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 `policy-editor.cmd` 会依次尝试 `JAVA_HOME`、PATH、常见 JDK 17 安装目录，**先用 `--self-test`
 验证这个 Java 真的能跑我们的 jar**，不通过就打印真实原因并停下，不会悄悄失败。
 
+> **启动参数里的 native DLL**：编辑器会按“显式属性 → 工作目录 → 自身 jar 所在目录/仓库根 →
+> 游戏目录 → 从自身 jar 提取内嵌库”查找可加载的 DLL；**找不到时只输出 `-javaagent`，不再输出
+> 指向不存在文件的 `-agentpath`**（否则 JVM 会在初始化阶段直接退出，导出的日志只有几行，看起来像被清空）。
+
 纯 JDK Swing，不加载 MC/Forge 类；只读写 `config/star_sword/*`，不碰 `mods/*.jar`。
 可以改档位、看开关总表（含 hot/restart）、编 targets/trust、生成 premain 优先启动参数、
 看诊断文件；保存原子写，保存时的确认只说明作用范围（只对本次进程、重启复位），
@@ -312,7 +316,7 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 | P4 事件闸门 | `EventGateTest` 67 | 同上，`EventGateTest` |
 | P4 服务表/Mixin/字段 | `P4TransformTest` 107 | 同上（需 ASM 9.x classpath） |
 | P4 注入/库/线程/渲染 | `P4NativeGuardTest` 107 | 同上，`P4NativeGuardTest` |
-| P6 编辑器 | `PolicyEditorTest` 225 + `--self-test` 200 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.3.JAR --self-test` |
+| P6 编辑器 | `PolicyEditorTest` 228 + `--self-test` 203 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.3.JAR --self-test` |
 | 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 592 + PolicyEditorTest 225 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 25 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
 
 完整清单与真机验收项见 [`docs/handover-2.6.3.md`](docs/handover-2.6.3.md) §3 与

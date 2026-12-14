@@ -1,5 +1,6 @@
 package cn.autoforged.star_sword_mod_1785589476.policyeditor;
 
+import cn.autoforged.star_sword_mod_1785589476.agent.NativeChannel;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyCatalog;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyResolver;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicySwitch;
@@ -15,13 +16,18 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 /**
- * 生成“premain 优先”的启动参数文本：{@code -agentpath} 必须排第一。
+ * 生成“premain 优先”的启动参数文本。
+ *
+ * <p>有可加载的 native DLL 时，{@code -agentpath} 必须排第一；找不到 DLL 时不输出
+ * {@code -agentpath}，只保留 {@code -javaagent}（否则 JVM 会在初始化阶段因 agentpath
+ * 加载失败直接退出，连 Minecraft 都不会启动）。
  *
  * <p>顺序判据（与 {@code PolicyRuntime.detectOrderPremain()} / native
  * {@code ss_policy_premain_first()} 一致）：JVM 输入参数里有 {@code -agentpath}，
  * 或 {@code -Dstar_sword.agent.entry=STARTUP_AGENTPATH}，native 在
  * {@code Agent_OnLoad} 初始化 ⇒ {@code order.premain=first}；运行期 attach 只能得到
- * {@code later}。本类只打印，不修改游戏目录、不碰 {@code mods/*.jar}。
+ * {@code later}。本类不碰 {@code mods/*.jar}；为生成有效路径可能把内嵌原生库提取到
+ * {@code <gameDir>/config/star_sword/native/}。
  */
 public final class StartupArgs {
 
@@ -75,29 +81,41 @@ public final class StartupArgs {
 
     /** 按游戏目录 + 当前有效策略生成 {@code -Dstar_sword.*} 初始值。 */
     public static Plan build(Path gameDir, PolicyResolver.Result resolved) {
+        return build(gameDir, resolved, true);
+    }
+
+    /**
+     * 可测试入口：{@code allowNativeExtract=false} 时不做“从自身 jar 提取内嵌 DLL”。
+     * 生产路径用 {@link #build(Path, PolicyResolver.Result)}（允许提取）。
+     */
+    static Plan build(Path gameDir, PolicyResolver.Result resolved, boolean allowNativeExtract) {
         Path dir = (gameDir == null ? Path.of(".") : gameDir).toAbsolutePath().normalize();
         String agentJar = resolveAgentJar();
-        String nativeLib = resolveNativeLib();
+        String nativeLib = resolveNativeLib(dir, allowNativeExtract);
         List<String> notes = new ArrayList<>();
         boolean agentJarExists = Files.isRegularFile(Path.of(agentJar));
-        boolean nativeLibExists = Files.isRegularFile(Path.of(nativeLib));
+        boolean nativeLibExists = !nativeLib.isBlank() && Files.isRegularFile(Path.of(nativeLib));
         if (!agentJarExists) {
             notes.add("未找到发布 jar（可先 gradlew jar；或设置 -D"
                     + AGENT_JAR_PROPERTY + "=...）");
         }
         if (!nativeLibExists) {
-            notes.add("未找到 native DLL（-javaagent 仍可作 fallback；设置 -D"
-                    + NATIVE_LIB_PROPERTY + "=... 可覆盖）");
+            notes.add("未找到可用的 native DLL：不输出 -agentpath，只保留 -javaagent 启动"
+                    + "（避免 JVM 在初始化阶段因 agentpath 加载失败直接退出）；可设置 -D"
+                    + NATIVE_LIB_PROPERTY + "=... 手动指定");
         }
 
         Path logs = dir.resolve("logs");
         Path config = dir.resolve(PolicyFiles.CONFIG_DIR);
         List<String> args = new ArrayList<>();
-        args.add(quote("-agentpath:" + nativeLib + "=log=" + logs.resolve("starsword_jvmti.log")
-                + ",selftest=1"));
+        if (nativeLibExists) {
+            args.add(quote("-agentpath:" + nativeLib + "=log=" + logs.resolve("starsword_jvmti.log")
+                    + ",selftest=1"));
+        }
         args.add(quote("-javaagent:" + agentJar + "=mode=probe"));
         args.add(quote("-Dstar_sword.policy.dir=" + config));
-        args.add("-Dstar_sword.agent.entry=STARTUP_AGENTPATH");
+        args.add("-Dstar_sword.agent.entry="
+                + (nativeLibExists ? "STARTUP_AGENTPATH" : "STARTUP_JAVAAGENT"));
         args.add("-Dstar_sword.earlyentry=on");
         args.add("-Djdk.attach.allowAttachSelf=true");
         addPolicyProperties(args, resolved);
@@ -146,15 +164,9 @@ public final class StartupArgs {
         if (override != null && !override.isBlank()) {
             return Path.of(override.trim()).toAbsolutePath().normalize().toString();
         }
-        try {
-            Path location = Path.of(StartupArgs.class.getProtectionDomain()
-                    .getCodeSource().getLocation().toURI());
-            if (Files.isRegularFile(location) && location.toString().toLowerCase(Locale.ROOT)
-                    .endsWith(".jar")) {
-                return location.toAbsolutePath().normalize().toString();
-            }
-        } catch (URISyntaxException | RuntimeException ignored) {
-            // 开发 classpath：继续找构建产物。
+        Path self = selfJarPath();
+        if (self != null) {
+            return self.toString();
         }
         Path cwd = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
         for (Path candidate : List.of(
@@ -196,21 +208,98 @@ public final class StartupArgs {
     }
 
     public static String resolveNativeLib() {
+        return resolveNativeLib(null, true);
+    }
+
+    /**
+     * 找可加载的原生库：显式属性 → 工作目录 → 自身 jar 所在目录/仓库根 → 游戏目录 → 从自身 jar 提取内嵌库。
+     * 找不到返回空串；调用方不会输出一个指向不存在文件的 {@code -agentpath}（JVM 会因此直接退出）。
+     */
+    static String resolveNativeLib(Path gameDir, boolean allowNativeExtract) {
         String override = System.getProperty(NATIVE_LIB_PROPERTY);
         if (override != null && !override.isBlank()) {
-            return Path.of(override.trim()).toAbsolutePath().normalize().toString();
+            Path path = Path.of(override.trim()).toAbsolutePath().normalize();
+            return Files.isRegularFile(path) ? path.toString() : "";
         }
-        Path cwd = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
-        List<Path> candidates = List.of(
-                cwd.resolve("native/starsword_jvmti/build/Release/starsword_jvmti.dll"),
-                cwd.resolve("native/starsword_jvmti/build/starsword_jvmti.dll"),
-                cwd.resolve("build/native/starsword_jvmti.dll"));
-        for (Path candidate : candidates) {
-            if (Files.isRegularFile(candidate)) {
-                return candidate.normalize().toString();
+        List<Path> roots = new ArrayList<>();
+        roots.add(Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize());
+        Path self = selfJarPath();
+        if (self != null && self.getParent() != null) {
+            roots.add(self.getParent());
+            if (self.getParent().getParent() != null) {
+                roots.add(self.getParent().getParent());
             }
         }
-        return candidates.get(0).normalize().toString();
+        if (gameDir != null) {
+            roots.add(gameDir.toAbsolutePath().normalize());
+        }
+        for (Path root : roots) {
+            Path found = findNativeLib(root);
+            if (found != null) {
+                return found.toAbsolutePath().normalize().toString();
+            }
+        }
+        if (allowNativeExtract && gameDir != null && self != null) {
+            try {
+                NativeChannel.BundledLibrary extracted = NativeChannel.extractBundledLibrary(
+                        gameDir, self.toFile(), System.getProperty("os.name"));
+                if (extracted != null && extracted.file != null
+                        && Files.isRegularFile(extracted.file.toPath())) {
+                    return extracted.file.toPath().toAbsolutePath().normalize().toString();
+                }
+            } catch (Throwable ignored) {
+                // 提取失败按“没有 DLL”处理：只保留 -javaagent，绝不让生成的 agentpath 打挂 JVM。
+            }
+        }
+        return "";
+    }
+
+    private static Path findNativeLib(Path root) {
+        if (root == null) {
+            return null;
+        }
+        for (Path candidate : List.of(
+                root.resolve("native/starsword_jvmti/build/Release/starsword_jvmti.dll"),
+                root.resolve("native/starsword_jvmti/build/starsword_jvmti.dll"),
+                root.resolve("build/native/starsword_jvmti.dll"))) {
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+        Path found = findDllUnder(root.resolve("native/starsword_jvmti"));
+        if (found != null) {
+            return found;
+        }
+        return findDllUnder(root.resolve(PolicyFiles.CONFIG_DIR).resolve("native"));
+    }
+
+    private static Path findDllUnder(Path base) {
+        if (base == null || !Files.isDirectory(base)) {
+            return null;
+        }
+        try (Stream<Path> stream = Files.walk(base, 2)) {
+            return stream.filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().equalsIgnoreCase("starsword_jvmti.dll"))
+                    .max(Comparator.comparingLong(path -> path.toFile().lastModified()))
+                    .orElse(null);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** 自身 jar（仅当确实以文件形式运行时）；开发 classpath/目录运行返回 null。 */
+    private static Path selfJarPath() {
+        try {
+            Path location = Path.of(StartupArgs.class.getProtectionDomain()
+                    .getCodeSource().getLocation().toURI());
+            if (Files.isRegularFile(location)
+                    && location.toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                return location.toAbsolutePath().normalize();
+            }
+        } catch (URISyntaxException | RuntimeException ignored) {
+            // 开发 classpath：按目录搜索结果处理。
+        }
+        return null;
     }
 
     private static String quote(String argument) {
