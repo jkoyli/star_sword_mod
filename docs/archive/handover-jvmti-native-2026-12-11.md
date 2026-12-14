@@ -1,13 +1,18 @@
-# 交接文档：JVMTI + native 通道（**当前版入口**，2026-12-09 深夜整理）
+# 交接文档：JVMTI + native 通道（2026-12-09 整理）【已归档】
 
-> 适用版本：2.3.30 · 最后核对：2026-12-11
+> **已归档（2026-12-14）**：本文是 **2.3.30** 时的交接快照，已被 2.6.3 交接取代。
+> **当前入口**：[`../handover-2.6.3.md`](../handover-2.6.3.md)；
+> **架构/运行手册**：[`../jvmti-native.md`](../jvmti-native.md)。
+> 文中版本号、产物大小、"当前/下一轮"均为当时状态，仅作历史存证，不再维护。
+>
+> 原适用版本：2.3.30 · 最后核对：2026-12-11
 
-> **给下一个会话**：本文件是当前唯一入口。架构/运行手册看 [`jvmti-native.md`](jvmti-native.md)；
-> 三件套总览看 [`../native/README.md`](../native/README.md)；机器契约看
-> [`../native/starsword_jvmti/PROTOCOL.md`](../native/starsword_jvmti/PROTOCOL.md) 与
-> [`../tools/jvmti-attach/README.md`](../tools/jvmti-attach/README.md)。
-> **历史执行全文**（M0–M5 逐轮记录、E0/E1/E2''/E6 实验、评审与路线草稿）已归档到
-> [`archive/handover-jvmti-native-full-2026-12-09.md`](archive/handover-jvmti-native-full-2026-12-09.md)（只读参考）。
+> **给下一个会话（历史）**：架构/运行手册看 [`jvmti-native.md`](../jvmti-native.md)；
+> 三件套总览看 [`../../native/README.md`](../../native/README.md)；机器契约看
+> [`../../native/starsword_jvmti/PROTOCOL.md`](../../native/starsword_jvmti/PROTOCOL.md) 与
+> [`../../tools/jvmti-attach/README.md`](../../tools/jvmti-attach/README.md)。
+> **历史执行全文**（M0–M5 逐轮记录、E0/E1/E2''/E6 实验、评审与路线草稿）见
+> [`handover-jvmti-native-full-2026-12-09.md`](handover-jvmti-native-full-2026-12-09.md)（只读参考）。
 > 证据日志索引见 §8。
 
 ---
@@ -397,7 +402,7 @@ powershell -File tools\mc-native-verify.ps1
 | M-E-c 自动恢复 | `2026-12-09-客户端-M-E-c-自动恢复.md` |
 
 运行者数据（spec / 不变量文件 / runbook）在 `_research/06-工具与代码/jvmti-对抗验收/`；
-客户端原始证据在 `<client-dir>\evidence\`。**历史全文**：[`archive/handover-jvmti-native-full-2026-12-09.md`](archive/handover-jvmti-native-full-2026-12-09.md)。
+客户端原始证据在 `<client-dir>\evidence\`。**历史全文**：[`handover-jvmti-native-full-2026-12-09.md`](handover-jvmti-native-full-2026-12-09.md)。
 
 ---
 

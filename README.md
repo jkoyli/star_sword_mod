@@ -58,8 +58,9 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
   顶部显示 `control=native|java-fallback|degraded`。
 - **P6 双击编辑器**：双击 `dist/policy-editor.cmd`（自动找 JDK 17 + `--self-test`），六页签：
   档位 / 开关总表 / 第三档 / targets / 启动参数 / 诊断。
-- **一劳永逸的边界**：只对本次进程生效；不改磁盘 jar、存档、注册表、启动器配置；重启完全恢复
-  （V1 已 hollow 的类也随进程结束恢复）。
+- **一劳永逸的边界**：运行期处置只对本次进程生效；除本模组 `config/star_sword/` 下的策略/状态文件外，
+  不改磁盘 jar、存档、注册表、启动器配置；重启后运行期处置完全恢复（V1 已 hollow 的类也随进程结束恢复），
+  管理员写下的配置/状态则保留，需手动恢复默认。
 
 ## 功能概览
 
@@ -88,7 +89,7 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 | --- | --- | --- |
 | Mixin | 默认 | 编译期织入，失败可见 |
 | Java agent | 默认开（`bridge`） | 从独立进程 attach，方法层注入；可 `-PssAgent=0` 关闭 |
-| JVMTI + native | 可选分发 | 内嵌于 2.5.0 的 dist 包（含 native CFLH 与 policy.state.tsv 200ms 轮询）；三件套见 [`native/README.md`](native/README.md) |
+| JVMTI + native | 可选分发 | 2.5.0 起 dist 包内嵌 DLL（2.6.3 为 `build-260`，含 native CFLH 与 policy.state.tsv 200ms 轮询）；三件套见 [`native/README.md`](native/README.md) |
 
 #### 让启动期生效（推荐）
 
@@ -160,17 +161,18 @@ JVMTI 链序 = env 创建顺序，**最后说话**；`redefineClasses` 走 CFLH 
 - 用户显式改档即视为**知情同意**：我们不加二次确认弹窗，也不替用户决策；
 - 三件保证：**逐条日志**（每次加载/回落/恢复可查，`agent status` 的 `recovery:` 行给出
   `seat=`/`selfguard=`/`channels=`）、**可随时关闭**（hot 项 200ms/5s 内生效，restart 项
-  重启生效）、**重启即复位**（只改内存字节，不改 jar、不加锁、不改名）；
+  重启生效）、**重启即复位**（运行期处置只改内存字节，不改对手 jar、不加锁、不改名；`config/star_sword/`
+  下的管理员配置/状态文件会保留，需手动恢复默认）；
 - 建议先 `report` 观察日志再升级；看到 `contested` 就照实上报，不读成 `ok`。
 
-### 双击策略编辑器（2.5.1）
+### 双击策略编辑器（2.5.1 起）
 
 发布 jar 的 manifest 带 `Main-Class`，**但请双击 `.cmd`、不要双击 `.JAR`**：
 
 ```powershell
 dist\policy-editor.cmd C:\mcv\server     # 推荐：自动找 JDK 17 并先自检，再开窗口
 # 或
-javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
+javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 ```
 
 **为什么不能双击 `.JAR`**：Windows 的 `.jar` 文件关联经常指向 **Java 8** 的 `javaw.exe`
@@ -203,7 +205,7 @@ javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
 ## 安装
 
 1. Minecraft **1.20.1** + **Forge 47.x**，装 **JDK 17**；
-2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.5.1.JAR`，放进 `mods/`；
+2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.6.3.JAR`，放进 `mods/`；
 3. 客户端与服务端都要装（单人游戏只需客户端）；
 4. 断根相关命令与开关见 [`docs/sever-commands.md`](docs/sever-commands.md)。
 
@@ -226,7 +228,7 @@ javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
 .\build.ps1 --offline build
 
 # 发布包：dist/star_sword_mod-<ver>.JAR + .sha256（自动注入 native DLL）
-.\gradlew.bat distJar "-PssNativeLib=native/starsword_jvmti/build-250/starsword_jvmti.dll" -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+.\gradlew.bat distJar "-PssNativeLib=native\starsword_jvmti\build-260\starsword_jvmti.dll" -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
 ```
 
 > **构建入口以这两条为准**：`compileJava` 只验编译；`jar reobfJar` 才出可安装产物。
@@ -269,7 +271,7 @@ javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
 ## 文档
 
 - **总索引**：[`docs/README.md`](docs/README.md)（按「入口 / 手册 / 主题 / 归档」分类，带状态列）
-- **当前主线交接**：[`docs/handover-jvmti-native.md`](docs/handover-jvmti-native.md)
+- **当前主线交接**：[`docs/handover-2.6.3.md`](docs/handover-2.6.3.md)（2.3.30 的旧 JVMTI/native 交接已归档到 [`docs/archive/handover-jvmti-native-2026-12-11.md`](docs/archive/handover-jvmti-native-2026-12-11.md)）
 - **攻击侧**：[`docs/attack-handover.md`](docs/attack-handover.md) · **防御侧**：[`docs/defense-worklog.md`](docs/defense-worklog.md)
 - **血量与死亡语义**：[`docs/health-defense.md`](docs/health-defense.md)
 - **JVMTI/native 手册**：[`docs/jvmti-native.md`](docs/jvmti-native.md) · **分发部署**：[`docs/e6-env-premain-deployment.md`](docs/e6-env-premain-deployment.md)
@@ -313,14 +315,14 @@ javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
 | P6 编辑器 | `PolicyEditorTest` 225 + `--self-test` 200 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.3.JAR --self-test` |
 | 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 592 + PolicyEditorTest 225 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 25 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
 
-完整清单与真机验收项见 [`docs/handover-jvmti-native.md`](docs/handover-jvmti-native.md) §1 与
+完整清单与真机验收项见 [`docs/handover-2.6.3.md`](docs/handover-2.6.3.md) §3 与
 [`native/README.md`](native/README.md)。
 
 真机 watchdog 验收（默认**逐场景串行 + 每场景重启服务端**，单场景失败不中止其余场景）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\mc-watchdog-verify.ps1 -Scenario all `
-  -NativeLib native\starsword_jvmti\build-snap\starsword_jvmti.dll
+  -NativeLib native\starsword_jvmti\build-260\starsword_jvmti.dll
 # s8（S3′ 可逆隔离）需要含 applydump 的 DLL；dryrun 用 -S3Mode dryrun
 # 旧的同进程批量模式只用于冒烟（小内存机器可能 OOM）：加 -Fast
 ```
@@ -331,25 +333,28 @@ powershell -ExecutionPolicy Bypass -File tools\mc-watchdog-verify.ps1 -Scenario 
    窗口里，稳定的只剩数据层（权威存储、数据项代理、按值中和）。
 2. **观测点在被调用方。** 若对手改的是调用点（`@Redirect` / `@INVOKE`）而不是被调用方，裁决会被绕过。
 3. **强制复活不补偿已发生的副作用**（聊天消息、统计、任务状态等）。
-4. **2.3.25–2.3.27 的移除修复只有编译 + 离线自测**，尚未实机复测；2.3.30 的 E5/E6 同样是离线验证。
+4. **2.3.25–2.3.27 的移除修复只有编译 + 离线自测**，尚未实机复测；2.3.30 的 E5/E6、2.6.3 的
+   P1–P6 同样只在离线夹具/编译级验证，真实时序与真机行为未验（清单见
+   [`docs/handover-2.6.3.md`](docs/handover-2.6.3.md) §6 与 [`dist/README.md`](dist/README.md)）。
 5. **S9「目标 Boss 无限复制」仍未解**：源头已定位，停 tick 顺序待真机验证。
 
 ## 关于 JVM 退出调用（exitblock）
 
-**默认档是 `scan`：只读。** 类加载时把"含 `exit`/`halt` 调用点"的类名与位置记进日志
+**默认档是 `log`：调用点改写成我方桥接，桥接记录后照常执行原退出**（行为不变，但字节会变）。
+`scan` 是只读档：类加载时把"含 `exit`/`halt` 调用点"的类名与位置记进日志
 （`exitblock.scan class=…`），**一个字节都不改写**，状态行显示
 `scan（只读：命中 N 类/M 个调用点，改写 0 类）`。
 
-三档的区别（默认 `scan`）：
+四档的区别（默认 `log`）：
 
 | 档位 | 写字节？ | 行为 |
 | --- | --- | --- |
-| `scan`（默认） | **否** | 只记录"谁含退出调用点、在哪个方法/偏移" |
-| `log` | 是 | 改写调用点到我方桥接；桥接记录后**照常执行**原退出（行为不变，但字节变了） |
+| `scan` | **否** | 只记录"谁含退出调用点、在哪个方法/偏移" |
+| `log`（默认） | 是 | 改写调用点到我方桥接；桥接记录后**照常执行**原退出（行为不变，但字节变了） |
 | `block` | 是 | 改写调用点；关窗/退出路径**接管关停**（保存世界→停服务器→正常退出），其它路径记录 WARN 后**不执行**原退出 |
 | `off` | 否 | panic：不注册变换器 |
 
-只有显式设置 `exitblock=log` / `block` 时才改字节；MC/Forge/JDK 自己的退出路径一个字节都不改。
+只有 `log` / `block` 才改字节；`scan` / `off` 不改字节。MC/Forge/JDK 自己的退出路径一个字节都不改。
 被处理的是**启动 classpath 之外**的模组类；我方包与 `exitblock.allow=` 显式列出的测试夹具豁免。
 
 发现误伤怎么办（三步）：
@@ -357,9 +362,10 @@ powershell -ExecutionPolicy Bypass -File tools\mc-watchdog-verify.ps1 -Scenario 
 1. 先看现场：`grep exitblock logs/starsword-agent.log`（或服务器日志里的
    `[ss-agent] exitblock.*`）与 `/starsword agent status` 的 `exitblock:` 行，
    确认是哪个类/方法触发的。
-2. 把档位改回 `scan`（只读、零改写）或 `off`（完全不动）：
+2. 把档位降回 `scan`（只读、零改写）或 `off`（完全不动）：
    `-javaagent:<agent.jar>=...,exitblock=scan`，或 panic 一行
-   `-Dstar_sword.exitblock=off`；已改写的类会在下一次命中时立即放行，不需要重启也可以恢复行为。
+   `-Dstar_sword.exitblock=off`；已改写的类会在下一次命中时立即放行，不需要重启也可以恢复行为
+   （若走 `policy.json` 切档，`exitblock` 是 restart 项，需重启生效）。
 3. 记录模组名 + 日志行反馈；需要长期豁免时把它的包前缀加进 `exitblock.allow=`。
 
 ### `exitblock=block` 时关窗会发生什么
@@ -468,8 +474,9 @@ TSV 缺失/为空/读失败 ⇒ trust 不可用，只剩 `sskey`；**绝不因�
   native loadAgentPath/-agentpath NOT covered`（状态行原样显示）。不要把它当成"防 native 注入"。
 - 能做的：按豁免判据**拒绝**通过 `instrument.dll!Agent_OnAttach` 进来的运行期
   **Java agent jar**（`loadAgent` / 运行期 `-javaagent`）。
-- **挡不了进程注入**：`WriteProcessMemory` + `CreateRemoteThread` / APC / 映射注入
-  完全不经过这个入口；本模组没有、也不会做注入 API 守卫（见设计文档 §6.4）。
+- **attachguard 本身挡不了进程注入**：`WriteProcessMemory` + `CreateRemoteThread` / APC / 映射注入
+  完全不经过这个入口。注入 API 是另一层能力（P4 F5，见 [`docs/echoes-adopted.md`](docs/echoes-adopted.md)），
+  目前只有判定层、默认保守且可关，不要把它算作 attachguard 的覆盖范围。
 - **挡不了运行期 native 库附加**：`loadAgentPath` / `loadAgentLibrary` 由 AttachListener
   直接对**目标 DLL** 调 `Agent_OnAttach`，不经过 `instrument.dll`；`tools/jvmti-attach --lib`
   在 block 档下仍会成功，这是**已知未覆盖**。
@@ -649,7 +656,7 @@ l3: unavailable(reason=no-baseline)
   `swapcontainer` / `rereg` / `status` / `panic`。
 - 管理人入口：`/starsword dispatch native ...`（OP 4）；危险命令必须 `--confirm`。
 - 安全：命令文件首行必须是本进程 PID；平台/我方类拒绝；每 50ms 最多 1 类、每命令最多 50 类。
-- 协议与结果格式见 [`docs/dispatch.md`](dispatch.md) §8。
+- 协议与结果格式见 [`docs/dispatch.md`](docs/dispatch.md) §8。
 
 ### 回滚
 

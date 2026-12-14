@@ -1,7 +1,7 @@
 # 联机正确性修复说明（P0 第一批）
 
-> 适用版本：2.2.15+（2026-12-11 复核仍与代码一致）
-> E5/E6 后续见 defense-worklog §17–§19 与 handover §0.2
+> 适用版本：2.2.15+（2026-12-14 复核仍与代码一致）
+> E5/E6 后续见 defense-worklog §17–§19 与归档交接 §0.1（[`archive/handover-jvmti-native-2026-12-11.md`](archive/handover-jvmti-native-2026-12-11.md)）
 > §五 复测点需 `-Dstar_sword.log=true`
 
 本文件记录 2026-11 这轮“折中方案”的修复内容、保留的对抗能力、以及两个**默认关闭**开关的原因。

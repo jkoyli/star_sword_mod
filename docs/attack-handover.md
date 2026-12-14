@@ -1,9 +1,11 @@
-# 攻击侧交接文档（2.3.18 起，滚更至 2.3.30）
+# 攻击侧交接文档（2.3.18 起，基线 2.3.30）
 
-> 适用版本：2.3.30 · 最后核对：2026-12-11
+> 适用版本：2.3.30 基线（2.6.3 核对） · 最后核对：2026-12-14
 > 交给下一个会话：这是**攻击侧**（主动改血量 / 读侧劫持 / 移除 / 血量发现器）的现状说明。
 > 防御侧另有 `docs/defense-worklog.md`，两边共享同一批文件，改动前请先读本文件的 §7。
 > 本文结论来自读代码 + 编译验证；历史实机记录见 §0.1 与 §5，2.3.25 之后的改动未实机复测。
+> 2.4.0 起新增的 dispatch、第三档准入制、拦截面、控制面不在本文范围；当前总览见
+> [`handover-2.6.3.md`](handover-2.6.3.md) 与 [`README.md`](README.md)。
 
 ---
 
@@ -20,6 +22,7 @@
 | 2.3.26 / 2.3.27 | 修 "Entity is already tracked!"、去硬编码（通用 tracking / 同前缀静态容器清扫） | **实机未复测**（仅编译 + 离线自测） |
 | 2.3.28 | `channelGuard` / 重挂载看门狗 / `StaticContainerIsolator`（防御侧） | 仅离线 |
 | 2.3.30 | 防移除 E0–E3 + E6-A/B + E5 + L5 第 4 档（防御侧） | 仅离线（native 为 `-agentpath` 夹具） |
+| 2.4.0–2.6.3 | dispatch / 第三档准入制 / P4 拦截面 / 控制面（主要落在策略与防御侧） | 见 [`handover-2.6.3.md`](handover-2.6.3.md)；攻击侧 2.3.25 后仍未整体真机复测 |
 
 ### 0.2 产物与构建
 
@@ -527,7 +530,7 @@ $env:JAVA_HOME = 'C:\path\to\jdk-17'
 
 ### 9.1 当前下一轮：真机红队矩阵 + E5/E6 验收
 
-1. **真机红队矩阵**（2.3.30 的 dist 产物已就绪）：`-Dstar_sword.attack.playerDeepRemove=true`
+1. **真机红队矩阵**（当前 2.6.3 的 dist 产物已就绪；攻击侧仍按 2.3.30 基线）：`-Dstar_sword.attack.playerDeepRemove=true`
    + 对手直写 `removalReason/levelCallback` / 清 Java 侧集合 / 直写 channel，逐项对齐
    `docs/defense-worklog.md` §14 未验证项 8–10。
 2. **E6-A/B 验收**：`fieldwatch.restore`、`fieldwatch.backup`、`ticktrigger.watch` 必须出现；

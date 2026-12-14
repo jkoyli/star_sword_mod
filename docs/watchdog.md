@@ -1,6 +1,6 @@
 # 进程外看门狗（StarSword Watchdog）
 
-> 适用版本：2.5.0 及以后 · 最后核对：2026-12-14
+> 适用版本：2.5.0 及以后（2.6.3 核对） · 最后核对：2026-12-14
 >
 > 工具位置：`tools/watchdog/StarSwordWatchdog.ps1`（Windows PowerShell 5.1，纯系统自带组件）
 >

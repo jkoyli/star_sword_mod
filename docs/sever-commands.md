@@ -1,8 +1,9 @@
 # 断根（RootSever）指令 / 开关速查
 
-> 适用：`star_sword_mod-2.3.27` 及之后的版本（当前发布 `2.3.30`）。2.3.28 起主要是**防御侧**新增
+> 适用：`star_sword_mod-2.3.27` 及之后的版本（当前发布 `2.6.3`）。2.3.28 起主要是**防御侧**新增
 > 开关，2.3.30 对 `sever` 包的改动是内部实现 `StaticContainerIsolator`，本文的断根命令与开关仍然适用
-> （以实际 jar 的 `/starsword` 行为为准）。含 2026-12-06 的 69ms–1.08s 断根延迟修复、`autoHolderFallback` 缓存、
+> （以实际 jar 的 `/starsword` 行为为准；2.4.0 起的 `dispatch` / `agent status` 扩展见 [`dispatch.md`](dispatch.md)）。
+> 含 2026-12-06 的 69ms–1.08s 断根延迟修复、`autoHolderFallback` 缓存、
 > final `setRemoved`（日志里叫 final remove）、BOSS 血条与落盘清理；**2.3.21 含"剑攻击对齐 rootclass"；
 > 2.3.23 含"换字段后旧容器就地清空 + 断根后清理窗口"；2.3.25 起移除只剩两档
 > （`VANILLA` / `LIST`，旧 HARD 实现并入 LIST、编码 1/2 与 hardRemove 字符串都映射到 LIST），
@@ -117,7 +118,7 @@ RootSever 已调用 ...MetapotentFlashfurLevel.clearDirectory 清存档目录
 
 ## 4. 推荐验收流程（Flashfur / 立方兽）
 
-1. 换新 jar（`dist/star_sword_mod-2.3.27.jar`；`build/libs/` 只保留当前版本，旧版发布包在 `dist/`），开总闸（面板或 `-D...enabled=true`），mode=SEVER；
+1. 换新 jar（当前 `dist/star_sword_mod-2.6.3.JAR`；`build/libs/` 为开发包，旧版发布包在 `dist/`），开总闸（面板或 `-D...enabled=true`），mode=SEVER；
 2. **攻击路径**：直接左键攻击 Flashfur，日志应自动出现
    `RootSever 自动持有类探测命中 … holder=…MetapotentFlashfurLevel` → `rootclass 完成 … 清理实体=N`
    → `移除代理实体 … finalRemove=true`；

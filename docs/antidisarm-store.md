@@ -1,6 +1,6 @@
 # 防缴械 E 段：自有存储 + 槽 0 直写 + 取消 drop 源
 
-> 适用版本：2.4.1 之后（E 段，2026-12-14）· 状态：离线验收通过，**未真机**
+> 适用版本：2.4.1 之后（E 段，2026-12-14；2.6.3 核对）· 状态：离线验收通过，**未真机**
 > 涉及：`helper/AntiDisarm.java`、新增 `helper/AntiDisarmStore.java`、
 > `event/ModForgeEvents.java`、新增 `mixin/PlayerDropMixin.java`、
 > `tools/AntiDisarmStoreTest.java`、`tools/AntiDisarmRestoreTest.java`

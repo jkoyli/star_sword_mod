@@ -3,7 +3,7 @@
 > **已归档（2026-12-11）**：这是 2026-12-09 时点的计划评审，文中数字均为**当时中间快照**，不是最终产物。
 > 落地结果：Phase 0/1/2/4 已完成，2.3.30 已发布（`dist/star_sword_mod-2.3.30.JAR` = 2,342,563 B /
 > sha `31d9002c…`，内嵌 DLL 0.4.0-e6 = 213,445 B / `f1a0d27d…`）；M-C/M-D 未做。剩余待办已并入
-> [`../handover-jvmti-native.md`](../handover-jvmti-native.md) §9。文中“交接文档 §11–§12”等节号指已归档的
+> [`handover-jvmti-native-2026-12-11.md`](handover-jvmti-native-2026-12-11.md) §9。文中“交接文档 §11–§12”等节号指已归档的
 > [`handover-jvmti-native-full-2026-12-09.md`](handover-jvmti-native-full-2026-12-09.md)，非当前入口。
 
 > 评审对象：交接文档 §11–§12 的五项计划（M-A ~ M-E）。

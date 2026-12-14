@@ -1,7 +1,7 @@
 # native/ —— JVMTI + native 通道（M0/M1/M2/M3/M4/M5 已验证，通用工具）
 
 > 目标档案：[`_research/00-模组目标.md`](../_research/00-模组目标.md) §7 · 架构与运行手册：[`docs/jvmti-native.md`](../docs/jvmti-native.md)
-> **交接文档（下一会话从这里开始）**：[`docs/handover-jvmti-native.md`](../docs/handover-jvmti-native.md)
+> **交接文档（下一会话从这里开始）**：[`docs/handover-2.6.3.md`](../docs/handover-2.6.3.md)（2.3.30 旧交接已归档：[`docs/archive/handover-jvmti-native-2026-12-11.md`](../docs/archive/handover-jvmti-native-2026-12-11.md)）
 > **设计原则：通用方法，不针对任何特定模组。** 实现/注释/默认值/本目录文档里不出现任何其他模组的类名、方法名、字节指纹；
 > 要改什么由运行者通过**外部声明**（`targets` spec / `patchdir` / `retransform` / `sampleprefixes` /
 > `jniops` 声明文件 / `watchdog`）提供。
@@ -13,8 +13,9 @@
 > **M-E-a（类字节基线/检测/恢复）、M-E-b（结构/事件不变量检测）、M-E-c（结构 drift 自动恢复）均已通过离线端到端自测，
 > 且 M-E-b/c 已在客户端实机正/反例验证**（协议 v0.4.0-e6，含 E6 字段写闸门/备份回灌/冗余触发）；
 > **ext2/ext3 补丁集已实机收敛到 5 类/11 方法最小集**（mixin 剥离通道关闭，Entity 184,202 B）。
-> **下一轮路线**：分发形态（E6 env premain 工程化）→ M-E-b（结构/事件不变量）→
-> **A1–A3 native 攻击面复刻（双通道）**。详见交接文档 §13/§14。
+> **2.6.3 当前路线**：把第三档 `AdmissionHold` 接进 native CFLH、把 P4 判定层挂到真实 hook；
+> 详见 [`docs/handover-2.6.3.md`](../docs/handover-2.6.3.md) §6/§9。旧 A1–A3 路线见归档交接
+> [`docs/archive/handover-jvmti-native-2026-12-11.md`](../docs/archive/handover-jvmti-native-2026-12-11.md)。
 
 三个目录，对应"送进去 / 进去后观测与改写 / 改什么"：
 

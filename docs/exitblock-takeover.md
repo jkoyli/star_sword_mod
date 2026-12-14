@@ -1,6 +1,8 @@
 # exitblock：接管 vs 放行（关停语义）
 
-> 适用：`exitblock=block`（默认档仍是 `scan`，零改写）。本文只描述**关窗/退出路径**；
+> 适用版本：2.3.30 起（2.6.3 核对） · 最后核对：2026-12-14
+>
+> 适用：`exitblock=block`（默认档是 `log`：记录后照常执行；`scan` 为只读可选档）。本文只描述**关窗/退出路径**；
 > 业务代码里的 `System.exit` / `Runtime.halt` 行为不变。
 > 相关代码：`client/ExitBlockTakeover.java`、`agent/AgentHooks.onHalt`、`agent/ExitBlockTransformer`。
 

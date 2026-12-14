@@ -1,7 +1,7 @@
 # 从 `stardome_seal-source/stardome-editor` 借鉴了什么
 
 > **已归档（2026-12-11）**：这是 2026-12-06 的借鉴取舍记录，保留作决策存证。文中两处已被后续推翻：
-> ①“本项目不做 JVMTI”——2026-12-09 起主线已自研 JVMTI + native（见 [`../handover-jvmti-native.md`](../handover-jvmti-native.md)）；
+> ①“本项目不做 JVMTI”——2026-12-09 起主线已自研 JVMTI + native（见 [`handover-jvmti-native-2026-12-11.md`](handover-jvmti-native-2026-12-11.md)）；
 > ②“6 条 / 6 个开关”——开关已增至 **35 项**（以 `MechanicRegistry` 为准）。归档时已删去空节并就地标注。
 
 本轮重构的参照物是隔壁项目的独立 Swing 配置编辑器。原则：**只借结构与协议，不借美术，也不借

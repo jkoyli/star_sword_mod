@@ -1,7 +1,7 @@
 # 工作区导览（workspace map）
 
-> 更新：2026-12-11。这份文件只回答三件事：**每个目录是什么 / 哪些能放心删 / 发布包怎么出**。
-> 源码与设计说明仍以 [`README.md`](../README.md)、[`docs/handover-jvmti-native.md`](handover-jvmti-native.md) 为准。
+> 更新：2026-12-14。这份文件只回答三件事：**每个目录是什么 / 哪些能放心删 / 发布包怎么出**。
+> 源码与设计说明仍以 [`../README.md`](../README.md)、[`handover-2.6.3.md`](handover-2.6.3.md) 为准。
 
 ## 1. 顶层结构
 
@@ -43,20 +43,23 @@
 - `dist/` —— 发布产物；git 里只有这几个 jar，删掉就得重新构建 + 重新发版。
 - `gradle/local-maven/` —— `maven.neoforged.net` 不通时的离线依赖，删了要联网才能再构建。
 - `_research/` —— 只有本机这一份，**不在 git 里**，删了找不回。
-- `docs/` —— 交接与设计记录，尤其 `docs/handover-jvmti-native.md`。
+- `docs/` —— 交接与设计记录，尤其 `docs/handover-2.6.3.md`；历史交接在 `docs/archive/`。
 
 ## 4. 构建与发包
 
 ```powershell
+# 编译（离线；必须带这三个参数，否则会去 maven.neoforged.net 解析 neoform-runtime）
+.\gradlew.bat compileJava jar reobfJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+
 # 开发包（小写 .jar）：build/libs/star_sword_mod-<ver>.jar
 .\build.ps1 clean build
-.\build.ps1 --offline build          # 依赖已缓存时，几秒完成
 
 # 发布包（大写 .JAR + 内嵌 DLL + sha256 记录）
-.\gradlew distJar -PssNativeLib=native\starsword_jvmti\build-e6\starsword_jvmti.dll
+.\gradlew.bat distJar "-PssNativeLib=native\starsword_jvmti\build-260\starsword_jvmti.dll" `
+  -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
 ```
 
-- 版本号只改 `gradle.properties` 的 `mod_version`（当前 `2.3.30`）。
+- 版本号只改 `gradle.properties` 的 `mod_version`（当前 `2.6.3`）。
 - `distJar` 默认**要求 jar 内确实有 DLL**；确需无 DLL 的调试包时加 `-PssAllowNoNative=1`。
 - 必须用 **JDK 17**：`build.ps1` 会自动探测并设置 `JAVA_HOME`，也可用环境变量 `STAR_SWORD_JDK17` 指定。
   仓库默认**不写死** `org.gradle.java.home`（保持可移植）；直接调用 `gradlew` 时请先设置 `JAVA_HOME`，
@@ -66,18 +69,19 @@
 **发版（正式下载走 GitHub Releases）**：改版本号 → 构建 `distJar` → 提交 → 打标签并推送：
 
 ```powershell
-git tag v2.3.30
-git push origin v2.3.30
+git tag v2.6.3
+git push origin v2.6.3
 ```
 
 `.github/workflows/release.yml` 会被 `v*` 标签触发，自动创建 GitHub Release 并上传
 `dist/star_sword_mod-*.JAR` 与 `.sha256`。下载页：<https://github.com/jkoyli/star_sword_mod/releases>。
 
-## 5. 版本与产物现状（2026-12-11）
+## 5. 版本与产物现状（2026-12-14）
 
-- `gradle.properties`：`mod_version=2.3.30`。
-- `dist/`：`2.3.27`、`2.3.28`、`2.3.30.JAR`（+ `2.3.30.sha256`）。
-- `build/libs/`：整理后只保留 `star_sword_mod-2.3.30.jar`；历史开发包已清掉（需要旧版请从 `dist/` 取）。
+- `gradle.properties`：`mod_version=2.6.3`。
+- `dist/`：保留 2.3.27 起的发布包；当前版 `star_sword_mod-2.6.3.JAR` + `.sha256`
+  （2.6.0 已撤回，`dist/star_sword_mod-2.6.0.JAR` 仅作历史残留，勿分发）。
+- `build/libs/`：当前保留 2.3.30–2.6.3 的开发包（小写 `.jar`），与 `dist/` 的大写 `.JAR` 不要互相改名。
 
 ## 6. 文档索引
 
@@ -85,7 +89,8 @@ git push origin v2.3.30
 
 | 文档 | 用途 |
 | --- | --- |
-| [`handover-jvmti-native.md`](handover-jvmti-native.md) | **当前主线交接入口**（JVMTI/native、防御线 §0.2、下一步） |
+| [`handover-2.6.3.md`](handover-2.6.3.md) | **当前主线交接入口**（现状、构建验收、坑、缺口、下一步） |
+| [`archive/handover-jvmti-native-2026-12-11.md`](archive/handover-jvmti-native-2026-12-11.md) | 2.3.30 的 JVMTI/native 旧交接（只读存证） |
 | [`attack-handover.md`](attack-handover.md) | 攻击侧（断根/移除）交接与代码地图 |
 | [`defense-worklog.md`](defense-worklog.md) | 防御侧工作日志（§18/§19 对应 2.3.30） |
 | [`jvmti-native.md`](jvmti-native.md) | JVMTI + native 通道架构与运行手册 |
@@ -113,3 +118,15 @@ git push origin v2.3.30
 **文档整理（同日第二批）**：`docs/` 重建索引（`docs/README.md` + `archive/README.md`），
 4 份历史交接/评审/借鉴记录移入 `docs/archive/`，11 份现行文档就地更新过时结论（见各文档头部
 「适用版本 / 最后核对」）。
+
+## 8. 整理记录（2026-12-14，2.6.3 文档整理）
+
+- 归档：2.3.30 的旧交接 `handover-jvmti-native.md` → `archive/handover-jvmti-native-2026-12-11.md`；
+  文首加「已归档 + 当前指向」，归档内失效相对链接就地修正。
+- 入口：`docs/README.md` 重建，当前入口改为 `handover-2.6.3.md`；补入 `learn.md`、`echoes-adopted.md`、
+  `startup-integrity.md`、`watchdog.md` 等遗漏条目，状态列区分「当前 / 参考」。
+- 主文档：根 `README.md` 的安装/编辑器示例版本改为 2.6.3，`distJar` 改用 `build-260`，
+  「当前主线交接」与自测入口改指 `handover-2.6.3.md`，并澄清「重启即复位」不含管理员配置/状态文件。
+- 现行文档：更新过时头部版本、2.3.30 的产物/链接、假死屏与机制面板的控制面口径；
+  2.3.30 基线的 `jvmti-native.md` 明确版本口径并更新 build-260 / selfcheck 数字。
+- 自检：文档相对链接、旧交接路径引用、`2.5.1` / `build-250` 残留。

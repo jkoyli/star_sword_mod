@@ -1,6 +1,6 @@
-# 策略与开关总表（2.6.0）
+# 策略与开关总表（2.6.3）
 
-> 适用版本：**2.6.0** · 默认姿态：**coexist（只记录，不主动清除）** · 最后核对：2026-12-14
+> 适用版本：**2.6.3**（2.6.0 引入） · 默认姿态：**coexist（只记录，不主动清除）** · 最后核对：2026-12-14
 >
 > 本文的开关表由 `PolicyCatalog.markdownTable()` 生成；**代码里的唯一映射源**是
 > `src/main/java/cn/autoforged/star_sword_mod_1785589476/policy/PolicyCatalog.java`。
@@ -286,7 +286,7 @@ updatedAt<TAB>...
 - 所有处置只改内存字节，**不修改/不加锁/不改名对手 jar**；FreshLoader 从 jar 重载是读操作，
   我们只接受“重启恢复”的边界。
 
-## 6. 双击策略编辑器（2.5.1）
+## 6. 双击策略编辑器（2.5.1 起）
 
 发布 jar 的 manifest 带：
 
@@ -297,11 +297,11 @@ Main-Class: cn.autoforged.star_sword_mod_1785589476.policyeditor.PolicyEditorMai
 三种入口（**推荐第 3 种**）：
 
 ```powershell
-# 1) 双击 dist\star_sword_mod-2.5.1.JAR —— 不推荐：
+# 1) 双击 dist\star_sword_mod-2.6.3.JAR —— 不推荐：
 #    Windows 的 .jar 关联常指向 Java 8 的 javaw，会报 "A Java Exception has occurred"
 #    （UnsupportedClassVersionError：class file 61 vs 52）
 # 2) 命令行指定游戏目录（用 JDK 17 的 javaw）
-javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
+javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 # 3) 包装脚本（自动找 dist 或 build/libs + 自动找 JDK 17 + --self-test 预检）
 dist\policy-editor.cmd C:\mcv\server
 ```

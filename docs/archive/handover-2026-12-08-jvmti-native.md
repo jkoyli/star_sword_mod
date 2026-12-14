@@ -1,7 +1,7 @@
 # 交接文档已迁移（2026-12-09 整理，2026-12-11 归档）
 
 > 本文件是旧路径 `docs/handover-2026-12-08-jvmti-native.md` 的存根，已随 2026-12-11 文档整理移入 `docs/archive/`。
-> **当前入口**：[`../handover-jvmti-native.md`](../handover-jvmti-native.md)；架构手册：[`../jvmti-native.md`](../jvmti-native.md)；
+> **当前入口**：[`handover-jvmti-native-2026-12-11.md`](handover-jvmti-native-2026-12-11.md)；架构手册：[`../jvmti-native.md`](../jvmti-native.md)；
 > 三件套总览：[`../../native/README.md`](../../native/README.md)。
 
 旧文的部分章节（§8.x / §13.x）只在**归档全文**中保留。外部笔记引用旧路径时，按下表找位置：

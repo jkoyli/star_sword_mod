@@ -1,6 +1,6 @@
 # 启动时序与“一劳永逸”
 
-> 适用版本：**2.5.0** · 最后核对：2026-12-14 · 默认姿态：**coexist（只记录）**
+> 适用版本：**2.6.3**（基线 2.5.0） · 最后核对：2026-12-14 · 默认姿态：**coexist（只记录）**
 >
 > 目标：**每次启动，在对手第一行代码执行前让它不存在。**
 > 这不是“附加得更快”，而是把进场时机、跨重启状态、整组打空、链尾保证四件事同时做到。
@@ -94,7 +94,7 @@ powershell -ExecutionPolicy Bypass -File tools\supervisor\check-premain.ps1 -Gam
 /starsword agent status     # 看 order.premain / policy / pluginsSeen / 四态
 
 # 编辑器
-javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
+javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 ```
 
 相关文档：[策略与开关总表](policy.md)、[JVMTI native](jvmti-native.md)、

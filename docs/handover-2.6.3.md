@@ -1,7 +1,8 @@
 # 交接 · 2.6.3（2026-12-14）
 
 > 给下一位接手者：先读 `README.md` 的「定位与权限」与本文 §5，再动代码。
-> 当前 HEAD = `63393a7`，工作树干净，本地 = `origin/main`（0/0）。
+> 代码基线为提交 `63393a7`；当前 HEAD 与工作树状态以 `git log -1` / `git status` 为准
+> （2026-12-14 文档整理提交叠加在其上）。
 
 ## 1. 一句话定位
 
@@ -65,7 +66,8 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **P5 控制面**：native 权威 `mechanic.state.tsv`（200 ms 热加载），三入口同写。
 - **P6 六页编辑器**：`dist/policy-editor.cmd` 启动（**不要双击 .jar**，见下）；纯 JDK Swing。
 - **P7 文档**：`docs/learn.md`、`docs/echoes-adopted.md`、`docs/policy.md`、`docs/boot-timing.md`、
-  `docs/health-defense.md`、`docs/watchdog.md`。
+  `docs/health-defense.md`、`docs/watchdog.md`；2026-12-14 完成文档整理（旧交接归档、主文档与现行
+  docs 的版本/链接/边界表述校正），索引见 [`docs/README.md`](README.md)。
 
 ## 5. 必须知道的 5 个坑（都踩过）
 
@@ -92,8 +94,8 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 | 真机未验 | 假死屏真实时序、第三档真机、编辑器双击、新 DLL attach | 真机清单在 `dist/README.md` 的「已知未验证」 |
 | V1 不可还原 | 已 hollow 的类进程内无法恢复（只能重启） | 已在文档/UI/日志写明；不要"修"它 |
 | 席位对抗（V4/F2）是消耗战 | 对手 5 s 补回，我们退避 5s→15s→60s | 保持 `contested` 状态诚实，不要显示成功 |
-| 文档里"旧边界"残留 | 例如"只改内存"一句在早期文档可能还在 | 搜索 `不改/不加锁` 清理 |
-| `mods/star_sword_mod-2.6.0.JAR` 残留 | 2.6.0 已被撤回，本地文件被某进程占用删不掉 | 关占用进程后删除，勿再分发 |
+| ~~文档里"旧边界"残留~~ | 2026-12-14 已清理主文档与现行 docs 的旧措辞/版本/链接 | 见 [`workspace-map.md` §8](workspace-map.md) |
+| ~~`mods/star_sword_mod-2.6.0.JAR` 残留~~ | 2026-12-14 复核：本地 `mods/` 下已不存在；`dist/star_sword_mod-2.6.0.JAR` 仅作历史残留 | 勿再分发 2.6.0 |
 
 ## 7. 参考研究（不要重新发明）
 

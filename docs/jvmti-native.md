@@ -1,6 +1,13 @@
 # JVMTI + native 通道：架构与运行手册（M0–M5 + M-E-a/b/c + E6-A/B，通用工具）
 
-> 适用版本：2.3.30 · 最后核对：2026-12-11
+> 适用版本：**2.6.3**（底层通道基线 2.3.30） · 最后核对：2026-12-14
+>
+> **版本口径**：底层通道架构与契约仍然有效；表格里的历史自测项数、内嵌 DLL 大小与“当前版本”示例
+> 多为 2.3.30 基线，已按 2.6.3 更新关键产物与 selfcheck 数字。2.6.3 的当前状态（dist 2.6.3 /
+> `build-260` DLL / P1–P6）以 [`handover-2.6.3.md`](handover-2.6.3.md) 与根 [`README.md`](../README.md)
+> 为准；2.4–2.6 新增的 dispatch、第三档准入制、拦截面、控制面不在本文范围。
+> 文中出现的“交接 §…”均指 2.3.30 的归档交接
+> [`archive/handover-jvmti-native-2026-12-11.md`](archive/handover-jvmti-native-2026-12-11.md)。
 
 > 定位：把 [`_research/01-调研/03-注入技术/JVMTI与native路线.md`](../_research/01-调研/03-注入技术/JVMTI与native路线.md)
 > 的方向落成**可执行、与具体模组无关**的工程：attach 器 / 原生 agent / 补丁指纹三件套。
@@ -76,8 +83,8 @@
 | --- | --- | --- |
 | `tools/jvmti-attach` | ✅ 编译 + **145 项自测**（dummy JVM attach / 无 marker 立即注入 / 标记等待 / **`--marker-optional`/`--marker-wait` 超时仍注入** / PID 跟随 / `--once` / 加载失败 / java 回退 / **`--watch` died→7、alive→0** / **`--supervise` 监护换 PID 重附、giveup→8** / 退出码 / 真实 DLL 走 `mode=path`） | 同（进程外 attach） |
 | `native/patch` | ✅ 编译 + **1935 项自测**（纯合成类：spec/patch/verify/javap/URLClassLoader 真加载/版本锁/拒绝用例；kind 支持 `boolean/int/void/null/identity`；不依赖任何第三方 jar） | 同 |
-| `native/starsword_jvmti` | ✅ **GCC16 构建 DLL 成功**（213,445 B，`build-e6`，协议 `0.4.0-e6`）；✅ 普通 JDK17 测试 JVM 真实 attach：`M0` 19 项 + `M2` 40 项 + `DUMP` 24 项 + `CHECK` 11 项 + **`JNIOPS` 66 项** + **`WATCHDOG` 92 项** + **`M-E verify` 77 项** + **`M-E invariant` 153 项**全过；selfcheck **548 项**；E6 `fieldwatch` 14 项 + `ticktrigger` 9 项 | 客户端 C7 已验证；换对手版本需回归 hook 顺序与稳定性 |
-| E6 字段写闸门/备份/冗余触发 | ✅ `build-e6` DLL（协议 `0.4.0-e6`）：`run-fieldwatch-selftest.ps1` **14 项** + `run-ticktrigger-selftest.ps1` **9 项**（`-agentpath` 直启） | 真机待验（配置见 defense-worklog §18/§19、交接 §0.1） |
+| `native/starsword_jvmti` | ✅ **GCC16 构建 DLL 成功**（440,677 B，`build-260`，协议 `0.5.0-snap`）；✅ 普通 JDK17 测试 JVM 真实 attach：`M0` 19 项 + `M2` 40 项 + `DUMP` 24 项 + `CHECK` 11 项 + **`JNIOPS` 66 项** + **`WATCHDOG` 92 项** + **`M-E verify` 77 项** + **`M-E invariant` 153 项**全过；selfcheck **636 项**；E6 `fieldwatch` 14 项 + `ticktrigger` 9 项 | 客户端 C7 已验证；换对手版本需回归 hook 顺序与稳定性 |
+| E6 字段写闸门/备份/冗余触发 | ✅ `build-260` DLL（协议 `0.5.0-snap`，含 E6）：`run-fieldwatch-selftest.ps1` **14 项** + `run-ticktrigger-selftest.ps1` **9 项**（`-agentpath` 直启） | 真机待验（配置见 defense-worklog §18/§19、[`archive/handover-jvmti-native-2026-12-11.md`](archive/handover-jvmti-native-2026-12-11.md) §0.1） |
 | E5 客户端存在性兜底（Java 侧） | ✅ `tools/E5ClientPresenceTest.java` **19 项**（纯 JDK） | 真机待验（交接 §0.1） |
 
 **真实联调（本机、不依赖游戏/任何模组）**：
@@ -122,7 +129,7 @@ retransform 路径按指纹**安全拒绝**（见 §4.1-7）；篡改 manifest o
 
 ### 5.0 真机验证（Forge 服务端，2026-12-08 已通过）
 
-在 `<test-env-dir>` 的专用 Forge 47.4.29 / MC 1.20.1 服务端上实测（**2026-12-08 历史记录**；当时用 `star_sword_mod-2.3.28.jar` + 本机构建的 DLL，当前版本示例为 2.3.30）：
+在 `<test-env-dir>` 的专用 Forge 47.4.29 / MC 1.20.1 服务端上实测（**2026-12-08 历史记录**；当时用 `star_sword_mod-2.3.28.jar` + 本机构建的 DLL；当前版本以 `gradle.properties` 为准，本文基线为 2.3.30）：
 mod 侧自动走 native 通道（`通道选择 request=NATIVE` → helper exit=0 → `方法层通道 UNKNOWN -> NATIVE`），
 原生日志出现 `agent.getenv ok=1` / `caps.result`（classHook/retransform/redefine/getBytecodes 全 ok）/
 `agent.ready` / `classes.summary total=33677` / 真实 MC 类的 `hook.callback`；RCON
@@ -154,7 +161,7 @@ mod 侧自动走 native 通道（`通道选择 request=NATIVE` → helper exit=0
 ```powershell
 cmd /c tools\jvmti-attach\build.cmd                                                        # ATTACH SELFTEST OK（145 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1              # PATCH SELFTEST OK（1935 项）
-powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1   # SS_JYMTI SELFCHECK OK（548 项）
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1   # SS_JYMTI SELFCHECK OK（636 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m0-selftest.ps1  # M0（19 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m2-selftest.ps1  # M2（40 项）
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-dump-selftest.ps1 # DUMP（24 项）
@@ -175,9 +182,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selft
 # 环境入口（说明）：<toolchain-src>\README.md
 # 真正的工具链：%LOCALAPPDATA%\native-toolchain（GCC16/Ninja/CMake，免安装）
 powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1" ^
-  -BuildDir "<repo>\native\starsword_jvmti\build-snap"
-# 产物（真机验收/取证用这份）：native\starsword_jvmti\build-snap\starsword_jvmti.dll
-#       （本机实测 213,445 B / sha256 f1a0d27d...2b04（0.4.0-e6，含 M-E-c + E6-A/B）；导出 Agent_OnLoad/Agent_OnAttach/JNI_OnLoad）
+  -BuildDir "<repo>\native\starsword_jvmti\build-260"
+# 产物（真机验收/取证用这份）：native\starsword_jvmti\build-260\starsword_jvmti.dll
+#       （2.6.3 实测 440,677 B / sha256 34322798...5617f（0.5.0-snap，含 M-E-c + E6-A/B）；导出 Agent_OnLoad/Agent_OnAttach/JNI_OnLoad）
 #       注：工具链 out 里的旧版 DLL 已被本产物取代；每次重链接 sha 会变（PE 时间戳），功能看行为/自测
 # build-win.ps1 是 MSVC-only（找不到 cl.exe 会 exit 2）；本机用上面的 MinGW 脚本。
 # build-linux.sh 走 gcc/clang（Linux）。
@@ -359,8 +366,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\native-toolc
    > java 路线彻底失去自愈。需要显式关闭修复时仍可传 `-Watchdog 0`（探针也不再启动）。
    > 判据是纯函数 `WatchdogGate.repairGate`，离线覆盖见 `tools/WatchdogGateTest.java`。
    >
-   > **`jvmti.snapshot` 只有 `build-snap`（`0.5.0-snap`）库才有**；`dist` 内嵌的
-   > `0.4.0-e6` 是更早的产物（不含快照代码），用它时不要断言 snapshot 行。
+   > **`jvmti.snapshot` 需要 `0.5.0-snap` 库（例如 `build-260`）**；2.6.3 的 `dist` 已内嵌
+   > `build-260`，可用。更早的 `0.4.0-e6`（2.3.30 基线）不含快照代码，用它时不要断言 snapshot 行。
 
 3. **重启并确认**：运行 `/starsword agent status`，应看到
    - `进场方式: STARTUP_AGENTPATH`（或 `STARTUP_JAVAAGENT`）；
@@ -473,7 +480,7 @@ dumpdir=<gameDir>/logs/contract-dump,applydump=1,applydumppoll=250,dumpclasses=n
 | `helper/AgentStatus` | 新增**通道维度** `Channel = UNKNOWN/NONE/JAVA/NATIVE`（含库名/失败原因）+ 状态 `NATIVE_ACTIVE`（native 通道下不按 Java 钩子计数误判降级） |
 | `/starsword agent status` | 首行输出 `方法层通道: NATIVE（starsword_jvmti.dll）` 与 `方法层防御状态: NATIVE_ACTIVE`；`/starsword scope` 同步显示通道 |
 
-**默认行为**：2.3.30 的 dist 已内嵌 DLL（`starsword/native/win-x64/starsword_jvmti.dll`），premain/`nativeattach` 会从 mods jar 自提取；仍可用 `-Dstar_sword.native.lib` / `-Dstar_sword.native.dir`（或 config 同名 key）覆盖。
+**默认行为**：2.3.30 起 dist 已内嵌 DLL（`starsword/native/win-x64/starsword_jvmti.dll`），premain/`nativeattach` 会从 mods jar 自提取；仍可用 `-Dstar_sword.native.lib` / `-Dstar_sword.native.dir`（或 config 同名 key）覆盖。
 `auto` 找不到库或提取失败时仍只走 java agent（`channel=java`）；`channel=native` 时失败不回退，便于排查。
 
 **离线回归（不启动游戏）**：
@@ -601,7 +608,7 @@ native 侧在 **`GetEnv` 成功后、注册任何回调之前** `memcpy` 整张�
 
 ## 9. 相关文档
 
-- **交接文档（当前版，下一会话从这里开始）**：[`handover-jvmti-native.md`](handover-jvmti-native.md)（历史全文：`archive/handover-jvmti-native-full-2026-12-09.md`）
+- **当前交接文档（下一会话从这里开始）**：[`handover-2.6.3.md`](handover-2.6.3.md)（2.3.30 旧交接已归档：[`archive/handover-jvmti-native-2026-12-11.md`](archive/handover-jvmti-native-2026-12-11.md)；历史全文：`archive/handover-jvmti-native-full-2026-12-09.md`）
 - 方向：[`JVMTI与native路线.md`](../_research/01-调研/03-注入技术/JVMTI与native路线.md)（研究/证据档案）
 - 目标档案：[`_research/00-模组目标.md`](../_research/00-模组目标.md) §7
 - 交付入口与三件套说明：[`native/README.md`](../native/README.md)

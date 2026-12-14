@@ -33,7 +33,7 @@
 1. Minecraft 1.20.1 + Forge 47.x；
 2. 把 jar 放进 `mods/`（客户端与服务端都要装；单人游戏装客户端即可）；
 3. 断根相关指令/开关见 [`docs/sever-commands.md`](../docs/sever-commands.md)；
-4. 同一份 jar 可双击打开**策略编辑器**（需要 JDK 17 + `javaw`；也可 `javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir <dir>`）。
+4. 同一份 jar 可双击打开**策略编辑器**（需要 JDK 17 + `javaw`；也可 `javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir <dir>`）。
    编辑器只读写 `config/star_sword/*`，不碰 `mods/*.jar`；策略/开关表见 [`docs/policy.md`](../docs/policy.md)。
 
 ## 管理员处置（dispatch，2.4.0）
@@ -78,7 +78,7 @@
 - 本目录只放发布用构建产物，源码构建见仓库根 [`README.md`](../README.md)。
 - 每个版本的 SHA-256 以本表为准；校验命令（PowerShell）：
   `Get-FileHash -Algorithm SHA256 .\star_sword_mod-2.6.3.JAR`
-- `star_sword_mod-2.5.1.sha256` 是机器可读记录
-  （jar 大小 / jar sha / 内嵌 DLL sha），与上表冲突时以该文件为准。
+- 各版本的 `.sha256` 是机器可读记录（jar 大小 / jar sha / 内嵌 DLL sha），
+  与上表冲突时以对应版本的文件为准（当前版为 `star_sword_mod-2.6.3.sha256`）。
 - 目录结构、可再生成文件、清理命令见 [`docs/workspace-map.md`](../docs/workspace-map.md)。
 
