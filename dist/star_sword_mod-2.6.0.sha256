@@ -1,9 +1,0 @@
-﻿# star_sword 分发产物记录（2.6.0 离线打包）
-version      = 2.6.0
-jar          = star_sword_mod-2.6.0.JAR
-size         = 3434213
-sha256       = 39932eb340d6099a4fd7eb788a7cdd672ba72356c6b9de27fe5864b69cb4059e
-native       = starsword/native/win-x64/starsword_jvmti.dll
-nativeSize   = 440677
-nativeSha256 = 34322798e57815f787f7d77c4f199f219489b853d563679cfce97b3e3995617f
-builtAt      = 2026-12-14T13:00:00+08:00
