@@ -15,8 +15,8 @@
 | 项 | 值 |
 | --- | --- |
 | 版本 | `2.6.3`（`gradle.properties`） |
-| 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,602,270 B（2026-12-14 23:11 原地重打，含启动参数修复） |
-| SHA-256 | `55426ddc63b0db0da03539840b10834cce93b0bba77182122d2d867763a32a0e` |
+| 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,602,032 B（2026-12-14 23:35 原地重打，含启动参数修复 + 危险区自锁修复） |
+| SHA-256 | `e90475cec63e9a9a1c1fe81cab4e767d31478aff4a6ff39bb34c1981afe96d3f` |
 | 内嵌 DLL | 440,677 B · `34322798e57815f787f7d77c4f199f219489b853d563679cfce97b3e3995617f`（`build-260`） |
 | 构建 | 真 `reobfJar`（129 个类带 SRG 引用）；`--self-test` 203/203；`AdmissionTest` 51/51 |
 | tag | **未创建、未推送**（`v*` 会触发 GitHub Release，需人工确认） |
@@ -130,6 +130,12 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   找不到时**不输出 `-agentpath`，只输出 `-javaagent`**，进场标记降为 `STARTUP_JAVAAGENT`。
 - 验证：`--self-test` **203/203**、`PolicyEditorTest` **228/228**、`PolicyCoreTest` **592/592**、
   `AdmissionTest` **51/51**（2026-12-14）。
-- **已原地重建 2.6.3 dist**（同一版本，未打 tag）：`dist/star_sword_mod-2.6.3.JAR`
-  3,602,270 B / sha256 `55426ddc63b0db0da03539840b10834cce93b0bba77182122d2d867763a32a0e`；
+- **危险区在单人开作弊时仍显示“需要管理员权限”**：根因不是 OP，而是编辑准入引用了
+  `CtrlPlane.gateAllows(id)`，该函数返回的是**该开关自己在 native 快照里的当前值**；开关默认关闭时
+  就形成“off 不能变 on”的自锁。已移除编辑路径的这层自锁（客户端 `canEdit`、服务端 `MechanicService.validate`），
+  保留 OP/持剑/限频与 native 执行面判定；`CtrlPlane.gateAllows` 已删除。
+  验证：`--self-test` **203/203**、`PolicyEditorTest` **228/228**、`PolicyCoreTest` **592/592**、
+  `CtrlPlaneTest` **37/37**、`MechanicDangerousTest` **111/111**。
+- **已原地重建 2.6.3 dist**（同一版本，未打 tag；含上述两项修复）：`dist/star_sword_mod-2.6.3.JAR`
+  3,602,032 B / sha256 `e90475cec63e9a9a1c1fe81cab4e767d31478aff4a6ff39bb34c1981afe96d3f`；
   `--self-test` 203/203；内嵌 DLL 仍为 `build-260`（440,677 B / `34322798…`）。
