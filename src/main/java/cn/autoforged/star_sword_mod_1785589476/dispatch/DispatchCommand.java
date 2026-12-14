@@ -58,7 +58,14 @@ public final class DispatchCommand {
                 .then(Commands.literal("pluginguard")
                         .then(Commands.argument("args", StringArgumentType.greedyString())
                                 .executes(context -> pluginguard(context.getSource(),
-                                        StringArgumentType.getString(context, "args")))));
+                                        StringArgumentType.getString(context, "args")))))
+                .then(Commands.literal("admission")
+                        .then(Commands.literal("status")
+                                .executes(context -> admissionStatus(context.getSource())))
+                        .then(Commands.literal("revoke")
+                                .then(Commands.argument("sha", StringArgumentType.word())
+                                        .executes(context -> admissionRevoke(context.getSource(),
+                                                StringArgumentType.getString(context, "sha"))))));
         if (testLoadEnabled()) {
             // 默认不注册：任意 Class.forName + 静态方法反射是测试后门，生产命令面不提供。
             // 只有验收专用服显式 -Dstar_sword.dispatch.testload=true 时才挂上，help 也不显示。
@@ -90,6 +97,8 @@ public final class DispatchCommand {
                 "/starsword dispatch native <status|rereg|panic>",
                 "/starsword dispatch pluginguard <jar-sha|jar-path> [--confirm] [--force] [--keep-clinit]"
                         + "（默认只报告；neutralize 需策略点名 SHA 且 --confirm）",
+                "/starsword dispatch admission status（第三档状态；只读）",
+                "/starsword dispatch admission revoke <sha>（解除 V2–V9/V11；V1 记 v1=irreversible）",
                 "/starsword dispatch status"));
         if (testLoadEnabled()) {
             lines.add("/starsword dispatch loadclass <binary-class> [static-method]"
@@ -435,6 +444,24 @@ public final class DispatchCommand {
             send(source, line);
             return 0;
         }
+    }
+
+    private static int admissionStatus(CommandSourceStack source) {
+        String line = "admission: " + cn.autoforged.star_sword_mod_1785589476.admission
+                .AdmissionRuntime.statusLineGlobal();
+        send(source, line);
+        ModLog.log(ModLog.AGENT, "dispatch.admission.status " + line);
+        return 1;
+    }
+
+    private static int admissionRevoke(CommandSourceStack source, String sha) {
+        boolean ok = cn.autoforged.star_sword_mod_1785589476.admission
+                .AdmissionRuntime.revokeShared(sha);
+        String line = "admission.revoke sha=" + sha + " ok=" + (ok ? 1 : 0)
+                + " v2-v9v11=revoked v1=irreversible";
+        send(source, line);
+        ModLog.log(ModLog.AGENT, "dispatch." + line);
+        return ok ? 1 : 0;
     }
 
     private static String stripFlag(String raw, String flag) {
