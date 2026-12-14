@@ -29,10 +29,11 @@ import java.util.Set;
  *   <li>{@code jvm!GetEnv}（取 JVMTI 环境的入口）</li>
  * </ol>
  *
- * <p><b>本类是纯决策层，不安装任何 hook。</b>未来的 native 桥在 inline hook 的
- * 回调里调用 {@link #decideNative(String, String, String)}：返回的 {@link Decision#allowed()}
- * 为 false 时才真正拒绝（返回错误/跳过原调用）。Java 侧不做任何系统调用，因此
- * “本类存在”不等于“拦截面已武装”——{@link #status()} 固定输出 {@code native=not-installed}。
+ * <p>本类保留纯 Java 决策语义；真实 native hook 由
+ * {@code native/starsword_jvmti/src/ss_guardhooks.c} 安装（10 条注入 API + GetEnv +
+ * Agent_OnAttach）。native 用同一套 E1–E7 判定并写状态文件；
+ * {@link #status()} 在 native 已安装时显示 native 的真实计数与 {@code native=installed}，
+ * 装不上/读不到状态就显示 {@code native=not-installed}。第三档白名单不参与本判定。
  *
  * <h2>调用方身份（E1–E7）</h2>
  * <ul>
@@ -466,18 +467,40 @@ public final class InjectGuard {
 
     // ===================== 状态 =====================
 
-    /** 一行状态；{@code native=not-installed} 明确本类没有安装任何 hook。 */
+    /**
+     * 一行状态；{@code native=installed|not-installed} 明确 native hook 是否真的装上。
+     *
+     * <p>装不上/没有状态文件一律写 {@code not-installed}；native 状态文件存在且
+     * {@code native=installed} 时，计数取自 native（真实拦截面），否则退回 Java 决策层计数。
+     */
     public static String status() {
         GuardSupport.Mode mode = GuardSupport.policyMode("injectguard", GuardSupport.Mode.REPORT);
+        boolean nativeInstalled = "installed".equals(
+                NativeGuardStatus.value("injectguard", "native", "not-installed"));
+        long shownReport = nativeInstalled
+                ? NativeGuardStatus.number("injectguard", "report") : COUNTERS.get("report");
+        long shownDeny = nativeInstalled
+                ? NativeGuardStatus.number("injectguard", "deny") : COUNTERS.get("deny");
+        long shownUnknown = nativeInstalled
+                ? NativeGuardStatus.number("injectguard", "unknown") : COUNTERS.get("unknown");
+        long shownExempt = nativeInstalled
+                ? NativeGuardStatus.number("injectguard", "exempt") : COUNTERS.get("exempt");
+        long shownOutOfScope = nativeInstalled
+                ? NativeGuardStatus.number("injectguard", "outofscope") : COUNTERS.get("outofscope");
+        String hooks = NativeGuardStatus.value("injectguard", "hooks",
+                nativeInstalled ? "12/12" : "0/12");
         return "injectguard mode=" + GuardSupport.modeName(mode)
                 + " points=" + ENTRY_POINT_COUNT
                 + " injectApis=" + INJECTION_APIS.size()
-                + " report=" + COUNTERS.get("report")
-                + " deny=" + COUNTERS.get("deny")
-                + " unknown=" + COUNTERS.get("unknown")
-                + " exempt=" + COUNTERS.get("exempt")
-                + " outofscope=" + COUNTERS.get("outofscope")
-                + " native=not-installed decisionOnly=true coverage=10-inject-api+Agent_OnAttach+GetEnv";
+                + " hooks=" + hooks
+                + " report=" + shownReport
+                + " deny=" + shownDeny
+                + " unknown=" + shownUnknown
+                + " exempt=" + shownExempt
+                + " outofscope=" + shownOutOfScope
+                + " native=" + (nativeInstalled ? "installed" : "not-installed")
+                + " decisionOnly=" + (!nativeInstalled)
+                + " coverage=10-inject-api+Agent_OnAttach+GetEnv";
     }
 
     /** 计数器（测试/状态页用）。 */

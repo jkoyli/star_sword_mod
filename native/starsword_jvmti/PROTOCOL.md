@@ -1722,3 +1722,14 @@ policy.done threadStarted=<0|1> mode=<mode> pluginsSeen=<n>
 - 成功事件：`selfheal.apply seq=.. mode=.. name=.. len=.. baselineSha12=.. applyCount=.. restoreCount=..`。
 - 边界：基线应是运行期 applied 字节；不跨重启；不改文件/版本；不是 MPatch/JCplrMsg 的解决方案。
 - 离线夹具：`selftest/run-selfheal-selftest.ps1`（selfheal-on / chain-refused / selfheal-off）。
+
+## 4.20 P4 Native Hook v1（F1/F5，2026-12-15）
+
+- **F1 JVMTI 47 槽锁**：`ss_guardhooks.c` 把 47 个敏感槽替换为 wrapper；`ss_hook.c` 负责原子写表和失败回滚（不调用会暂停线程的 MinHook API）。模式来自 `policy.state.tsv` 的 `jvmtilock.mode`（restart 项）：`report` 只记录 `jvmtilock.deny ... action=report`；`silent` 返回 `JVMTI_ERROR_NOT_AVAILABLE` 不记录；`error` 返回错误并记录；`off` 不安装锁/已有锁转发停用。我方 native env、我方模块/线程、平台与未知调用 fail-open。
+- **F5 注入 API/Agent_OnAttach/GetEnv**：10 条注入 API 与 `JavaVM!GetEnv` 由 native detour 覆盖（`ss_guardhooks.c`）；`instrument.dll!Agent_OnAttach` 由 attachguard 钩子调用同一 F5 判定。`injectguard` 为 hot（200ms policy 轮询）；默认 `report`。事件：`injectguard.install`、`injectguard.summary`、`injectguard.report`、`injectguard.deny`、`injectguard.unknown`、`injectguard.outofscope`。
+- **attachguard native 覆盖**：新增 `GetProcAddress(...,"Agent_OnAttach")` 钩子；instrument.dll/我方/trust 路径放行，audit 记 `attachguard.native.detect`，block 返回 NULL 并记 `attachguard.native.blocked`；安装结果记 `attachguard.coverage`，状态行 `covers=...` 按实际能力写（不经过 GetProcAddress 的直接调用与启动期 -agentpath 不在覆盖内）。
+- **状态文件**：`<logdir>/guards-native.status`（无需新 option），两行：
+  `jvmtilock: mode=<mode> native=installed|not-installed slots=47 calls=<n> recorded=<n> denied=<n> install=<ok|reason>`
+  `injectguard: mode=<mode> native=installed|not-installed points=12 injectApis=10 hooks=<n>/12 report=<n> deny=<n> unknown=<n> exempt=<n> outofscope=<n> install=<ok|partial>`
+  Java `agent status` 原样读取该文件；读不到就显示 `native=not-installed`。
+- **解耦**：F1/F5 判定与 status 不读取 `AdmissionWhitelist` / `pluginguard.tier` / W1–W3；默认档位不变（`jvmtilock.mode=report`、`injectguard=report`）。离线夹具：`selftest/run-jvmtilock-selftest.ps1`、`selftest/run-injectguard-selftest.ps1`。

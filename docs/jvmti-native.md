@@ -635,12 +635,18 @@ native 侧在 **`GetEnv` 成功后、注册任何回调之前** `memcpy` 整张�
 - 本守卫 hook 的是 `instrument.dll!Agent_OnAttach`，对应**运行期 Java agent jar**
   （`loadAgent` / 运行期 `-javaagent`）。`block` 档的拒绝分支也只作用在这里。
 - **运行期 native 库**（`loadAgentPath` / `loadAgentLibrary`）由 AttachListener 直接对
-  目标 DLL 调 `Agent_OnAttach`，**不经过**这个入口 ⇒ 本守卫记录不到、也拦不住。
-  `tools/jvmti-attach --lib` 在 block 档下仍成功，这是**已知未覆盖**，不是守卫失效。
-- **进程注入**（`WriteProcessMemory` + `CreateRemoteThread` / APC / 映射）完全不经过 JVMTI
-  attach 入口 ⇒ **挡不了**；本仓库不实现注入 API 守卫（设计 §6.4）。
+  目标 DLL 调 `Agent_OnAttach`，不经过 Java agent 的 instrument.dll 入口；P4 Native Hook v1
+  新增 `GetProcAddress(..., "Agent_OnAttach")` 覆盖点（`ss_hook.c`）：audit 记
+  `attachguard.native.detect`、block 返回 NULL 并记 `attachguard.native.blocked`，
+  `instrument.dll`/我方 DLL/trust 路径放行。**不经过 GetProcAddress 的直接调用与启动期
+  `-agentpath/-javaagent` 仍不在覆盖内**；block 下 `tools/jvmti-attach --lib` 载入我方 DLL
+  仍成功（我方豁免）。覆盖点失败时状态写 `covers=java-agent-only;...`，不假装成功。
+- **进程注入**（`WriteProcessMemory` + `CreateRemoteThread` / APC / 映射）：F5 已对 10 条注入 API
+  与 `jvm.dll!GetEnv` 安装真实 native hook（`ss_guardhooks.c`），默认 `injectguard=report` 只记录；
+  `deny` 只拒绝已识别的外来调用方，未知/平台/我方仍 fail-open。默认 report 不是完整阻断，
+  也没有把 block/deny 改为默认。
 - `sskey` 与 native 的 trust 路径匹配都只是"防误伤自己"的凭据/判据，**不是安全边界**：
   同用户可以伪造 key，复制同名 jar 也可以命中路径。SHA 复核在 Java 侧异步做，只告警、
   不回滚放行决定。
-- 状态行必须原样带 `covers=java-agent only; native loadAgentPath/-agentpath NOT covered`；
+- 状态行必须按实际能力写 `covers=`：装了 GetProcAddress 覆盖时为 `java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered`，否则为 `java-agent-only;native-loadAgentPath-not-covered`；
   任何"防 native 注入 / 防注入"的表述都是夸大。

@@ -105,6 +105,15 @@ int ss_jvmti_snapshot_active(void)
     return s_active ? 1 : 0;
 }
 
+void ss_jvmti_snapshot_refresh(jvmtiEnv *env)
+{
+    if (!s_active || env == NULL || *env == NULL) {
+        return;
+    }
+    memcpy(&s_snapshot, *env, sizeof(s_snapshot));
+    s_table_hash = 0ULL;
+}
+
 /*
  * 取快照。注意调用时机：必须在 GetEnv 成功之后、注册任何回调之前。
  * 只有那时表里的 6 个关键槽才是 JVM 的原生指针；之后再取可能已经是对手的 proxy。

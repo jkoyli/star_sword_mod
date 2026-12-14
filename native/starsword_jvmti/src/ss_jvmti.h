@@ -81,6 +81,12 @@ jvmtiError ss_jv_get_version(jvmtiEnv *env, jint *version_ptr);
 void ss_jvmti_tablewatch_check(jvmtiEnv *env);
 
 /*
+ * 刷新私有快照（只用于我方主动安装/还原 F1 47 槽锁之后，避免 tablewatch 把我方
+ * 自己的合法 hook 误报成外来篡改）。不改变只读观测语义；失败/无快照时什么都不做。
+ */
+void ss_jvmti_snapshot_refresh(jvmtiEnv *env);
+
+/*
  * 取证开关（snapshottest=getversion，默认 none）：同一函数内
  * VirtualProtect(RW) -> 保存原指针 -> 把 GetVersionNumber 槽换成返回
  * JVMTI_ERROR_NOT_AVAILABLE 的桩 -> 原 env 调用（期望错误）-> 快照调用（期望成功）

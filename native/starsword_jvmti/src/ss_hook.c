@@ -14,6 +14,7 @@
  *  M1 的"回读校验"放在 Agent_OnAttach / VMInit 之后（见 ss_agent.c）。
  */
 #include "ss_hook.h"
+#include "ss_guardhooks.h"
 #include "ss_baseline.h"
 #include "ss_dump.h"
 #include "ss_hollow.h"
@@ -548,6 +549,9 @@ typedef struct ss_attachguard_state {
     unsigned long wait_elapsed_ms;
     char key[SS_ATTACHGUARD_KEY_LEN];      /* 本进程的期望 sskey（可能为空） */
     char unavailable[SS_ATTACHGUARD_REASON_LEN]; /* 未武装/降级原因（ok 时为空） */
+    int getproc_attempted;                 /* 1 = 已尝试安装 native Agent_OnAttach 解析覆盖 */
+    int getproc_installed;                 /* 1 = GetProcAddress hook 已装上 */
+    ss_hook_site getproc_site;             /* GetProcAddress hook 状态（ss_hook.c 内） */
 } ss_attachguard_state;
 
 static ss_attachguard_state s_attachguard;
@@ -1597,7 +1601,7 @@ int ss_attachguard_write_status(void)
         return -1;
     }
     fprintf(fp, "mode=%s request=%s armed=%d reason=%s target=%s patch=atomic8 module=%s "
-            "trust=%d trustfile=%s panic=%d selfcheck=%s ready=%s\n",
+            "trust=%d trustfile=%s panic=%d selfcheck=%s ready=%s covers=%s\n",
             ss_attachguard_mode_name_of(mode),
             ss_attachguard_mode_name_of(s_attachguard.requested_mode),
             s_attachguard_armed ? 1 : 0,
@@ -1608,7 +1612,10 @@ int ss_attachguard_write_status(void)
             s_attachguard.trust_file[0] != '\0' ? s_attachguard.trust_file : "<none>",
             s_attachguard.panic ? 1 : 0,
             s_attachguard_armed ? "ok" : (s_attachguard.unavailable[0] != '\0' ? "not-armed" : "unknown"),
-            s_attachguard.ready_pending ? "pending" : "applied");
+            s_attachguard.ready_pending ? "pending" : "applied",
+            s_attachguard.getproc_installed
+                ? "java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered"
+                : "java-agent-only;native-loadAgentPath-not-covered");
     fclose(fp);
     return 0;
 }
@@ -1661,6 +1668,158 @@ static jint ss_attachguard_call_original(JavaVM *vm, char *options, void *reserv
     return fn(vm, options, reserved);
 }
 
+/* ---- native attach 覆盖：GetProcAddress(..., "Agent_OnAttach") 检测/阻止 ----
+ * 现有 instrument.dll!Agent_OnAttach 只覆盖 Java agent；native loadAgentPath /
+ * loadAgentLibrary 与 JNA 直接调第三方 DLL 的 Agent_OnAttach 都不经过它。
+ * 这里在"解析 Agent_OnAttach 导出"的位置加一个覆盖点：
+ *   - instrument.dll / 我方 DLL / trust 路径：放行（Java agent 仍由原 hook 判定）；
+ *   - block 档：返回 NULL（解析失败 = 该 native agent 起不来），记 attachguard.native.blocked；
+ *   - audit/log：只记 attachguard.native.detect，放行；
+ *   - 不使用 Agent_OnAttach 对称解析的其它直接调用方式仍不在覆盖内（状态 covers= 写明）。
+ */
+typedef FARPROC(WINAPI *ss_getproc_fn)(HMODULE, LPCSTR);
+
+static int ss_attachguard_trust_path_hit(const char *path)
+{
+    char normalized[SS_MAX_PATH];
+    int i = 0;
+
+    if (!s_attachguard.trust_available) {
+        return 0;
+    }
+    if (!ss_attachguard_normalize_path(path, normalized, sizeof(normalized))) {
+        return 0;
+    }
+    for (i = 0; i < s_attachguard.trust_entries; i++) {
+        if (strcmp(normalized, s_attachguard_trust_paths[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ss_attachguard_hmodule_path(HMODULE mod, char *out, size_t out_size)
+{
+    wchar_t wpath[SS_MAX_PATH];
+    DWORD n = 0;
+
+    if (out == NULL || out_size == 0u) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (mod == NULL) {
+        return 0;
+    }
+    n = GetModuleFileNameW(mod, wpath, (DWORD)(sizeof(wpath) / sizeof(wpath[0])));
+    if (n == 0 || n >= (DWORD)(sizeof(wpath) / sizeof(wpath[0]))) {
+        return 0;
+    }
+    if (WideCharToMultiByte(CP_UTF8, 0, wpath, (int)n, out, (int)out_size, NULL, NULL) <= 0) {
+        return 0;
+    }
+    out[out_size - 1] = '\0';
+    return 1;
+}
+
+static int ss_attachguard_self_module_path(const char *path)
+{
+    char lower[SS_MAX_PATH];
+    char self_path[SS_MAX_PATH];
+    HMODULE self_mod = NULL;
+    char self_lower[SS_MAX_PATH];
+
+    if (path == NULL || path[0] == '\0') {
+        return 0;
+    }
+    ss_strlcpy(lower, path, sizeof(lower));
+    for (char *p = lower; *p != '\0'; p++) {
+        if (*p >= 'A' && *p <= 'Z') {
+            *p = (char)(*p + ('a' - 'A'));
+        }
+    }
+    if (strstr(lower, "starsword_jvmti") != NULL || strstr(lower, "star_sword") != NULL) {
+        return 1;
+    }
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)(const void *)&ss_attachguard_arm, &self_mod)
+        && ss_attachguard_hmodule_path(self_mod, self_path, sizeof(self_path))) {
+        ss_strlcpy(self_lower, self_path, sizeof(self_lower));
+        for (char *p = self_lower; *p != '\0'; p++) {
+            if (*p >= 'A' && *p <= 'Z') {
+                *p = (char)(*p + ('a' - 'A'));
+            }
+        }
+        if (strcmp(lower, self_lower) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ss_attachguard_is_instrument_module(HMODULE mod, const char *path)
+{
+    HMODULE inst = GetModuleHandleA(SS_ATTACHGUARD_MODULE);
+
+    if (mod != NULL && inst != NULL && mod == inst) {
+        return 1;
+    }
+    if (path != NULL) {
+        const char *base = strrchr(path, '\\');
+        const char *slash = strrchr(path, '/');
+        const char *b = base;
+        if (slash != NULL && (b == NULL || slash > b)) {
+            b = slash;
+        }
+        b = (b == NULL) ? path : b + 1;
+        if (ss_attachguard_contains_ci(b, "instrument.dll")) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static FARPROC WINAPI ss_attachguard_getproc_detour(HMODULE mod, LPCSTR name)
+{
+    char path[SS_MAX_PATH];
+    char normalized[SS_MAX_PATH];
+    ss_getproc_fn original = (ss_getproc_fn)s_attachguard.getproc_site.trampoline;
+    int self = 0;
+    int instrument = 0;
+
+    if (name == NULL || strcmp(name, "Agent_OnAttach") != 0) {
+        return original == NULL ? NULL : original(mod, name);
+    }
+    path[0] = '\0';
+    (void)ss_attachguard_hmodule_path(mod, path, sizeof(path));
+    self = ss_attachguard_self_module_path(path);
+    instrument = ss_attachguard_is_instrument_module(mod, path);
+    if (!ss_attachguard_normalize_path(path, normalized, sizeof(normalized))) {
+        normalized[0] = '\0';
+    }
+    if (self || instrument) {
+        return original == NULL ? NULL : original(mod, name);
+    }
+    if (ss_attachguard_trust_path_hit(path)) {
+        ss_log_nolock(SS_LEVEL_INFO, "attachguard.native.pass",
+                      "symbol=Agent_OnAttach module=%s trust=path",
+                      path[0] != '\0' ? path : "<unknown>");
+        return original == NULL ? NULL : original(mod, name);
+    }
+    if (s_attachguard.mode == SS_ATTACHGUARD_BLOCK) {
+        (void)ss_atomic_inc64(&g_ss.attachguard_blocked);
+        ss_log_nolock(SS_LEVEL_WARN, "attachguard.native.blocked",
+                      "symbol=Agent_OnAttach module=%s source=unknown action=returnNull rc=0",
+                      path[0] != '\0' ? path : "<unknown>");
+        return NULL;
+    }
+    ss_log_nolock(SS_LEVEL_INFO, "attachguard.native.detect",
+                  "symbol=Agent_OnAttach module=%s action=audit type=%s",
+                  path[0] != '\0' ? path : "<unknown>",
+                  s_attachguard.mode == SS_ATTACHGUARD_LOG ? "dryrun" : "audit");
+    return original == NULL ? NULL : original(mod, name);
+}
+
 /*
  * 守卫主体：审计 → 判定 → 放行/拒绝。
  *
@@ -1701,6 +1860,18 @@ static jint ss_attachguard_body(JavaVM *vm, char *options, void *reserved)
     ss_log_nolock(SS_LEVEL_INFO, "attachguard.audit",
                   "call=%lld trusted=%d trust=%s path=\"%s\" options=%s truncated=%d",
                   call, trusted, why, path_field, options_field, truncated);
+
+    /* P4 F5：injectguard 独立判定（不复用 attachguard 的 trust/sskey 豁免）。
+     * report 只记录放行；deny 只对已识别外来调用方拒绝；平台/未知走 fail-open。 */
+    {
+        const char *f5_verdict = "unknown";
+        if (ss_guardhooks_on_agent_attach(options, &f5_verdict)) {
+            ss_log_nolock(SS_LEVEL_WARN, "attachguard.f5deny",
+                          "verdict=%s rc=%d action=denyAttach", f5_verdict,
+                          (int)SS_ATTACHGUARD_DENY_RC);
+            return SS_ATTACHGUARD_DENY_RC;
+        }
+    }
 
     /* panic：不拦截。理论上 arm 时已把 mode 变 off（hook 都没装），这里是第二道保险。 */
     if (s_attachguard.panic) {
@@ -2223,6 +2394,32 @@ int ss_attachguard_arm(void)
     }
     s_attachguard_armed = 1;
     g_ss.attachguard_armed = 1;
+    /* native agent 覆盖点：解析 Agent_OnAttach 导出（loadAgentPath / JNA 直接调第三方 DLL）。
+     * 失败不是致命：保持 Java agent 覆盖，状态 covers= 如实写 not-covered。 */
+    s_attachguard.getproc_attempted = 1;
+    {
+        HMODULE k32 = GetModuleHandleA("kernel32.dll");
+        void *gp_target = k32 != NULL
+                              ? ss_hook_resolve_entry((void *)GetProcAddress(k32, "GetProcAddress"))
+                              : NULL;
+        if (gp_target != NULL
+            && ss_hook_site_arm(&s_attachguard.getproc_site, "GetProcAddress", gp_target,
+                                (void *)ss_attachguard_getproc_detour)) {
+            s_attachguard.getproc_installed = 1;
+            ss_log_nolock(SS_LEVEL_INFO, "attachguard.coverage",
+                          "ok=1 target=kernel32.dll!GetProcAddress scope=Agent_OnAttach "
+                          "excludes=instrument.dll,self,trust");
+        } else {
+            s_attachguard.getproc_installed = 0;
+            ss_log_nolock(SS_LEVEL_WARN, "attachguard.coverage",
+                          "ok=0 target=kernel32.dll!GetProcAddress reason=%s "
+                          "action=failOpen keep=java-agent-only",
+                          gp_target == NULL ? "target-not-found"
+                                            : (s_attachguard.getproc_site.reason[0] != '\0'
+                                                   ? s_attachguard.getproc_site.reason
+                                                   : "install-failed"));
+        }
+    }
     ss_log_nolock(SS_LEVEL_INFO, "attachguard.armed",
                   "target=%s!%s mode=%s request=%s patch=%s relay=%s module=%s nIP=%u "
                   "ready=%s",
@@ -2259,6 +2456,12 @@ void ss_attachguard_disarm(const char *reason)
         return;
     }
     ss_attachguard_restore_patch();
+    if (s_attachguard.getproc_installed) {
+        ss_hook_site_restore(&s_attachguard.getproc_site);
+        s_attachguard.getproc_installed = 0;
+        ss_log_nolock(SS_LEVEL_INFO, "attachguard.coverage.disarm",
+                      "target=kernel32.dll!GetProcAddress restored=1");
+    }
     s_attachguard_armed = 0;
     g_ss.attachguard_armed = 0;
     ss_log_nolock(SS_LEVEL_INFO, "attachguard.disarm",
@@ -2268,6 +2471,275 @@ void ss_attachguard_disarm(const char *reason)
     ss_strlcpy(s_attachguard.unavailable,
                reason == NULL ? "disarmed" : "disarmed", sizeof(s_attachguard.unavailable));
     (void)ss_attachguard_write_status();
+}
+
+/* ---- generic inline-hook site（F5：只在 ss_hook.c 里调用 MinHook） -------- */
+
+static int ss_hook_site_build_patch(ss_hook_site *site, void *dest)
+{
+    int rel = 0;
+
+    if (site == NULL || site->target == NULL || dest == NULL) {
+        return 0;
+    }
+    memcpy(site->original8, site->target, 8);
+    memcpy(site->patched8, site->original8, 8);
+    if (!ss_attachguard_rel32_ok(site->target, dest, &rel)) {
+        return 0;
+    }
+    site->patched8[0] = 0xE9;
+    memcpy(site->patched8 + 1, &rel, 4);
+    return 1;
+}
+
+static int ss_hook_site_write_patch(ss_hook_site *site)
+{
+    DWORD old_protect = 0;
+    ULONG_PTR target = (ULONG_PTR)site->target;
+    LONG64 value = 0;
+
+    if ((target & 7u) != 0u) {
+        ss_strlcpy(site->reason, "target-not-8byte-aligned", sizeof(site->reason));
+        return 0;
+    }
+    if (!VirtualProtect((LPVOID)target, 8, PAGE_EXECUTE_READWRITE, &old_protect)) {
+        ss_strlcpy(site->reason, "virtualprotect-failed", sizeof(site->reason));
+        return 0;
+    }
+    memcpy(&value, site->patched8, sizeof(value));
+    (void)InterlockedExchange64((volatile LONG64 *)target, value);
+    FlushInstructionCache(GetCurrentProcess(), site->target, 8);
+    (void)VirtualProtect((LPVOID)target, 8, old_protect, &old_protect);
+    return 1;
+}
+
+int ss_hook_site_arm(ss_hook_site *site, const char *name, void *target, void *detour)
+{
+    unsigned relocate = 0;
+    MH_STATUS mh = MH_OK;
+    int rel = 0;
+
+    if (site == NULL || target == NULL || detour == NULL) {
+        return 0;
+    }
+    memset(site, 0, sizeof(*site));
+    ss_strlcpy(site->name, name == NULL ? "hook" : name, sizeof(site->name));
+    site->target = target;
+    if (!ss_attachguard_relocate_size((const unsigned char *)target, &relocate)) {
+        ss_strlcpy(site->reason, "prologue-unsupported", sizeof(site->reason));
+        return 0;
+    }
+    mh = MH_Initialize();
+    if (mh != MH_OK && mh != MH_ERROR_ALREADY_INITIALIZED) {
+        ss_strlcpy(site->reason, "mh-initialize-failed", sizeof(site->reason));
+        return 0;
+    }
+    mh = MH_CreateHook(target, detour, &site->trampoline);
+    if (mh != MH_OK || site->trampoline == NULL) {
+        ss_strlcpy(site->reason, mh == MH_ERROR_ALREADY_CREATED ? "already-hooked"
+                                                                : "mh-create-hook-failed",
+                   sizeof(site->reason));
+        return 0;
+    }
+    site->hook_created = 1;
+    if (ss_attachguard_rel32_ok(target, detour, &rel)) {
+        site->relay = detour;
+        site->relay_owned = 0;
+    } else {
+        site->relay = ss_attachguard_alloc_relay(target, detour);
+        site->relay_owned = (site->relay != NULL) ? 1 : 0;
+        if (site->relay == NULL) {
+            ss_strlcpy(site->reason, "relay-alloc-failed", sizeof(site->reason));
+            return 0;
+        }
+    }
+    if (!ss_hook_site_build_patch(site, site->relay)) {
+        ss_strlcpy(site->reason, "jump-out-of-range", sizeof(site->reason));
+        return 0;
+    }
+    if (!ss_hook_site_write_patch(site)) {
+        if (site->reason[0] == '\0') {
+            ss_strlcpy(site->reason, "patch-write-failed", sizeof(site->reason));
+        }
+        return 0;
+    }
+    site->installed = 1;
+    return 1;
+}
+
+void *ss_hook_resolve_entry(void *target)
+{
+    int i = 0;
+
+    for (i = 0; i < 4 && target != NULL; i++) {
+        unsigned char *p = (unsigned char *)target;
+        if (p[0] == 0xE9) {
+            INT32 rel = 0;
+            void *next = NULL;
+            memcpy(&rel, p + 1, 4);
+            next = (void *)(p + 5 + rel);
+            if (next == NULL || next == target) {
+                break;
+            }
+            target = next;
+            continue;
+        }
+        if (p[0] == 0xFF && p[1] == 0x25) {
+            INT32 disp = 0;
+            void *slot = NULL;
+            memcpy(&disp, p + 2, 4);
+            slot = *(void **)(p + 6 + disp);
+            if (slot == NULL || slot == target) {
+                break;
+            }
+            target = slot;
+            continue;
+        }
+        if (p[0] == 0x48 && p[1] == 0xFF && p[2] == 0x25) {
+            INT32 disp = 0;
+            void *slot = NULL;
+            memcpy(&disp, p + 3, 4);
+            slot = *(void **)(p + 7 + disp);
+            if (slot == NULL || slot == target) {
+                break;
+            }
+            target = slot;
+            continue;
+        }
+        /* 有些 kernel32 导出是“短序言 + FF25 转发”（例如 GetProcAddress:
+         * 4c 8b 04 24 48 ff 25 ...）；在入口前 16 字节内找转发跳板。 */
+        {
+            int off = 0;
+            void *next = NULL;
+            for (off = 0; off + 7 <= 16; off++) {
+                if (p[off] == 0x48 && p[off + 1] == 0xFF && p[off + 2] == 0x25) {
+                    INT32 disp = 0;
+                    memcpy(&disp, p + off + 3, 4);
+                    next = *(void **)(p + off + 7 + disp);
+                    break;
+                }
+                if (p[off] == 0xFF && p[off + 1] == 0x25) {
+                    INT32 disp = 0;
+                    memcpy(&disp, p + off + 2, 4);
+                    next = *(void **)(p + off + 6 + disp);
+                    break;
+                }
+            }
+            if (next != NULL && next != target) {
+                target = next;
+                continue;
+            }
+        }
+        break;
+    }
+    return target;
+}
+
+void ss_hook_site_restore(ss_hook_site *site)
+{
+    DWORD old_protect = 0;
+    ULONG_PTR target = 0;
+    LONG64 value = 0;
+
+    if (site == NULL || !site->installed || site->target == NULL) {
+        return;
+    }
+    target = (ULONG_PTR)site->target;
+    if ((target & 7u) != 0u) {
+        return;
+    }
+    if (!VirtualProtect((LPVOID)target, 8, PAGE_EXECUTE_READWRITE, &old_protect)) {
+        return;
+    }
+    memcpy(&value, site->original8, sizeof(value));
+    (void)InterlockedExchange64((volatile LONG64 *)target, value);
+    FlushInstructionCache(GetCurrentProcess(), site->target, 8);
+    (void)VirtualProtect((LPVOID)target, 8, old_protect, &old_protect);
+    site->installed = 0;
+}
+
+/* ---- F1：47 槽函数表原子替换（失败回滚，保留原函数表） ------------------- */
+
+int ss_hook_jvmtilock_install(jvmtiEnv *env, const size_t *offsets, void *const *wrappers,
+                              void **orig, int count, char *reason, size_t reason_size)
+{
+    jvmtiInterface_1 *table = NULL;
+    DWORD old_protect = 0;
+    int i = 0;
+
+    if (reason != NULL && reason_size > 0u) {
+        reason[0] = '\0';
+    }
+    if (env == NULL || *env == NULL || offsets == NULL || wrappers == NULL || orig == NULL
+        || count <= 0) {
+        if (reason != NULL) {
+            ss_strlcpy(reason, "no-env", reason_size);
+        }
+        return 0;
+    }
+    table = (jvmtiInterface_1 *)(void *)(*env);
+    for (i = 0; i < count; i++) {
+        if (offsets[i] >= sizeof(*table)) {
+            if (reason != NULL) {
+                ss_strlcpy(reason, "slot-offset-out-of-range", reason_size);
+            }
+            return 0;
+        }
+        orig[i] = *(void **)((unsigned char *)table + offsets[i]);
+        if (orig[i] == NULL) {
+            if (reason != NULL) {
+                snprintf(reason, reason_size, "slot-null index=%d", i);
+            }
+            return 0;
+        }
+    }
+    if (!VirtualProtect((LPVOID)table, sizeof(*table), PAGE_READWRITE, &old_protect)) {
+        if (reason != NULL) {
+            ss_strlcpy(reason, "virtualprotect-table-failed", reason_size);
+        }
+        return 0;
+    }
+    for (i = 0; i < count; i++) {
+        void *prev = InterlockedExchangePointer(
+            (PVOID volatile *)((unsigned char *)table + offsets[i]), wrappers[i]);
+        if (prev != orig[i]) {
+            int j = 0;
+            for (j = 0; j <= i; j++) {
+                (void)InterlockedExchangePointer(
+                    (PVOID volatile *)((unsigned char *)table + offsets[j]), orig[j]);
+            }
+            (void)VirtualProtect((LPVOID)table, sizeof(*table), old_protect, &old_protect);
+            if (reason != NULL) {
+                snprintf(reason, reason_size, "slot-changed index=%d", i);
+            }
+            return 0;
+        }
+    }
+    (void)VirtualProtect((LPVOID)table, sizeof(*table), old_protect, &old_protect);
+    return 1;
+}
+
+void ss_hook_jvmtilock_restore(jvmtiEnv *env, const size_t *offsets, void *const *orig,
+                               int count)
+{
+    jvmtiInterface_1 *table = NULL;
+    DWORD old_protect = 0;
+    int i = 0;
+
+    if (env == NULL || *env == NULL || offsets == NULL || orig == NULL || count <= 0) {
+        return;
+    }
+    table = (jvmtiInterface_1 *)(void *)(*env);
+    if (!VirtualProtect((LPVOID)table, sizeof(*table), PAGE_READWRITE, &old_protect)) {
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        if (offsets[i] < sizeof(*table) && orig[i] != NULL) {
+            (void)InterlockedExchangePointer(
+                (PVOID volatile *)((unsigned char *)table + offsets[i]), orig[i]);
+        }
+    }
+    (void)VirtualProtect((LPVOID)table, sizeof(*table), old_protect, &old_protect);
 }
 
 #else /* !_WIN32 */
@@ -2295,6 +2767,48 @@ const char *ss_attachguard_mode_name(void)
 int ss_attachguard_write_status(void)
 {
     return -1;
+}
+
+int ss_hook_site_arm(ss_hook_site *site, const char *name, void *target, void *detour)
+{
+    (void)site;
+    (void)name;
+    (void)target;
+    (void)detour;
+    return 0;
+}
+
+void ss_hook_site_restore(ss_hook_site *site)
+{
+    (void)site;
+}
+
+void *ss_hook_resolve_entry(void *target)
+{
+    return target;
+}
+
+int ss_hook_jvmtilock_install(jvmtiEnv *env, const size_t *offsets, void *const *wrappers,
+                              void **orig, int count, char *reason, size_t reason_size)
+{
+    (void)env;
+    (void)offsets;
+    (void)wrappers;
+    (void)orig;
+    (void)count;
+    if (reason != NULL && reason_size > 0u) {
+        ss_strlcpy(reason, "not-windows", reason_size);
+    }
+    return 0;
+}
+
+void ss_hook_jvmtilock_restore(jvmtiEnv *env, const size_t *offsets, void *const *orig,
+                               int count)
+{
+    (void)env;
+    (void)offsets;
+    (void)orig;
+    (void)count;
 }
 
 #endif /* _WIN32 */

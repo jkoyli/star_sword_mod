@@ -22,6 +22,7 @@
 #include "ss_hook.h"
 #include "ss_hollow.h"
 #include "ss_fieldwatch.h"
+#include "ss_guardhooks.h"
 #include "ss_heartbeat.h"
 #include "ss_invariant.h"
 #include "ss_jniops.h"
@@ -547,10 +548,17 @@ static void ss_run_post_init(void)
            g_ss_opts.apply_dump);
     ss_report_loaded_classes();
     ss_do_retransform_targets();
+    /* 先读 policy.state.tsv：jvmtilock.mode 是 restart 项，F1 安装时要按它决定
+     * 是否装锁（off = 不安装）；injectguard 后续按 200ms 热更新。policy 线程幂等，
+     * 下面的常规启动点仍是同一个线程（s_started 守卫）。 */
+    (void)ss_policy_start(g_ss.jvmti, g_ss.attached);
     /* ⑩ attachguard（Phase B：默认 audit / block 需显式开启）：inline hook
      * instrument.dll!Agent_OnAttach。放在所有常驻线程之前——武装失败只让这一项能力
      * unavailable，不影响其它探针（fail-open）。 */
     (void)ss_attachguard_arm();
+    /* P4 Native Hook v1：F1 JVMTI 47 槽锁 + F5 注入 API/GetEnv/Agent_OnAttach。
+     * 与 attachguard 独立：失败只记录、不改变默认档位，也不让 agent 启动失败。 */
+    (void)ss_guardhooks_arm();
     /* 延迟回读：checkClasses 非空时用 RunAgentThread 起独立 agent 线程（不阻塞本线程） */
     (void)ss_check_start(g_ss.jvmti);
     /* applied 取证：applydump=1 且 dumpDir 可用时轮询 applied-request.tsv（不阻塞本线程） */
@@ -905,6 +913,7 @@ JNIEXPORT void JNICALL Agent_OnUnload(JavaVM *vm)
      * 不调用 MinHook 的"禁用/删除 hook"两个 API：它们会暂停其它线程，删除还会释放
      * trampoline，让 in-flight 的附加调用跳进已释放内存。 */
     ss_attachguard_disarm("agent-unload");
+    ss_guardhooks_disarm("agent-unload");
     /* M-E-b/M-E-c：卸载时汇总不变量检测/恢复计数（线程未启动则什么都不记），
      * 并尽量释放基线对象全局引用（拿不到 JNIEnv 时交给进程退出回收）。 */
     ss_invariant_done();

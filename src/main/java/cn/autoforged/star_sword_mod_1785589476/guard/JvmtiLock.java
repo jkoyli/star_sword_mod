@@ -13,12 +13,14 @@ import java.util.Map;
 /**
  * <b>P4-F1 JVMTI 全锁判定层</b>（47 槽语义）。
  *
- * <p>本类只做“该不该拒绝”的判定，不替换 JVMTI 函数表；native 侧
- * {@code ss_jvmtilock} 在收到判定后负责把槽换成返回错误的桩。这样离线测试可以
- * 复刻 47 槽行为，而不会在测试 JVM 里真的破坏 {@code jvmtiEnv}。
+ * <p>本类保留纯 Java 判定语义（离线测试可复刻 47 槽行为，而不会在测试 JVM 里破坏
+ * {@code jvmtiEnv}）。真实 native 锁由 {@code native/starsword_jvmti/src/ss_guardhooks.c}
+ * 安装（47 槽函数表替换），native 状态由 {@code NativeGuardStatus} 读取；
+ * {@link #describe()} 在 native 已安装时显示 native 的真实计数与 {@code native=installed}，
+ * 否则显示 {@code native=not-installed}。
  *
- * <p>豁免只有 E1–E7：本模组/agent/DLL/线程/平台/trust。未豁免调用按
- * {@code jvmtilock.mode=report|silent|error} 记录/拒绝；report 只记录。
+ * <p>豁免只有 E1–E7：本模组/agent/DLL/线程/平台/未知 fail-open。未豁免调用按
+ * {@code jvmtilock.mode=report|silent|error} 记录/拒绝；report 只记录。第三档白名单不参与本判定。
  */
 public final class JvmtiLock {
 
@@ -122,9 +124,18 @@ public final class JvmtiLock {
     }
 
     public static synchronized String describe() {
-        return "jvmtilock: slots=" + SENSITIVE_SLOTS.size() + " calls=" + calls
-                + " recorded=" + recorded + " denied=" + denied
-                + " mode=" + PolicyGates.value("jvmtilock.mode");
+        boolean nativeInstalled = "installed".equals(
+                NativeGuardStatus.value("jvmtilock", "native", "not-installed"));
+        long shownCalls = nativeInstalled
+                ? NativeGuardStatus.number("jvmtilock", "calls") : calls;
+        long shownRecorded = nativeInstalled
+                ? NativeGuardStatus.number("jvmtilock", "recorded") : recorded;
+        long shownDenied = nativeInstalled
+                ? NativeGuardStatus.number("jvmtilock", "denied") : denied;
+        return "jvmtilock: slots=" + SENSITIVE_SLOTS.size() + " calls=" + shownCalls
+                + " recorded=" + shownRecorded + " denied=" + shownDenied
+                + " mode=" + PolicyGates.value("jvmtilock.mode")
+                + " native=" + (nativeInstalled ? "installed" : "not-installed");
     }
 
     /** 47 槽清单（文档/自检用）。 */

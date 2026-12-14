@@ -61,7 +61,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **P2 `deathtrap.closeall`**：每 tick 关所有非 null screen，无视白名单/血量，默认 off。
 - **P3 第三档准入制**：`pluginguard.tier=3`，`mods/` 下非白名单 jar 按 V9→…→V10 全向量拦截；
   白名单 W1 平台 / W2 我方 / W3 trust.jsonl；限流 3/60s、20/session；撤销解除 V2–V9，V1 不可还原。
-- **P4 拦截面（判定层）**：F1 JVMTI 锁 / F2 服务表 / F3 事件闸门 / F4 Mixin handler 抹除 /
+- **P4 拦截面**：F1 JVMTI 47 槽 native 锁 / F2 服务表 / F3 事件闸门 / F4 Mixin handler 抹除 /
   F5 注入 API / F6 字段·库·线程 / F7 渲染 / F8 命令通道；自我豁免表 E1–E7。
 - **P5 控制面**：native 权威 `mechanic.state.tsv`（200 ms 热加载），三入口同写。
 - **P6 六页编辑器**：`dist/policy-editor.cmd` 启动（**不要双击 .jar**，见下）；纯 JDK Swing。
@@ -90,7 +90,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 | 缺口 | 影响 | 建议 |
 | --- | --- | --- |
 | **P3 `AdmissionHold` 是 Java 注册表，native CFLH 未接** | 第三档拦不住"之后才加载的类"；`V1 keepclinit` 未打通 native | 下轮第一优先：把 AdmissionHold 接进原生 CFLH |
-| **P4 native hook 未安装** | F1 47 槽只有判定层；F2 实际摘除、F5 注入 API、F7 SwapBuffers、F4/F6 的 CFT 链都只有 API/计划 | 第二轮：把判定层挂到真实 hook |
+| **P4 native hook 部分已安装** | F1 47 槽与 F5（10 注入 API + GetEnv + Agent_OnAttach）已是 native 真实 hook；F2 实际摘除、F7 SwapBuffers、F4/F6 的 CFT 链仍只有 API/计划 | 下一轮：F2/F4/F6/F7 |
 | 真机未验 | 假死屏真实时序、第三档真机、编辑器双击、新 DLL attach | 真机清单在 `dist/README.md` 的「已知未验证」 |
 | V1 不可还原 | 已 hollow 的类进程内无法恢复（只能重启） | 已在文档/UI/日志写明；不要"修"它 |
 | 席位对抗（V4/F2）是消耗战 | 对手 5 s 补回，我们退避 5s→15s→60s | 保持 `contested` 状态诚实，不要显示成功 |
@@ -116,7 +116,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 
 1. 先处理 §10（重建含启动参数修复的 dist 或升版本），再打 tag + Release
    （先看 `dist/README.md` 的未验证清单，确认可接受）。
-2. **接线轮**：`AdmissionHold` → native CFLH；`V1 keepclinit`；F1/F5/F7 的真实 hook 安装。
+2. **接线轮**：`AdmissionHold` → native CFLH；`V1 keepclinit`；F1/F5 已完成，继续 F2/F4/F6/F7 的真实 hook。
 3. 真机轮：`C:\mcv` 原服或等价服复跑 P1/P2/P3 清单；把 `dist/README.md` 的未验证项逐个划掉。
 4. 收尾：清理 2.6.0 残留、统一旧文档措辞。
 
@@ -139,3 +139,13 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **已原地重建 2.6.3 dist**（同一版本，未打 tag；含上述两项修复）：`dist/star_sword_mod-2.6.3.JAR`
   3,602,032 B / sha256 `e90475cec63e9a9a1c1fe81cab4e767d31478aff4a6ff39bb34c1981afe96d3f`；
   `--self-test` 203/203；内嵌 DLL 仍为 `build-260`（440,677 B / `34322798…`）。
+
+## 11. 2026-12-15 P4 Native Hook v1（F1/F5，工作树）
+
+- **F1**：`ss_guardhooks.c` 把 JVMTI 47 个敏感槽原子替换为 wrapper（`ss_hook.c` 安装/回滚），按 `jvmtilock.mode=report|silent|error|off` 记录/拒绝/停用；我方 env、平台/未知调用 fail-open；`off` 不装锁。状态 `jvmtilock: ... native=installed|not-installed`。
+- **F5**：10 条注入 API + `jvm.dll!GetEnv` 真实 detour；`instrument.dll!Agent_OnAttach` 沿用 attachguard 钩子并叠加 F5 判定。`injectguard=report` 记录后放行、`deny` 只拒绝已识别外来调用方；未知 fail-open + `injectguard.unknown`；E1–E7 与 attachguard 的 trust/sskey 分离。
+- **attachguard native 覆盖**：新增 `GetProcAddress(...,"Agent_OnAttach")` 覆盖点（instrument.dll/我方/trust 除外）；audit 记录、block 返回 NULL 拒绝；状态 `covers=java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered`（不宣称 native 全覆盖）。
+- **默认档位未改**：`attachguard=audit`、`injectguard=report`、`jvmtilock.mode=report`、`libguard=report`；未改 `PolicyCatalog` / `PolicyResolver` / `assertDefaults()`，未把 block/deny 设为默认。
+- **与第三档解耦**：F1/F5 不引用 `AdmissionWhitelist` / `pluginguard.tier` / W1–W3；`run-jvmtilock-selftest` 含 tier=3 用例，`tools/WhitelistDecouplingTest.java` 覆盖 W3 trust 增删。
+- **离线验证（2026-12-15，本轮实际输出）**：`selfcheck.ps1` 648 项 OK；`run-jvmtilock-selftest.ps1` 38 项 OK；`run-injectguard-selftest.ps1` 43 项 OK；`run-attachguard-selftest.ps1` 99 项 OK（`-SoakSeconds 10`）；M0 19 / M2 40 / DUMP 24 / CHECK 11 / SELFHEAL 30 项 OK。Java：`--self-test` 211/211、`PolicyEditorTest` 236/236、`PolicyCoreTest` 592/592、`CtrlPlaneTest` 37/37、`MechanicDangerousTest` 111/111、`WhitelistDecouplingTest` 11/11。
+- **边界/未做**：不真机、不重建 dist、不改版本号、不打 tag；F2/F4/F6/F7 未动；不承诺 MPatch/JCplrMsg 或任意改类执行已被根治。

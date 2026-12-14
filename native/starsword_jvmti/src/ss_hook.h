@@ -63,6 +63,37 @@ const char *ss_attachguard_mode_name_for(int mode);
 /* 把一行状态写进 attachguardstatus=<路径>（路径为空则不写）。返回 0 成功。 */
 int ss_attachguard_write_status(void);
 
+/* ===================== generic inline-hook site (F5, ss_hook.c only) =========
+ * MinHook 只允许出现在 ss_hook.c：其它模块通过这里安装/还原代码 hook。
+ * 语义与 attachguard 相同：MH_CreateHook 只构建 trampoline；落补丁由本文件用
+ * 8 字节 InterlockedExchange64 原子写，绝不调用 MH_EnableHook/DisableHook/RemoveHook。
+ * 失败一律返回 0 + 填 reason（调用方 fail-open 并记录），不中断游戏启动。
+ */
+typedef struct ss_hook_site {
+    void *target;
+    void *trampoline;
+    void *relay;
+    int hook_created;
+    int installed;
+    int relay_owned;
+    unsigned char original8[8];
+    unsigned char patched8[8];
+    char name[40];
+    char reason[96];
+} ss_hook_site;
+
+int ss_hook_site_arm(ss_hook_site *site, const char *name, void *target, void *detour);
+void ss_hook_site_restore(ss_hook_site *site);
+
+/* 解析 kernel32 转发跳板（E9 / FF25）到真正实现地址；失败返回原地址。 */
+void *ss_hook_resolve_entry(void *target);
+
+/* F1：把 47 个敏感槽原子替换为 wrapper；失败时保留原函数表（回滚已写槽）。 */
+int ss_hook_jvmtilock_install(jvmtiEnv *env, const size_t *offsets, void *const *wrappers,
+                              void **orig, int count, char *reason, size_t reason_size);
+void ss_hook_jvmtilock_restore(jvmtiEnv *env, const size_t *offsets, void *const *orig,
+                               int count);
+
 #ifdef __cplusplus
 }
 #endif

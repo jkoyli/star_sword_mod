@@ -85,7 +85,7 @@ coexist 的映射值本身给的是保守的 `report`；显式 override 视为�
 | id | 档位取值 | 代码默认 | 生效方式 | 风险 / 说明 |
 |---|---|---|---|---|
 | `policy.mode` | coexist / defend / purge | `coexist` | hot | 总档位：coexist 只记录；defend 武装拦截；purge 主动清除点名目标（只对本次进程生效）。 |
-| `attachguard` | off / audit / log / block | `audit` | restart | 拦截运行期 java agent 附加（-javaagent/-agentpath 在启动期，不受此开关管理）。 |
+| `attachguard` | off / audit / log / block | `audit` | restart | 拦截运行期 java agent 附加；并覆盖 native loadAgentPath/loadAgentLibrary/JNA 对 `Agent_OnAttach` 的 `GetProcAddress` 解析（audit 记录 / block 拒绝）。启动期 -javaagent/-agentpath、以及不经过 GetProcAddress 的直接调用不在覆盖内。 |
 | `exitblock` | off / scan / log / block | `log` | restart | 改写 System.exit/Runtime.halt 调用点；transformer 只在启动期注册，改档需重启。 |
 | `pluginguard` | off / report / neutralize | `report` | restart | 关闭 mods/*.jar 里的抢跑者服务；neutralize 必须先在 targets 点名 SHA-256。 |
 | `seatguard` | off / readd-own / strip-foreign | `readd-own` | hot | 服务席位策略：readd-own 只加回我方席位（默认，不动别人）；strip-foreign 摘外来（白名单 FML/Mixin/AT/自己），需显式 targets，是消耗战。 |
@@ -152,7 +152,7 @@ transformer 注册时机，改文件只写盘，不改变本进程；编辑器�
 
 #### `attachguard`
 
-作用范围：管运行期 java agent 入口（Agent_OnAttach）；不管启动期 -javaagent/-agentpath，也不管 native 注入。
+作用范围：管运行期 java agent 入口（instrument.dll!Agent_OnAttach），并覆盖 native/Runtime 通过 `GetProcAddress(..., "Agent_OnAttach")` 解析 native agent 的路径（native loadAgentPath/loadAgentLibrary、JNA 通过 GetProcAddress 的直接调用）。不管启动期 -javaagent/-agentpath，也不保证其它不经过 GetProcAddress 的直接调用；状态 `covers=` 如实显示实际覆盖。
 
 | 档位 | 说明 |
 |---|---|
@@ -375,6 +375,16 @@ coexist 强制回落（同意模型），但恢复效果属真机未验证。
 `deathtrap.closeall` / `pluginguard.tier=3` / `threadguard=interrupt` **不属于任何 mode 默认集合**，
 必须显式 override；切档不会自动开启。
 
+> **P4 Native Hook v1（F1/F5）**：F1 的 47 个 JVMTI 敏感槽、F5 的 10 条注入 API +
+> `jvm.dll!GetEnv` + `instrument.dll!Agent_OnAttach` 已由 native 真实 hook（`ss_guardhooks.c` +
+> `ss_hook.c` 的原子落补丁）。默认档位**不变**：`jvmtilock.mode=report`、`injectguard=report`、
+> `attachguard=audit`、`libguard=report`；没有把 block/deny 设为默认，也没有改 coexist/defend/purge 映射。
+> F1/F5 的豁免只认 E1–E7 与自身策略档位；**第三档白名单（`pluginguard.tier` / W1–W3 / trust）不参与
+> F1/F5 判定**，切 tier 或增删 W3 trust 不会改变 F1/F5 的安装状态、status、计数与判定结果。
+> 状态行分别写 `jvmtilock: ... native=installed|not-installed`、`injectguard ... native=installed|not-installed`，
+> 装不上就写 `not-installed`。离线验证：`selftest/run-jvmtilock-selftest.ps1`、
+> `selftest/run-injectguard-selftest.ps1`、`tools/WhitelistDecouplingTest.java`。
+
 ### 8.2 回归清单
 
 | 编号 | 能力 | 验收点 |
@@ -392,7 +402,7 @@ coexist 强制回落（同意模型），但恢复效果属真机未验证。
 | R-EOL-74 | P3 撤销 | trust 新增立即解除 V2–V9/V11；V1 记 `v1=irreversible` |
 | R-EOL-75 | P3 复验 | hollow 黏性 / attach 被拒 / 席位摘后再摘 / 屏被拦 |
 | R-EOL-76 | P4 E1–E7 | 自我豁免唯一来源；本应被拦的 E1–E7 构造场景全部放行 |
-| R-EOL-77 | P4 F1 | 47 槽判定层夹具；report 只记录；self 调用真成功 |
+| R-EOL-77 | P4 F1 | 47 槽 native 锁（report/silent/error/off）；我方 env 豁免；`run-jvmtilock-selftest` 38 项 |
 | R-EOL-78 | P4 F2–F7 | 服务表/事件/Mixin/注入/字段/库/线程/渲染 五要素齐全 |
 | R-EOL-78a | P4 F2/F4/F6a 离线 | `tools/P4TransformTest` 107 项：E1–E7、report/enforce、5s→15s→60s、平台方法逐字节不变、自写放行 |
 | R-EOL-79 | P5 控制面 | 状态表往返/热加载/非法行跳过/三入口一致/闸门拒绝 |

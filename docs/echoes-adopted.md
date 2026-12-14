@@ -30,9 +30,11 @@
   GetBytecodes/GetConstantPool/GetClassMethods/GetClassFields/GetLoadedClasses/
   SetNativeMethodPrefix(es)/AddToBootstrapClassLoaderSearch/AddToSystemClassLoaderSearch 等。
 - 默认 `jvmtilock.mode=report`：只记 `jvmtilock.deny slot=… caller=… target=…`，不拒绝。
-- `silent|error` 才拒绝；我方调用一律转发（E1–E6）。
+- `silent|error` 才拒绝；我方 native env/模块/线程与平台/未知调用转发（E1–E7，未知 fail-open）。
+- **native 真实锁**：`ss_guardhooks.c` 把 47 槽函数表原子替换为 wrapper（`ss_hook.c` 负责写表与失败回滚）；`off` 不装锁，已有锁立即停用。
+- `silent|error` 才拒绝；我方 native env/模块/线程与平台/未知调用转发（E1–E7，未知 fail-open）。：`ss_guardhooks.c` 把 47 槽函数表原子替换为 wrapper（`ss_hook.c` 负责写表与失败回滚）；`off` 不装锁，已有锁立即停用。
 - **代价：会影响其它 JVMTI 使用者；豁免只保我们自己。**
-- 离线夹具：`tools/JvmtiLockTest.java`（47 槽 + 豁免 + report/error/silent/off）。
+- 离线夹具：`tools/JvmtiLockTest.java`（判定层）、`selftest/run-jvmtilock-selftest.ps1`（真实 native 47 槽 + 第二 env + 四态 + 我方 env + tier=3 解耦）。
 
 ## 2. F2 服务表全量守卫（S6）
 
@@ -61,10 +63,12 @@
 ## 5. F5 注入 API 守卫（A1/S2）
 
 - **三态：照抄+自我豁免。**
-- 覆盖 08 文档的 10 条注入 API + `instrument.dll!Agent_OnAttach` + `GetEnv`。
-- 调用方 ∈ E5/E2 放行；未授权模块按 `report|deny`；未知模块 fail-open + `injectguard.unknown`。
-- 默认 `injectguard=report`。
-- 代码：`guard/InjectGuard.java`。
+- 覆盖 08 文档的 10 条注入 API（QueueUserAPC/NtQueueApcThread/SetThreadContext/NtWriteVirtualMemory/NtProtectVirtualMemory/NtMapViewOfSection/RtlCreateUserThread/NtCreateThread/CreateRemoteThread/SetWinEventHook）+ `instrument.dll!Agent_OnAttach` + `jvm.dll!GetEnv`。
+- **native 真实 hook**：`ss_guardhooks.c` 为 10 条 API + `JavaVM!GetEnv` 安装 detour；Agent_OnAttach 由 attachguard 的同一钩子调用 F5 判定；`injectguard` 是 hot（200ms policy 轮询）。
+- 调用方 ∈ E1–E7 豁免；识别到的外来模块按 `report` 记录后放行 / `deny` 拒绝；未知调用方 fail-open + `injectguard.unknown`；E7 只对 mods/ 外来 Java 类/agent jar 生效。
+- 默认 `injectguard=report`（不变）。状态输出 `injectguard mode=... native=installed|not-installed`。
+- 代码：`guard/InjectGuard.java` + `native/starsword_jvmti/src/ss_guardhooks.c`；离线夹具 `selftest/run-injectguard-selftest.ps1`。
+- **native 附加覆盖边界**：attachguard 通过 `GetProcAddress(...,"Agent_OnAttach")` 覆盖 native loadAgentPath/loadAgentLibrary 与 JNA 经该解析的第三方 DLL；不经过 GetProcAddress 的直接调用、启动期 `-agentpath` 不在覆盖内，状态 `covers=`/日志如实写明。
 
 ## 6. F6 其余
 
@@ -94,3 +98,8 @@
 P3 的 V1–V11 是**准入制**的批量执行器；F1–F8 是**常驻拦截面**。两者共用 E1–E7 与
 “影响可控”三条：可观测、可撤销、可归因。P3 只对 `mods/` 未授权 jar；F1–F8 可作用于
 平台类里“第三方注入的那一段”，但平台原方法体一个字节不动。
+
+**F1/F5 与第三档解耦**：F1/F5 的安装状态、status、报告/拒绝计数和判定结果只由自身 E1–E7 与
+`jvmtilock.mode`/`injectguard` 决定，不读取 `AdmissionWhitelist`、`pluginguard.tier` 或 W1/W2/W3；
+切 tier=1/3、增删 W3 trust 不改变 F1/F5（`run-jvmtilock-selftest` 的 tier=3 用例与
+`tools/WhitelistDecouplingTest.java`）。

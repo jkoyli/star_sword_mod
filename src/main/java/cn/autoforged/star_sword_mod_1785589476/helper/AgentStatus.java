@@ -748,6 +748,10 @@ public final class AgentStatus {
         lines.add("guards: " + counterLine(
                 "cn.autoforged.star_sword_mod_1785589476.guard.GuardService",
                 "statusLine", "guards: unavailable"));
+        lines.add("jvmtilock: " + cn.autoforged.star_sword_mod_1785589476.guard.JvmtiLock
+                .describe());
+        lines.add("injectguard: " + cn.autoforged.star_sword_mod_1785589476.guard.InjectGuard
+                .status());
         // 2.5.0：策略档位 + 每个带档位开关 + order.premain/pluginsSeen（唯一映射源 PolicyCatalog）。
         lines.addAll(cn.autoforged.star_sword_mod_1785589476.policy.PolicyStatus.describe(
                 cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get()));
@@ -1031,26 +1035,29 @@ public final class AgentStatus {
         } catch (Throwable ignored) {
             selfCheck = "unknown";
         }
+        String covers = "java-agent only; native loadAgentPath/-agentpath NOT covered";
+        String statusLine = readAttachGuardStatusLine();
+        if (statusLine != null) {
+            java.util.regex.Matcher coversMatch = java.util.regex.Pattern
+                    .compile("covers=(\\S+)").matcher(statusLine);
+            if (coversMatch.find()) {
+                String token = coversMatch.group(1);
+                if (token.contains("getprocaddr-agent-on-attach")) {
+                    covers = "java-agent + native getprocaddr(Agent_OnAttach); "
+                            + "native-direct-call-not-covered";
+                } else if (token.contains("java-agent-only")) {
+                    covers = "java-agent only; native loadAgentPath/-agentpath NOT covered";
+                }
+            }
+        }
         return base
-                + " (" + "covers=java-agent only; native loadAgentPath/-agentpath NOT covered" + ")"
+                + " (" + "covers=" + covers + ")"
                 + "; trusted=" + trusted
                 + "; selfcheck=" + selfCheck;
     }
 
-    private static String describeAttachGuardBase() {
-        String mode;
-        try {
-            mode = System.getProperty("star_sword.attachguard", "audit");
-        } catch (Throwable ignored) {
-            mode = "audit";
-        }
-        if (mode == null || mode.isBlank()) {
-            mode = "audit";
-        }
-        mode = mode.trim().toLowerCase(java.util.Locale.ROOT);
-        if ("off".equals(mode)) {
-            return "off（panic：不装 hook）";
-        }
+    /** 读 native attachguard.status 的整行；没有/读不到返回 null（调用方显示未知）。 */
+    private static String readAttachGuardStatusLine() {
         try {
             String path = System.getProperty("star_sword.attachguard.status");
             if (path == null || path.isBlank()) {
@@ -1080,14 +1087,38 @@ public final class AgentStatus {
                 }
             }
             if (path == null || path.isBlank()) {
-                return mode + "（native 状态未知：未加载 native 或未传 attachguardstatus）";
+                return null;
             }
             java.nio.file.Path file = java.nio.file.Path.of(path);
             if (!java.nio.file.Files.isRegularFile(file)) {
-                return mode + "（native 状态未知：未找到 " + path + "）";
+                return null;
             }
-            String line = java.nio.file.Files.readString(file,
+            return java.nio.file.Files.readString(file,
                     java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String describeAttachGuardBase() {
+        String mode;
+        try {
+            mode = System.getProperty("star_sword.attachguard", "audit");
+        } catch (Throwable ignored) {
+            mode = "audit";
+        }
+        if (mode == null || mode.isBlank()) {
+            mode = "audit";
+        }
+        mode = mode.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("off".equals(mode)) {
+            return "off（panic：不装 hook）";
+        }
+        try {
+            String line = readAttachGuardStatusLine();
+            if (line == null) {
+                return mode + "（native 状态未知：未加载 native 或未找到 attachguard.status）";
+            }
             java.util.regex.Matcher matcher = java.util.regex.Pattern
                     .compile("mode=(\\w+)\\s+(?:request=(\\w+)\\s+)?armed=(\\d+)\\s+reason=(\\S+)")
                     .matcher(line);
