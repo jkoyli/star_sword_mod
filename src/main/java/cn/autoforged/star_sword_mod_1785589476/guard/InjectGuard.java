@@ -1,0 +1,492 @@
+package cn.autoforged.star_sword_mod_1785589476.guard;
+
+import cn.autoforged.star_sword_mod_1785589476.guard.GuardSupport.Counters;
+import cn.autoforged.star_sword_mod_1785589476.helper.selfexempt.SelfExempt;
+
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * <b>注入 API 守卫（决策层）</b>：覆盖 echoes 的 10 条注入 API + agent 注入两个入口。
+ *
+ * <p>覆盖的 {@value #ENTRY_POINT_COUNT} 个入口（与
+ * {@code _research/07-其他模组拆解分析/echoes-of-legend/08-拦截点清单与取舍.md} 对齐）：
+ * <ol>
+ *   <li>{@code QueueUserAPC}（kernel32）</li>
+ *   <li>{@code NtQueueApcThread}（ntdll）</li>
+ *   <li>{@code SetThreadContext}（kernel32）</li>
+ *   <li>{@code NtWriteVirtualMemory}（ntdll）</li>
+ *   <li>{@code NtProtectVirtualMemory}（ntdll）</li>
+ *   <li>{@code NtMapViewOfSection}（ntdll）</li>
+ *   <li>{@code RtlCreateUserThread}（ntdll）</li>
+ *   <li>{@code NtCreateThread}（ntdll）</li>
+ *   <li>{@code CreateRemoteThread}（kernel32）</li>
+ *   <li>{@code SetWinEventHook}（user32）</li>
+ *   <li>{@code instrument.dll!Agent_OnAttach}（运行期 java agent 入口）</li>
+ *   <li>{@code jvm!GetEnv}（取 JVMTI 环境的入口）</li>
+ * </ol>
+ *
+ * <p><b>本类是纯决策层，不安装任何 hook。</b>未来的 native 桥在 inline hook 的
+ * 回调里调用 {@link #decideNative(String, String, String)}：返回的 {@link Decision#allowed()}
+ * 为 false 时才真正拒绝（返回错误/跳过原调用）。Java 侧不做任何系统调用，因此
+ * “本类存在”不等于“拦截面已武装”——{@link #status()} 固定输出 {@code native=not-installed}。
+ *
+ * <h2>调用方身份（E1–E7）</h2>
+ * <ul>
+ *   <li>E1/E2/E5：调用方模块路径 = 本 mod/agent jar、我方 DLL、{@code starsword_jvmti} 前缀；</li>
+ *   <li>E3：调用方 Java 类名命中本 mod/agent 精确包前缀；</li>
+ *   <li>E4：调用发生在登记过的我方线程上；</li>
+ *   <li>E6：平台模块（{@code java.home}、System32/WinSxS、jvm/kernel32 等）；</li>
+ *   <li>E7：准入制只对 {@code mods/} 下的 jar 生效；不在 mods/ 的已识别外来 Java 类按
+ *       “超出准入范围”放行并计数（{@code injectguard.outofscope}），不误伤工具/调试器。</li>
+ * </ul>
+ *
+ * <p>身份不明（模块名/路径都拿不到）⇒ <b>fail-open</b>，放行并记 {@code injectguard.unknown}。
+ * 配置了明确的外来模块后，{@code report} 只记录、{@code deny} 才拒绝。纯 JDK，可离线测试。
+ */
+public final class InjectGuard {
+
+    /** 10 条注入 API（native 侧 hook 的最小集合）。 */
+    public static final List<Point> INJECTION_APIS = List.of(
+            Point.QUEUE_USER_APC,
+            Point.NT_QUEUE_APC_THREAD,
+            Point.SET_THREAD_CONTEXT,
+            Point.NT_WRITE_VIRTUAL_MEMORY,
+            Point.NT_PROTECT_VIRTUAL_MEMORY,
+            Point.NT_MAP_VIEW_OF_SECTION,
+            Point.RTL_CREATE_USER_THREAD,
+            Point.NT_CREATE_THREAD,
+            Point.CREATE_REMOTE_THREAD,
+            Point.SET_WIN_EVENT_HOOK);
+
+    /** 12 个受管入口 = 10 条注入 API + Agent_OnAttach + GetEnv。 */
+    public static final List<Point> ENTRY_POINTS = List.of(
+            Point.QUEUE_USER_APC,
+            Point.NT_QUEUE_APC_THREAD,
+            Point.SET_THREAD_CONTEXT,
+            Point.NT_WRITE_VIRTUAL_MEMORY,
+            Point.NT_PROTECT_VIRTUAL_MEMORY,
+            Point.NT_MAP_VIEW_OF_SECTION,
+            Point.RTL_CREATE_USER_THREAD,
+            Point.NT_CREATE_THREAD,
+            Point.CREATE_REMOTE_THREAD,
+            Point.SET_WIN_EVENT_HOOK,
+            Point.AGENT_ON_ATTACH,
+            Point.GET_ENV);
+
+    public static final int ENTRY_POINT_COUNT = 12;
+
+    private static final Counters COUNTERS = new Counters();
+    private static final String SELF_LIB_PREFIX = "starsword_jvmti";
+
+    /** native 函数名集（平台模块；不是第三方黑名单）。 */
+    private static final Set<String> PLATFORM_MODULES = Set.of(
+            "jvm.dll", "java.dll", "instrument.dll", "ntdll.dll", "kernel32.dll",
+            "kernelbase.dll", "user32.dll", "advapi32.dll", "ucrtbase.dll", "msvcp140.dll");
+
+    private InjectGuard() {
+    }
+
+    // ===================== 覆盖点 =====================
+
+    /** 12 个入口；{@link #UNKNOWN} 仅用于未知/空 point id。 */
+    public enum Point {
+        QUEUE_USER_APC("queue_user_apc", "kernel32!QueueUserAPC", true),
+        NT_QUEUE_APC_THREAD("nt_queue_apc_thread", "ntdll!NtQueueApcThread", true),
+        SET_THREAD_CONTEXT("set_thread_context", "kernel32!SetThreadContext", true),
+        NT_WRITE_VIRTUAL_MEMORY("nt_write_virtual_memory", "ntdll!NtWriteVirtualMemory", true),
+        NT_PROTECT_VIRTUAL_MEMORY("nt_protect_virtual_memory", "ntdll!NtProtectVirtualMemory", true),
+        NT_MAP_VIEW_OF_SECTION("nt_map_view_of_section", "ntdll!NtMapViewOfSection", true),
+        RTL_CREATE_USER_THREAD("rtl_create_user_thread", "ntdll!RtlCreateUserThread", true),
+        NT_CREATE_THREAD("nt_create_thread", "ntdll!NtCreateThread", true),
+        CREATE_REMOTE_THREAD("create_remote_thread", "kernel32!CreateRemoteThread", true),
+        SET_WIN_EVENT_HOOK("set_win_event_hook", "user32!SetWinEventHook", true),
+        AGENT_ON_ATTACH("agent_on_attach", "instrument.dll!Agent_OnAttach", false),
+        GET_ENV("get_env", "jvm!GetEnv", false),
+        UNKNOWN("unknown", "unknown", false);
+
+        private final String id;
+        private final String symbol;
+        private final boolean injectionApi;
+
+        Point(String id, String symbol, boolean injectionApi) {
+            this.id = id;
+            this.symbol = symbol;
+            this.injectionApi = injectionApi;
+        }
+
+        public String id() {
+            return id;
+        }
+
+        /** 形如 {@code ntdll!NtWriteVirtualMemory}；日志/状态用。 */
+        public String symbol() {
+            return symbol;
+        }
+
+        public boolean injectionApi() {
+            return injectionApi;
+        }
+
+        /** 按 id 或 symbol 查找；未知返回 {@link #UNKNOWN}（调用方随后 fail-open）。 */
+        public static Point byId(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return UNKNOWN;
+            }
+            String value = raw.trim().toLowerCase(Locale.ROOT);
+            for (Point point : values()) {
+                if (point.id.equals(value) || point.symbol.toLowerCase(Locale.ROOT).equals(value)) {
+                    return point;
+                }
+            }
+            return UNKNOWN;
+        }
+    }
+
+    /** 调用方类型：Java 类（可带 CodeSource 路径）/ 原生模块 / 完全未知。 */
+    public enum Kind {
+        JAVA_CLASS,
+        NATIVE_MODULE,
+        UNKNOWN
+    }
+
+    /** 身份判定结果。 */
+    public enum Verdict {
+        /** E1–E4：我方。 */
+        SELF,
+        /** E6：平台/框架。 */
+        PLATFORM,
+        /** fail-open：身份不明。 */
+        UNKNOWN,
+        /** E7：已识别外来 Java 类，但不在 mods/，准入制不适用。 */
+        OUT_OF_SCOPE,
+        /** report 档：记录后放行。 */
+        REPORT,
+        /** deny 档：拒绝。 */
+        DENY,
+        /** 开关关闭。 */
+        DISABLED
+    }
+
+    /**
+     * 决策结果；未来 native 桥只读 {@link #allowed()}。
+     *
+     * @param point      入口
+     * @param verdict    判定
+     * @param allowed    true = 放行原调用；false = 拒绝
+     * @param enforceable 该判定是否具备执行条件（目前只有 {@link Verdict#DENY} 为 true）
+     * @param reason     简短原因（日志字段）
+     * @param caller     调用方描述（模块名/路径）
+     */
+    public record Decision(Point point, Verdict verdict, boolean allowed, boolean enforceable,
+                           String reason, String caller) {
+
+        /** 对应的事件名，例如 {@code injectguard.deny}。 */
+        public String event() {
+            return "injectguard." + verdict.name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /**
+     * 调用方身份。
+     *
+     * @param name 模块名或 Java 类名；未知为空串
+     * @param path 模块/CodeSource 路径；未知为 null
+     * @param kind 类型
+     */
+    public record Caller(String name, String path, Kind kind) {
+
+        public Caller {
+            name = name == null ? "" : name;
+            kind = kind == null ? Kind.UNKNOWN : kind;
+        }
+
+        public static Caller unknown() {
+            return new Caller("", null, Kind.UNKNOWN);
+        }
+
+        public static Caller javaClass(String binaryName, String codeSourcePath) {
+            return new Caller(binaryName, codeSourcePath, Kind.JAVA_CLASS);
+        }
+
+        public static Caller nativeModule(String moduleName, String modulePath) {
+            return new Caller(moduleName, modulePath, Kind.NATIVE_MODULE);
+        }
+
+        /** 按“像不像路径”猜测类型；JNI 桥只给字符串时用。 */
+        public static Caller guess(String name, String path) {
+            if ((name == null || name.isBlank()) && (path == null || path.isBlank())) {
+                return unknown();
+            }
+            if (path != null && !path.isBlank()) {
+                return nativeModule(name, path);
+            }
+            if (GuardSupport.looksLikePath(name)) {
+                return nativeModule(name, name);
+            }
+            return javaClass(name, null);
+        }
+
+        public String describe() {
+            String module = GuardSupport.shortName(name);
+            if (path == null || path.isBlank()) {
+                return module;
+            }
+            return module + "(" + GuardSupport.fileName(path) + ")";
+        }
+    }
+
+    // ===================== 决策 =====================
+
+    /** 用策略开关 {@code injectguard} 的当前档位决策。 */
+    public static Decision evaluate(Caller caller, Point point) {
+        return evaluate(caller, point, GuardSupport.policyMode("injectguard", GuardSupport.Mode.REPORT));
+    }
+
+    /**
+     * 显式档位决策。
+     *
+     * <p>顺序：E4 线程豁免 → E1/E2/E3/E5 自我 → E6 平台 → E7 范围 → unknown fail-open →
+     * report/deny。任何异常都回落为放行。
+     */
+    public static Decision evaluate(Caller caller, Point point, GuardSupport.Mode mode) {
+        Point target = point == null ? Point.UNKNOWN : point;
+        GuardSupport.Mode effective = mode == null ? GuardSupport.Mode.REPORT : mode;
+        try {
+            COUNTERS.inc("evaluated");
+
+            if (SelfExempt.isSelfThread(Thread.currentThread())) {
+                COUNTERS.inc("exempt-thread");
+                return new Decision(target, Verdict.SELF, true, false,
+                        "E4-self-thread", caller == null ? "<none>" : caller.describe());
+            }
+
+            Caller source = caller == null ? Caller.unknown() : caller;
+            Verdict verdict = classify(source);
+            String callerText = source.describe();
+
+            if (effective == GuardSupport.Mode.OFF) {
+                COUNTERS.inc("disabled");
+                return new Decision(target, Verdict.DISABLED, true, false, "switch-off", callerText);
+            }
+
+            switch (verdict) {
+                case SELF:
+                case PLATFORM:
+                    COUNTERS.inc("exempt");
+                    COUNTERS.inc(verdict == Verdict.SELF ? "exempt-self" : "exempt-platform");
+                    return new Decision(target, verdict, true, false,
+                            verdict == Verdict.SELF ? "E1-E5-self" : "E6-platform", callerText);
+                case UNKNOWN:
+                    COUNTERS.inc("unknown");
+                    GuardSupport.emit("injectguard.unknown",
+                            "point=" + target.id() + " caller=" + callerText);
+                    return new Decision(target, Verdict.UNKNOWN, true, false,
+                            "fail-open-unknown", callerText);
+                case OUT_OF_SCOPE:
+                    COUNTERS.inc("outofscope");
+                    GuardSupport.emit("injectguard.outofscope",
+                            "point=" + target.id() + " caller=" + callerText);
+                    return new Decision(target, Verdict.OUT_OF_SCOPE, true, false,
+                            "E7-mods-only", callerText);
+                default:
+                    break;
+            }
+
+            if (effective == GuardSupport.Mode.REPORT) {
+                COUNTERS.inc("report");
+                GuardSupport.emit("injectguard.report",
+                        "point=" + target.id() + " caller=" + callerText + " allowed=1");
+                return new Decision(target, Verdict.REPORT, true, false,
+                        "foreign-report", callerText);
+            }
+
+            COUNTERS.inc("deny");
+            COUNTERS.inc("deny." + target.id());
+            GuardSupport.emit("injectguard.deny",
+                    "point=" + target.id() + " caller=" + callerText + " allowed=0");
+            return new Decision(target, Verdict.DENY, false, true, "foreign-deny", callerText);
+        } catch (Throwable ignored) {
+            // 任何判定异常都必须放行（fail-open），并留下计数。
+            COUNTERS.inc("failed-open");
+            return new Decision(target, Verdict.UNKNOWN, true, false,
+                    "decision-failed-open", caller == null ? "<none>" : caller.describe());
+        }
+    }
+
+    /**
+     * 未来 native 桥的唯一入口：只传字符串，不依赖 Java 对象。
+     *
+     * <p>该方法不做任何 native 调用、不安装 hook；它只是把 native 已经看到的
+     * {@code point} 与调用方模块映射到同一套决策。未知 point 一律 fail-open。
+     */
+    public static Decision decideNative(String pointId, String callerModuleName, String callerModulePath) {
+        Point point = Point.byId(pointId);
+        Caller caller = Caller.guess(callerModuleName, callerModulePath);
+        if (point == Point.UNKNOWN) {
+            COUNTERS.inc("unknown-point");
+            GuardSupport.emit("injectguard.unknown",
+                    "point=" + GuardSupport.shortName(pointId) + " caller=" + caller.describe()
+                            + " reason=unknown-point");
+            return new Decision(Point.UNKNOWN, Verdict.UNKNOWN, true, false,
+                    "fail-open-unknown-point", caller.describe());
+        }
+        return evaluate(caller, point);
+    }
+
+    // ===================== 身份判据 =====================
+
+    /**
+     * 用 {@link StackWalker} 取“直接调用决策层的那个 Java 类”。
+     *
+     * <p>跳过 {@code guard} 包自己的帧，避免把 {@link InjectGuard} 当成调用方；取不到
+     * （native 线程、反射、栈遍历失败）返回 {@link Caller#unknown()}，由决策层 fail-open。
+     * 只读类名 + CodeSource 路径，不触发类初始化。
+     */
+    public static Caller callerFromStack() {
+        try {
+            return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
+                    .walk(frames -> frames
+                            .filter(frame -> !frame.getClassName()
+                                    .startsWith(GuardSupport.GUARD_PACKAGE))
+                            .findFirst()
+                            .map(frame -> {
+                                Class<?> type = frame.getDeclaringClass();
+                                return Caller.javaClass(type.getName(), codeSource(type));
+                            })
+                            .orElseGet(Caller::unknown));
+        } catch (Throwable ignored) {
+            return Caller.unknown();
+        }
+    }
+
+    private static String codeSource(Class<?> type) {
+        try {
+            var source = type.getProtectionDomain().getCodeSource();
+            if (source == null || source.getLocation() == null) {
+                return null;
+            }
+            return Paths.get(source.getLocation().toURI()).toString();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 按 E1–E7 分类调用方；未知/异常返回 {@link Verdict#UNKNOWN}。 */
+    public static Verdict classify(Caller caller) {
+        if (caller == null) {
+            return Verdict.UNKNOWN;
+        }
+        String name = caller.name();
+        String path = caller.path();
+        boolean hasName = name != null && !name.isBlank();
+        boolean hasPath = path != null && !path.isBlank();
+        if (!hasName && !hasPath) {
+            return Verdict.UNKNOWN;
+        }
+
+        try {
+            // E3：我方 Java 类（精确包前缀）。
+            if (caller.kind() == Kind.JAVA_CLASS && hasName && SelfExempt.isSelfClass(name)) {
+                return Verdict.SELF;
+            }
+            // E4 例外之后，先看我方类/模块名，避免 isPlatformClass 把 agent 类误判。
+            if (hasName && isSelfName(name)) {
+                return Verdict.SELF;
+            }
+
+            // E1/E2/E5：路径命中我方 jar / 我方 DLL。
+            if (hasPath) {
+                Path module = safePath(path);
+                if (module != null && (SelfExempt.isSelfJar(module) || SelfExempt.isSelfModule(module))) {
+                    return Verdict.SELF;
+                }
+                // E6：平台模块（路径/文件名，不依赖类加载器）。
+                if (isPlatformModule(path, name)) {
+                    return Verdict.PLATFORM;
+                }
+            }
+
+            // E6：平台/框架 Java 类。
+            if (caller.kind() == Kind.JAVA_CLASS && hasName && SelfExempt.isPlatformClass(name)) {
+                return Verdict.PLATFORM;
+            }
+
+            // E7：准入制只对 mods/ 下的 jar 生效；外来 Java 类不在 mods/ ⇒ 不拦。
+            if (caller.kind() == Kind.JAVA_CLASS && hasPath && !GuardSupport.isUnderMods(path)) {
+                return Verdict.OUT_OF_SCOPE;
+            }
+
+            // 已知外来模块：进入 report/deny 分支。
+            return Verdict.REPORT;
+        } catch (Throwable ignored) {
+            return Verdict.UNKNOWN;
+        }
+    }
+
+    private static boolean isSelfName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.startsWith(SELF_LIB_PREFIX)
+                || lower.contains("star_sword")
+                || name.equals(SelfExempt.AGENT_MAIN)
+                || name.startsWith(SelfExempt.SELF_PACKAGE);
+    }
+
+    private static boolean isPlatformModule(String rawPath, String rawName) {
+        String path = GuardSupport.normalizePath(rawPath);
+        if (!path.isEmpty()) {
+            if (path.contains("\\windows\\system32") || path.contains("\\windows\\syswow64")
+                    || path.contains("\\windows\\winsxs")) {
+                return true;
+            }
+            String javaHome = System.getProperty("java.home");
+            String normalizedHome = GuardSupport.normalizePath(javaHome);
+            if (!normalizedHome.isEmpty() && path.startsWith(normalizedHome)) {
+                return true;
+            }
+        }
+        String moduleName = GuardSupport.fileName(rawPath).toLowerCase(Locale.ROOT);
+        if (PLATFORM_MODULES.contains(moduleName)) {
+            return true;
+        }
+        String name = rawName == null ? "" : rawName.trim().toLowerCase(Locale.ROOT);
+        return PLATFORM_MODULES.contains(name);
+    }
+
+    private static Path safePath(String raw) {
+        try {
+            return Paths.get(raw);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    // ===================== 状态 =====================
+
+    /** 一行状态；{@code native=not-installed} 明确本类没有安装任何 hook。 */
+    public static String status() {
+        GuardSupport.Mode mode = GuardSupport.policyMode("injectguard", GuardSupport.Mode.REPORT);
+        return "injectguard mode=" + GuardSupport.modeName(mode)
+                + " points=" + ENTRY_POINT_COUNT
+                + " injectApis=" + INJECTION_APIS.size()
+                + " report=" + COUNTERS.get("report")
+                + " deny=" + COUNTERS.get("deny")
+                + " unknown=" + COUNTERS.get("unknown")
+                + " exempt=" + COUNTERS.get("exempt")
+                + " outofscope=" + COUNTERS.get("outofscope")
+                + " native=not-installed decisionOnly=true coverage=10-inject-api+Agent_OnAttach+GetEnv";
+    }
+
+    /** 计数器（测试/状态页用）。 */
+    public static Counters counters() {
+        return COUNTERS;
+    }
+
+    /** 测试隔离。 */
+    public static void resetForTest() {
+        COUNTERS.clear();
+    }
+}

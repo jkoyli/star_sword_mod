@@ -18,7 +18,8 @@
 #define SS_POLICY_PATH "config/star_sword/policy.state.tsv"
 #define SS_POLICY_POLL_MS 200
 #define SS_POLICY_MAX_BYTES (64u * 1024u)
-#define SS_POLICY_SLOTS 24
+/* 2.6.0：PolicyCatalog 30 个键 + version/forced/pluginsSeen/order.premain/updatedAt 余量。 */
+#define SS_POLICY_SLOTS 40
 
 typedef struct {
     char id[48];
@@ -94,6 +95,20 @@ static void ss_policy_reset(void)
     ss_policy_put("contractl2", "dryrun");
     ss_policy_put("s3", "dryrun");
     ss_policy_put("dispatch", "off");
+    ss_policy_put("pluginguard.tier", "1");
+    ss_policy_put("learn", "auto");
+    ss_policy_put("deathtrap.closeall", "off");
+    ss_policy_put("deathtrap.panic", "on");
+    ss_policy_put("jvmtilock.mode", "report");
+    ss_policy_put("serviceGuard", "report");
+    ss_policy_put("eventgate", "report");
+    ss_policy_put("mixinguard", "report");
+    ss_policy_put("injectguard", "report");
+    ss_policy_put("fieldguard", "report");
+    ss_policy_put("libguard", "report");
+    ss_policy_put("threadguard", "off");
+    ss_policy_put("daemon", "on");
+    ss_policy_put("renderguard", "report");
     ss_policy_put("forced", "");
     ss_policy_put("pluginsSeen", "0");
     ss_policy_put("order.premain", s_premain_first ? "first" : "later");
