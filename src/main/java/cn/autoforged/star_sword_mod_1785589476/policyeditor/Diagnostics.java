@@ -76,8 +76,14 @@ public final class Diagnostics {
         out.add(digest("active.tsv", config.resolve("active.tsv")));
         out.add(digest("trust.jsonl", config.resolve("trust.jsonl")));
         out.add(digest("logs/star_sword_early.marker", dir.resolve("logs/star_sword_early.marker")));
+        out.add(digest("logs/star_sword.heartbeat", dir.resolve("logs/star_sword.heartbeat")));
         out.add(digest("logs/star_sword_policy.log", dir.resolve("logs/star_sword_policy.log")));
         return out;
+    }
+
+    /** mods/ + run/mods 下的 jar 数（只读；不哈希）。 */
+    public static int pluginJarCount(Path gameDir) {
+        return ModsScanner.jarFiles(gameDir).size();
     }
 
     public static FileDigest digest(String label, Path path) {
@@ -219,6 +225,8 @@ public final class Diagnostics {
                 .append(" mode=").append(state.getOrDefault("mode", "—"))
                 .append(" pluginsSeen=").append(state.getOrDefault("pluginsSeen", "—"))
                 .append('\n');
+        out.append("plugin jars: ").append(pluginJarCount(dir))
+                .append("  (").append(ModsScanner.dirsText(dir)).append(")\n");
         out.append("\n进程:\n");
         List<ProcessInfo> processes = gameProcesses(dir);
         boolean any = false;

@@ -39,6 +39,30 @@ public final class StartupArgs {
         public String first() {
             return arguments.isEmpty() ? "" : arguments.get(0);
         }
+
+        /**
+         * {@code -agentpath:<dll>=} 之后的选项串（不含等号与路径），供单独复制。
+         * 例如 {@code log=...\starsword_jvmti.log,selftest=1}。
+         */
+        public String agentPathOptions() {
+            String first = first();
+            if (first.startsWith("\"")) {
+                first = first.substring(1);
+            }
+            if (!first.startsWith("-agentpath:")) {
+                return "";
+            }
+            int marker = first.indexOf("=log=");
+            int equals = marker >= 0 ? marker : first.indexOf('=');
+            if (equals < 0 || equals + 1 >= first.length()) {
+                return "";
+            }
+            String options = first.substring(equals + 1);
+            if (options.endsWith("\"")) {
+                options = options.substring(0, options.length() - 1);
+            }
+            return options;
+        }
     }
 
     private StartupArgs() {
@@ -116,7 +140,7 @@ public final class StartupArgs {
                 + "初始化；运行期 attach 只能是 later。";
     }
 
-    /** 打包 jar 自身位置优先；开发环境退回 build/libs / dist 里最新的 2.5.0 jar。 */
+    /** 打包 jar 自身位置优先；开发环境退回 build/libs / dist 里最新的 2.6.0 jar。 */
     public static String resolveAgentJar() {
         String override = System.getProperty(AGENT_JAR_PROPERTY);
         if (override != null && !override.isBlank()) {
@@ -134,20 +158,22 @@ public final class StartupArgs {
         }
         Path cwd = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
         for (Path candidate : List.of(
-                cwd.resolve("build/libs/star_sword_mod-2.5.0.jar"),
-                cwd.resolve("dist/star_sword_mod-2.5.0.JAR"),
-                cwd.resolve("dist/star_sword_mod-2.5.0.jar"))) {
+                cwd.resolve("build/libs/star_sword_mod-2.6.0.jar"),
+                cwd.resolve("dist/star_sword_mod-2.6.0.JAR"),
+                cwd.resolve("dist/star_sword_mod-2.6.0.jar"))) {
             if (Files.isRegularFile(candidate)) {
                 return candidate.normalize().toString();
             }
         }
+        // 版本号还没同步时（例如发布前 gradle.properties 仍是上一版），退回最新的发布 jar，
+        // 避免启动参数页指向一个已经不存在的旧文件名。
         for (Path base : List.of(cwd.resolve("build/libs"), cwd.resolve("dist"))) {
             Path newest = newestJar(base);
             if (newest != null) {
                 return newest.toString();
             }
         }
-        return cwd.resolve("build/libs/star_sword_mod-2.5.0.jar").normalize().toString();
+        return cwd.resolve("build/libs/star_sword_mod-2.6.0.jar").normalize().toString();
     }
 
     private static Path newestJar(Path dir) {

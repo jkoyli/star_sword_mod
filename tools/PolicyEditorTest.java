@@ -22,10 +22,17 @@ import java.util.List;
  * java -cp "build\tools-test;build\classes\java\main" PolicyEditorTest
  * </pre>
  *
- * <p>前 58 项来自编辑器自身的 headless 自检（{@code --self-test} 同源），
- * 这里再补 CLI 退出码、--check 输出与“源码无 MC import”等外部断言。
+ * <p>内建自检项全部来自编辑器自身的 headless 自检（{@code --self-test} 同源），
+ * 这里再补 CLI 退出码、--check 输出、页签/第三档文案与“源码无 MC import”等外部断言。
  */
 public final class PolicyEditorTest {
+
+    /** P3-E 后果段落的独立副本（与编辑器常量逐字比对）。 */
+    private static final String EXPECTED_CONSEQUENCE =
+            "第三档是准入制：开启后，mods/ 目录中所有不在白名单（平台/本模组/trust.jsonl）里的 jar "
+                    + "都会被立即在内存中打空、拒绝后续接入并摘除其席位——包括你没有主动怀疑过的模组。"
+                    + "该操作只对本次进程生效，重启完全恢复；已打空的类无法在进程内还原。"
+                    + "开启即视为你已知情并接受该后果。把某个 jar 的 SHA 加入 trust.jsonl 即可放行它。";
 
     private static int checks;
     private static int passed;
@@ -47,7 +54,25 @@ public final class PolicyEditorTest {
         check("内建自检项数 >= 30", result.total() >= 30);
         check("编辑器展示项数 == PolicyCatalog 总表项数",
                 PolicyEditorModel.tableRowCount() == PolicyCatalog.switches().size());
-        check("总表仍是 11 项", PolicyCatalog.switches().size() == 11);
+        check("总表至少 24 项（2.6.0 新增）", PolicyCatalog.switches().size() >= 24);
+        check("每个开关都在总表占一行（行数 == catalog size）",
+                PolicyEditorModel.tableRowCount() == PolicyCatalog.switches().size()
+                        && PolicyEditorModel.tableRows().size() == PolicyCatalog.switches().size());
+        check("页签数量 = 6", PolicyEditorFrame.TAB_TITLES.size() == 6);
+        check("第三档页签存在", PolicyEditorFrame.TAB_TITLES.contains(PolicyEditorFrame.TAB_THIRD_TIER));
+        int switchesTab = PolicyEditorFrame.TAB_TITLES.indexOf(PolicyEditorFrame.TAB_SWITCHES);
+        int thirdTab = PolicyEditorFrame.TAB_TITLES.indexOf(PolicyEditorFrame.TAB_THIRD_TIER);
+        int targetsTab = PolicyEditorFrame.TAB_TITLES.indexOf(PolicyEditorFrame.TAB_TARGETS);
+        check("第三档页签在开关总表与 targets 之间",
+                switchesTab >= 0 && thirdTab == switchesTab + 1 && targetsTab == thirdTab + 1);
+        check("P3-E 后果段落逐字一致",
+                EXPECTED_CONSEQUENCE.equals(PolicyEditorFrame.THIRD_TIER_CONSEQUENCE));
+        check("P3-E 段落与 ModsScanner 同源",
+                PolicyEditorFrame.THIRD_TIER_CONSEQUENCE
+                        .equals(cn.autoforged.star_sword_mod_1785589476.policyeditor
+                                .ModsScanner.CONSEQUENCE_TEXT));
+        check("保存失败原因是中文且不含英文异常原串", saveFailureLocalized());
+        check("build.gradle 的 Main-Class 指向 PolicyEditorMain", mainClassConfigured());
         PolicySwitch attach = PolicyCatalog.get("attachguard");
         PolicySwitch exit = PolicyCatalog.get("exitblock");
         PolicySwitch plugin = PolicyCatalog.get("pluginguard");
@@ -94,9 +119,14 @@ public final class PolicyEditorTest {
         check("PolicyEditorMain --self-test 返回 0", selfTestExitZero());
 
         String checkText = checkOutput();
-        check("--check 打印 11 行开关",
-                countOccurrences(checkText, "\n") >= 11 && checkText.contains("attachguard")
+        check("--check 打印全部开关",
+                countOccurrences(checkText, "\n") >= PolicyCatalog.switches().size()
+                        && checkText.contains("attachguard")
                         && checkText.contains("selfguard"));
+        check("--check 含第三档/拦截面新开关",
+                checkText.contains("pluginguard.tier")
+                        && checkText.contains("renderguard")
+                        && checkText.contains("threadguard"));
         check("--check 对坏 policy.json 回落 coexist",
                 checkText.contains("fallback coexist") || checkText.contains("INVALID"));
 
@@ -105,6 +135,26 @@ public final class PolicyEditorTest {
                 + " " + passed + "/" + checks + " checks");
         if (checks != passed) {
             System.exit(1);
+        }
+    }
+
+    private static boolean saveFailureLocalized() {
+        String reason = PolicyEditorFrame.saveFailureReason(
+                new cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore
+                        .PolicyStoreException("cannot write C:/x/policy.json: AccessDeniedException"));
+        return reason.codePoints().anyMatch(cp -> cp >= 0x4E00 && cp <= 0x9FFF)
+                && !reason.contains("cannot write")
+                && !reason.contains("AccessDeniedException");
+    }
+
+    private static boolean mainClassConfigured() {
+        try {
+            String gradle = Files.readString(Path.of("build.gradle"), StandardCharsets.UTF_8);
+            return gradle.contains("Main-Class")
+                    && gradle.contains("cn.autoforged.star_sword_mod_1785589476"
+                            + ".policyeditor.PolicyEditorMain");
+        } catch (Exception error) {
+            return false;
         }
     }
 

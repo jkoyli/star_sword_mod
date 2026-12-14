@@ -3,6 +3,7 @@ package cn.autoforged.star_sword_mod_1785589476.policyeditor;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyCatalog;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyDocument;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyResolver;
+import cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicySwitch;
 
 import java.nio.charset.StandardCharsets;
@@ -12,12 +13,20 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * {@code --self-test} 的全部断言。只用 JDK + policy 包，不初始化 Swing、
  * 不读用户目录、不碰真实游戏目录（全部在临时目录里）。
  */
 public final class EditorSelfTest {
+
+    /** P3-E 后果段落的独立副本：用于逐字断言 UI 常量没有被改写。 */
+    static final String EXPECTED_CONSEQUENCE =
+            "第三档是准入制：开启后，mods/ 目录中所有不在白名单（平台/本模组/trust.jsonl）里的 jar "
+                    + "都会被立即在内存中打空、拒绝后续接入并摘除其席位——包括你没有主动怀疑过的模组。"
+                    + "该操作只对本次进程生效，重启完全恢复；已打空的类无法在进程内还原。"
+                    + "开启即视为你已知情并接受该后果。把某个 jar 的 SHA 加入 trust.jsonl 即可放行它。";
 
     public record Result(int total, int passed, List<String> failures) {
         public boolean ok() {
@@ -58,6 +67,8 @@ public final class EditorSelfTest {
     private void runAll() {
         tableChecks();
         documentationChecks();
+        thirdTierUiChecks();
+        modsScannerChecks();
         targetsChecks();
         filesystemChecks();
         trustChecks();
@@ -68,7 +79,9 @@ public final class EditorSelfTest {
     private void tableChecks() {
         List<PolicySwitch> rows = PolicyEditorModel.tableRows();
         check("总表展示项数 == PolicyCatalog.switches()", rows.size() == PolicyCatalog.switches().size());
-        check("总表展示 11 项", rows.size() == 11);
+        check("总表至少 24 项（2.6.0 新增 14 项）", rows.size() >= 24);
+        check("总表项数派生自 PolicyCatalog，不写死",
+                rows.size() == PolicyCatalog.switches().size() && rows.size() > 11);
         check("分组顺序 == PolicyCatalog.groups()",
                 PolicyEditorModel.groups().equals(PolicyCatalog.groups()));
         int grouped = 0;
@@ -196,6 +209,100 @@ public final class EditorSelfTest {
                 && defend.pluginguardTargets.isEmpty());
         check("改为 defend 后结构化错误清空",
                 PolicyEditorFrame.structuredErrors(defend).isEmpty());
+    }
+
+    private void thirdTierUiChecks() {
+        check("页签数量 = 6", PolicyEditorFrame.TAB_TITLES.size() == 6);
+        check("第三档页签存在", PolicyEditorFrame.TAB_TITLES.contains(PolicyEditorFrame.TAB_THIRD_TIER));
+        int switches = PolicyEditorFrame.TAB_TITLES.indexOf(PolicyEditorFrame.TAB_SWITCHES);
+        int third = PolicyEditorFrame.TAB_TITLES.indexOf(PolicyEditorFrame.TAB_THIRD_TIER);
+        int targets = PolicyEditorFrame.TAB_TITLES.indexOf(PolicyEditorFrame.TAB_TARGETS);
+        check("第三档页签在“开关总表”与“targets”之间",
+                switches >= 0 && third == switches + 1 && targets == third + 1);
+        check("第三档后果段落逐字一致",
+                EXPECTED_CONSEQUENCE.equals(PolicyEditorFrame.THIRD_TIER_CONSEQUENCE));
+        check("第三档后果段落与扫描器同源",
+                PolicyEditorFrame.THIRD_TIER_CONSEQUENCE.equals(ModsScanner.CONSEQUENCE_TEXT));
+
+        String reason = PolicyEditorFrame.saveFailureReason(
+                new PolicyStore.PolicyStoreException(
+                        "cannot write C:/game/config/star_sword/policy.json: AccessDeniedException"));
+        check("保存失败原因是中文", containsHan(reason));
+        check("保存失败原因不含英文异常原串",
+                !reason.contains("cannot write") && !reason.contains("AccessDeniedException"));
+        check("保存失败修复建议是中文",
+                containsHan(PolicyEditorFrame.saveFailureRepair(
+                        new PolicyStore.PolicyStoreException("read-back mismatch: wrote x but read y"))));
+        check("保存失败原因不是验证异常的英文原串",
+                !PolicyEditorFrame.saveFailureReason(
+                                new PolicyStore.PolicyStoreException("invalid policy: bad value"))
+                        .contains("invalid policy"));
+    }
+
+    private void modsScannerChecks() {
+        Path gameDir = null;
+        Path overrideDir = null;
+        String previous = System.getProperty(ModsScanner.MODS_DIR_PROPERTY);
+        try {
+            gameDir = Files.createTempDirectory("ss-third-tier-selftest-");
+            Path mods = gameDir.resolve("mods");
+            Files.createDirectories(mods);
+            writeJar(mods.resolve("star_sword_mod-9.9.9.jar"), "self");
+            writeJar(mods.resolve("forge-1.20.1-universal.jar"), "platform");
+            writeJar(mods.resolve("trusted.jar"), "trusted");
+            writeJar(mods.resolve("evil.jar"), "evil");
+            Path runMods = gameDir.resolve("run/mods");
+            Files.createDirectories(runMods);
+            writeJar(runMods.resolve("nested.jar"), "nested");
+            String trustedSha = ModsScanner.sha256(mods.resolve("trusted.jar"));
+            Path config = gameDir.resolve(PolicyFiles.CONFIG_DIR);
+            Files.createDirectories(config);
+            Files.writeString(config.resolve(PolicyFiles.TRUST_FILE),
+                    "{\"path\":\"mods/trusted.jar\",\"sha256\":\"" + trustedSha + "\"}\n",
+                    StandardCharsets.UTF_8);
+            TrustFile trust = TrustFile.read(config.resolve(PolicyFiles.TRUST_FILE));
+            List<ModsScanner.ModJar> jars = ModsScanner.scan(gameDir, trust);
+            check("第三档扫描到 mods/ 与 run/mods 的 5 个 jar", jars.size() == 5);
+            Map<String, ModsScanner.Kind> kinds = jars.stream().collect(
+                    Collectors.toMap(ModsScanner.ModJar::fileName, ModsScanner.ModJar::kind));
+            check("W2 本模组按文件名识别",
+                    kinds.get("star_sword_mod-9.9.9.jar") == ModsScanner.Kind.SELF);
+            check("W1 平台按平台组件名识别",
+                    kinds.get("forge-1.20.1-universal.jar") == ModsScanner.Kind.PLATFORM);
+            check("W3 trust 按 SHA/路径识别",
+                    kinds.get("trusted.jar") == ModsScanner.Kind.TRUST);
+            check("未知 jar 判未授权（将被拦）",
+                    kinds.get("evil.jar") == ModsScanner.Kind.UNAUTHORIZED);
+            check("run/mods 下的 jar 也被扫描",
+                    kinds.get("nested.jar") == ModsScanner.Kind.UNAUTHORIZED);
+            check("每个 jar 都有 12 位 SHA-12",
+                    jars.stream().allMatch(jar -> jar.sha12().length() == 12));
+            check("未授权 jar 数量 = 2",
+                    jars.stream().filter(ModsScanner.ModJar::blocked).count() == 2);
+
+            overrideDir = Files.createTempDirectory("ss-mods-dir-override-");
+            Path custom = overrideDir.resolve("mods");
+            Files.createDirectories(custom);
+            writeJar(custom.resolve("only.jar"), "only");
+            System.setProperty(ModsScanner.MODS_DIR_PROPERTY, custom.toString());
+            List<ModsScanner.ModJar> only = ModsScanner.scan(gameDir, trust);
+            check("-Dstar_sword.mods.dir 覆盖后只扫该目录",
+                    only.size() == 1 && only.get(0).fileName().equals("only.jar"));
+        } catch (Exception error) {
+            fail("第三档扫描自检异常: " + error);
+        } finally {
+            if (previous == null) {
+                System.clearProperty(ModsScanner.MODS_DIR_PROPERTY);
+            } else {
+                System.setProperty(ModsScanner.MODS_DIR_PROPERTY, previous);
+            }
+            deleteTree(gameDir);
+            deleteTree(overrideDir);
+        }
+    }
+
+    private static void writeJar(Path file, String content) throws Exception {
+        Files.writeString(file, content, StandardCharsets.UTF_8);
     }
 
     private void targetsChecks() {
@@ -337,6 +444,9 @@ public final class EditorSelfTest {
             PolicyResolver.Result resolved = PolicyResolver.resolve(doc);
             StartupArgs.Plan plan = StartupArgs.build(gameDir, resolved);
             check("首行是 -agentpath", plan.first().startsWith("-agentpath:"));
+            check("选项串可单独复制且包含 log/selftest",
+                    plan.agentPathOptions().contains("log=")
+                            && plan.agentPathOptions().contains("selftest=1"));
             check("包含 -javaagent", plan.text().contains("-javaagent:"));
             check("包含 -Dstar_sword.policy.dir",
                     plan.text().contains("-Dstar_sword.policy.dir="));
@@ -346,6 +456,12 @@ public final class EditorSelfTest {
                     plan.text().contains("-Dstar_sword.attachguard=audit"));
             check("包含 agent.entry=STARTUP_AGENTPATH",
                     plan.text().contains("-Dstar_sword.agent.entry=STARTUP_AGENTPATH"));
+            System.setProperty(StartupArgs.NATIVE_LIB_PROPERTY,
+                    "C:/tmp/dir with space/starsword_jvmti.dll");
+            StartupArgs.Plan spaced = StartupArgs.build(gameDir, resolved);
+            check("带空格路径时选项串仍可单独复制",
+                    spaced.agentPathOptions().contains("log=")
+                            && spaced.agentPathOptions().contains("selftest=1"));
         } finally {
             System.clearProperty(StartupArgs.AGENT_JAR_PROPERTY);
             System.clearProperty(StartupArgs.NATIVE_LIB_PROPERTY);
@@ -360,6 +476,11 @@ public final class EditorSelfTest {
             Path log = gameDir.resolve("logs/star_sword_early.marker");
             Files.createDirectories(log.getParent());
             Files.writeString(log, "early=1\n", StandardCharsets.UTF_8);
+            Path heartbeat = gameDir.resolve("logs/star_sword.heartbeat");
+            Files.writeString(heartbeat, "pid=1 ts=2 cflh=3\n", StandardCharsets.UTF_8);
+            Path mods = gameDir.resolve("mods");
+            Files.createDirectories(mods);
+            writeJar(mods.resolve("plugin.jar"), "plugin");
             Diagnostics.FileDigest digest = Diagnostics.digest(
                     "logs/star_sword_early.marker", log);
             check("诊断文件存在", digest.exists());
@@ -367,8 +488,11 @@ public final class EditorSelfTest {
             check("诊断行数正确", digest.lines() == 1);
             check("诊断缺失文件标记 missing",
                     !Diagnostics.digest("missing", gameDir.resolve("nope")).exists());
+            check("诊断插件 jar 数 = 1", Diagnostics.pluginJarCount(gameDir) == 1);
             String render = Diagnostics.render(gameDir);
             check("诊断文本含 early marker", render.contains("star_sword_early.marker"));
+            check("诊断文本含 heartbeat", render.contains("star_sword.heartbeat"));
+            check("诊断文本含插件 jar 数", render.contains("plugin jars: 1"));
         } catch (Exception error) {
             fail("诊断自检异常: " + error);
         } finally {

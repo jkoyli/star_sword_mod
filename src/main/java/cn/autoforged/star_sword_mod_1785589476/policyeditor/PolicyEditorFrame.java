@@ -4,6 +4,7 @@ import cn.autoforged.star_sword_mod_1785589476.policy.PolicyCatalog;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyDocument;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyDocument.PolicyError;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyResolver;
+import cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicySwitch;
 
 import javax.swing.AbstractCellEditor;
@@ -44,7 +45,7 @@ import java.awt.GridLayout;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -54,11 +55,25 @@ import java.util.Map;
 /**
  * 最小但完整的策略编辑器主窗口。
  *
- * <p>五个页签对应 docs/policy.md §6：档位 / 开关总表 / targets / 启动参数 / 诊断。
+ * <p>六个页签：档位 / 开关总表 / 第三档 / targets / 启动参数 / 诊断。
  * 所有开关行都从 {@link PolicyCatalog} 读取；本类不硬编码第二份默认值或档位。
- * 只读写 {@code <gameDir>/config/star_sword/*}，绝不碰 {@code mods/*.jar}。
+ * 只读写 {@code <gameDir>/config/star_sword/*}，绝不碰 {@code mods/*.jar}
+ * （第三档页只“列目录 + 算哈希”，jar 内容一个字节都不改）。
  */
 public final class PolicyEditorFrame extends JFrame {
+
+    public static final String TAB_MODE = "档位";
+    public static final String TAB_SWITCHES = "开关总表";
+    public static final String TAB_THIRD_TIER = "第三档";
+    public static final String TAB_TARGETS = "targets";
+    public static final String TAB_STARTUP = "启动参数";
+    public static final String TAB_DIAGNOSTICS = "诊断";
+    /** 页签顺序（测试直接断言；UI 也按同一顺序构建）。 */
+    public static final List<String> TAB_TITLES = List.of(
+            TAB_MODE, TAB_SWITCHES, TAB_THIRD_TIER, TAB_TARGETS, TAB_STARTUP, TAB_DIAGNOSTICS);
+
+    /** P3-E 后果段落（逐字固定；与第三档确认框共用同一个常量）。 */
+    public static final String THIRD_TIER_CONSEQUENCE = ModsScanner.CONSEQUENCE_TEXT;
 
     private static final Color BG = Color.WHITE;
     private static final Color MUTED = new Color(0x6E6E6E);
@@ -99,8 +114,23 @@ public final class PolicyEditorFrame extends JFrame {
     private final JTextField trustSha = new JTextField();
     private final JTextField trustNote = new JTextField();
     private final JLabel trustStatus = new JLabel(" ");
+    private JLabel targetsBlockCard;
+
+    private final ModsTableModel modsModel = new ModsTableModel();
+    private final JTable modsTable = new JTable(modsModel);
+    private final JLabel modsStatus = new JLabel(" ");
+    private final JLabel modsCounts = new JLabel(" ");
+    private final JTextArea interceptedArea = new JTextArea();
+    private JPanel interceptedCard;
+    private JButton addTrustSelectedButton;
+    private JButton addAllTrustButton;
+    private JButton startBlockButton;
+    private JButton undoBlockButton;
+    private List<ModsScanner.ModJar> modsJars = List.of();
+    private boolean thirdTierActive;
 
     private final JTextArea startupArea = new JTextArea();
+    private final JTextField startupOptions = new JTextField();
     private final JLabel startupNotes = new JLabel(" ");
     private final JTextArea diagnosticsArea = new JTextArea();
 
@@ -169,6 +199,7 @@ public final class PolicyEditorFrame extends JFrame {
         refreshStartup();
         updateSwitchDetail();
         updateSaveButton();
+        refreshThirdTier();
     }
 
     private void refreshAll() {
@@ -185,6 +216,7 @@ public final class PolicyEditorFrame extends JFrame {
             refreshDiagnostics();
             updateSwitchDetail();
             updateSaveButton();
+            refreshThirdTier();
         } finally {
             refreshing = false;
         }
@@ -218,12 +250,23 @@ public final class PolicyEditorFrame extends JFrame {
     }
 
     private JTabbedPane buildTabs() {
-        tabs.addTab("档位", buildModeTab());
-        tabs.addTab("开关总表", buildSwitchTab());
-        tabs.addTab("targets", buildTargetsTab());
-        tabs.addTab("启动参数", buildStartupTab());
-        tabs.addTab("诊断", buildDiagnosticsTab());
+        tabs.addTab(TAB_MODE, buildModeTab());
+        tabs.addTab(TAB_SWITCHES, buildSwitchTab());
+        tabs.addTab(TAB_THIRD_TIER, buildThirdTierTab());
+        tabs.addTab(TAB_TARGETS, buildTargetsTab());
+        tabs.addTab(TAB_STARTUP, buildStartupTab());
+        tabs.addTab(TAB_DIAGNOSTICS, buildDiagnosticsTab());
         return tabs;
+    }
+
+    /** 按标题选中页签（不硬编码索引；页签顺序变化时仍然正确）。 */
+    private void selectTab(String title) {
+        for (int i = 0; i < tabs.getTabCount(); i++) {
+            if (title.equals(tabs.getTitleAt(i))) {
+                tabs.setSelectedIndex(i);
+                return;
+            }
+        }
     }
 
     private JPanel buildModeTab() {
@@ -368,7 +411,8 @@ public final class PolicyEditorFrame extends JFrame {
         card.setBackground(BG);
         card.setBorder(BorderFactory.createTitledBorder(
                 BorderFactory.createLineBorder(new Color(0xD8DCE3)),
-                "11 项总表（顺序/默认值/档位全部来自 PolicyCatalog；灰底=需要重启）"));
+                PolicyEditorModel.tableRowCount()
+                        + " 项总表（顺序/默认值/档位全部来自 PolicyCatalog；灰底=需要重启）"));
         card.add(new JScrollPane(switchTable), BorderLayout.CENTER);
 
         switchDetail.setEditable(false);
@@ -401,6 +445,92 @@ public final class PolicyEditorFrame extends JFrame {
         return panel;
     }
 
+    private JPanel buildThirdTierTab() {
+        JPanel panel = new JPanel(new BorderLayout(8, 8));
+        panel.setBackground(BG);
+        panel.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
+
+        JPanel scanCard = new JPanel(new BorderLayout(4, 4));
+        scanCard.setBackground(BG);
+        scanCard.setBorder(BorderFactory.createTitledBorder(
+                BorderFactory.createLineBorder(new Color(0xD8DCE3)),
+                "第三档准入制：扫描 mods/ 与 run/mods（只列目录 + 算 SHA-12，不修改任何 jar）"));
+
+        JPanel info = new JPanel();
+        info.setLayout(new BoxLayout(info, BoxLayout.Y_AXIS));
+        info.setBackground(BG);
+        modsCounts.setFont(modsCounts.getFont().deriveFont(Font.BOLD, 12f));
+        modsStatus.setFont(modsStatus.getFont().deriveFont(Font.PLAIN, 11f));
+        modsStatus.setForeground(MUTED);
+        info.add(modsCounts);
+        info.add(Box.createVerticalStrut(2));
+        info.add(modsStatus);
+        scanCard.add(info, BorderLayout.NORTH);
+
+        modsTable.setRowHeight(24);
+        modsTable.setFillsViewportHeight(true);
+        modsTable.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
+        modsTable.getColumnModel().getColumn(0).setPreferredWidth(330);
+        modsTable.getColumnModel().getColumn(1).setPreferredWidth(120);
+        modsTable.getColumnModel().getColumn(2).setPreferredWidth(110);
+        modsTable.getColumnModel().getColumn(3).setPreferredWidth(430);
+        modsTable.setDefaultRenderer(Object.class, new ModsRenderer());
+        modsTable.getTableHeader().setReorderingAllowed(false);
+        modsTable.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                updateThirdTierButtons();
+            }
+        });
+        scanCard.add(new JScrollPane(modsTable), BorderLayout.CENTER);
+
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        buttons.setBackground(BG);
+        JButton rescan = new JButton("重新扫描");
+        rescan.addActionListener(e -> rescanMods());
+        addTrustSelectedButton = new JButton("加入 trust");
+        addTrustSelectedButton.addActionListener(e -> addSelectedModsToTrust());
+        addAllTrustButton = new JButton("全选未授权加入");
+        addAllTrustButton.addActionListener(e -> addAllUnauthorizedToTrust());
+        startBlockButton = new JButton("开始拦截");
+        startBlockButton.setFont(startBlockButton.getFont().deriveFont(Font.BOLD, 12f));
+        startBlockButton.addActionListener(e -> startThirdTier());
+        undoBlockButton = new JButton("撤销（V1 不可还原）");
+        undoBlockButton.addActionListener(e -> undoThirdTier());
+        undoBlockButton.setVisible(false);
+        buttons.add(rescan);
+        buttons.add(addTrustSelectedButton);
+        buttons.add(addAllTrustButton);
+        buttons.add(startBlockButton);
+        buttons.add(undoBlockButton);
+        scanCard.add(buttons, BorderLayout.SOUTH);
+        panel.add(scanCard, BorderLayout.CENTER);
+
+        interceptedCard = new JPanel(new BorderLayout(4, 4));
+        interceptedCard.setBackground(BG);
+        interceptedCard.setBorder(BorderFactory.createTitledBorder(
+                BorderFactory.createLineBorder(ERROR),
+                "已拦截（V1 不可还原：已打空的类在本次进程内无法还原；重启进程完全恢复）"));
+        interceptedArea.setEditable(false);
+        interceptedArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
+        interceptedArea.setBackground(new Color(0xFFF4F2));
+        interceptedArea.setForeground(ERROR);
+        interceptedArea.setRows(4);
+        interceptedCard.add(new JScrollPane(interceptedArea), BorderLayout.CENTER);
+        interceptedCard.setVisible(false);
+
+        JLabel hint = new JLabel("未授权 = W1 平台 / W2 本模组 / W3 trust 之外。"
+                + "“开始拦截”只写 pluginguard.tier=3（运行时 200ms 热加载），"
+                + "本页不直接控制游戏进程；已拦截列表是编辑器 UI 状态。");
+        hint.setForeground(MUTED);
+        hint.setFont(hint.getFont().deriveFont(Font.PLAIN, 11f));
+        JPanel bottom = new JPanel(new BorderLayout());
+        bottom.setBackground(BG);
+        bottom.add(interceptedCard, BorderLayout.CENTER);
+        bottom.add(hint, BorderLayout.SOUTH);
+        panel.add(bottom, BorderLayout.SOUTH);
+        return panel;
+    }
+
     private JPanel buildTargetsTab() {
         JPanel panel = new JPanel(new BorderLayout(8, 8));
         panel.setBackground(BG);
@@ -430,6 +560,14 @@ public final class PolicyEditorFrame extends JFrame {
                 BorderFactory.createLineBorder(new Color(0xD8DCE3)),
                 "pluginguardTargets（一行一个 64 hex SHA-256；# 开头为注释）"));
         targetsCard.add(new JScrollPane(targetsArea), BorderLayout.CENTER);
+        targetsBlockCard = new JLabel(" ");
+        targetsBlockCard.setOpaque(true);
+        targetsBlockCard.setBackground(new Color(0xFFF4F2));
+        targetsBlockCard.setForeground(ERROR);
+        targetsBlockCard.setFont(targetsBlockCard.getFont().deriveFont(Font.BOLD, 11f));
+        targetsBlockCard.setBorder(BorderFactory.createEmptyBorder(4, 8, 4, 8));
+        targetsBlockCard.setVisible(false);
+        targetsCard.add(targetsBlockCard, BorderLayout.NORTH);
         targetsStatus.setFont(targetsStatus.getFont().deriveFont(Font.PLAIN, 11f));
         targetsCard.add(targetsStatus, BorderLayout.SOUTH);
 
@@ -504,6 +642,19 @@ public final class PolicyEditorFrame extends JFrame {
                 "premain 优先启动参数（-agentpath 第一行；复制到 JVM 参数）"));
         card.add(new JScrollPane(startupArea), BorderLayout.CENTER);
 
+        JPanel optionsRow = new JPanel(new BorderLayout(6, 0));
+        optionsRow.setBackground(BG);
+        optionsRow.add(new JLabel("-agentpath 选项串"), BorderLayout.WEST);
+        startupOptions.setEditable(false);
+        startupOptions.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
+        startupOptions.setBackground(new Color(0xFAFBFC));
+        startupOptions.setToolTipText("首个 -agentpath 参数里 “=之后” 的选项串，可单独复制");
+        optionsRow.add(startupOptions, BorderLayout.CENTER);
+        JButton copyOptions = new JButton("复制选项串");
+        copyOptions.addActionListener(e -> copyText(startupOptions.getText(), "选项串已复制"));
+        optionsRow.add(copyOptions, BorderLayout.EAST);
+        card.add(optionsRow, BorderLayout.NORTH);
+
         JPanel bottom = new JPanel(new BorderLayout(8, 4));
         bottom.setBackground(BG);
         JLabel criterion = new JLabel("<html>" + escapeHtml(StartupArgs.orderCriterion()) + "</html>");
@@ -539,7 +690,8 @@ public final class PolicyEditorFrame extends JFrame {
         card.setBackground(BG);
         card.setBorder(BorderFactory.createTitledBorder(
                 BorderFactory.createLineBorder(new Color(0xD8DCE3)),
-                "只读诊断：文件 / mtime / 摘要 / 进程 / order.premain"));
+                "只读诊断：policy/state/persist/active/marker/heartbeat 的 mtime+摘要、"
+                        + "order.premain、插件 jar 数"));
         card.add(new JScrollPane(diagnosticsArea), BorderLayout.CENTER);
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
         buttons.setBackground(BG);
@@ -605,6 +757,7 @@ public final class PolicyEditorFrame extends JFrame {
                     + (document != null && "purge".equals(document.mode) && parsed.values().isEmpty()
                     ? " · purge 档至少需要 1 个，保存已禁用" : ""));
         }
+        updateTargetsBlockCard(parsed);
         updateSaveButton();
     }
 
@@ -621,7 +774,25 @@ public final class PolicyEditorFrame extends JFrame {
             targetsStatus.setForeground(new Color(0x1E7B34));
             targetsStatus.setText("合法 target 数：" + parsed.values().size());
         }
+        updateTargetsBlockCard(parsed);
         updateSaveButton();
+    }
+
+    /** targets 页内的红卡片：违规/空 targets 时内联显示，绝不弹模态框。 */
+    private void updateTargetsBlockCard(PolicyEditorModel.Targets parsed) {
+        if (targetsBlockCard == null) {
+            return;
+        }
+        String block = parsed.ok()
+                ? saveBlockText(selectedMode(), parsed.values())
+                : "targets 有 " + parsed.errors().size() + " 行不是 64 位十六进制";
+        if (block.isEmpty()) {
+            targetsBlockCard.setText(" ");
+            targetsBlockCard.setVisible(false);
+            return;
+        }
+        targetsBlockCard.setText("保存已禁用：" + block + "（修好后保存按钮自动恢复；不会弹窗）");
+        targetsBlockCard.setVisible(true);
     }
 
     private void addTrustEntry() {
@@ -662,12 +833,16 @@ public final class PolicyEditorFrame extends JFrame {
         try {
             this.trust = trust.save();
             refreshTrustList();
+            refreshThirdTier();
             trustStatus.setForeground(new Color(0x1E7B34));
             trustStatus.setText("已原子写回合法行：" + trust.file());
         } catch (RuntimeException error) {
             trustStatus.setForeground(ERROR);
-            trustStatus.setText("保存失败：" + error.getMessage());
-            showError("保存 trust.jsonl 失败", error);
+            trustStatus.setText("保存 trust.jsonl 失败（未写盘）：" + saveFailureReason(error));
+            JOptionPane.showMessageDialog(this,
+                    "保存 trust.jsonl 失败（未写盘）。\n\n原因：" + saveFailureReason(error)
+                            + "\n\n修复：" + saveFailureRepair(error),
+                    "保存 trust.jsonl 失败", JOptionPane.ERROR_MESSAGE);
         }
     }
 
@@ -771,6 +946,7 @@ public final class PolicyEditorFrame extends JFrame {
         if (purgeCardWarning != null) {
             purgeCardWarning.setVisible(purgeNeedsTargets);
         }
+        updateTargetsBlockCard(parsed);
         saveButton.setEnabled(block.isEmpty());
         saveButton.setToolTipText(block.isEmpty() ? "确认后原子写 policy.json"
                 : "不可保存：" + block);
@@ -810,6 +986,20 @@ public final class PolicyEditorFrame extends JFrame {
     }
 
     private void saveInteractive() {
+        if (document == null) {
+            return;
+        }
+        // 保存被禁用时（targets 非法 / purge 空 targets）只做内联提示，绝不弹模态框。
+        PolicyEditorModel.Targets pre = PolicyEditorModel.parseTargets(targetsArea.getText());
+        String preBlock = pre.ok()
+                ? saveBlockText(selectedMode(), pre.values())
+                : "targets 有 " + pre.errors().size() + " 行不是 64 位十六进制";
+        if (!preBlock.isEmpty()) {
+            status.setText("未保存：" + preBlock);
+            selectTab(pre.ok() ? (isPurgeWithoutTargets(selectedMode(), pre.values())
+                    ? TAB_TARGETS : TAB_MODE) : TAB_TARGETS);
+            return;
+        }
         if (!collectTargetsIntoDocument()) {
             return;
         }
@@ -817,26 +1007,27 @@ public final class PolicyEditorFrame extends JFrame {
         PolicyEditorModel.Targets parsed = PolicyEditorModel.parseTargets(targetsArea.getText());
         String block = saveBlockText(document.mode, parsed.values());
         if (!block.isEmpty()) {
-            // 模式页已经显示红字 + 保存按钮禁用；这里不弹窗，避免“点一下就报错”。
             status.setText("未保存：" + block);
-            tabs.setSelectedIndex(0);
+            selectTab(TAB_MODE);
             return;
         }
         List<PolicyError> errors = structuredErrors(document);
         if (!errors.isEmpty()) {
-            int choice = showSaveErrors(errors);
-            if (choice == 1) {
-                this.document = forceDefend(document);
-                recompute();
-                status.setText("已改为 defend 并重新保存");
-                persist(false);
-            } else if (choice == 0) {
-                tabs.setSelectedIndex(2);
-                status.setText("请先在 targets 页添加至少一个 64 位十六进制 SHA-256，再保存");
-            } else {
-                status.setText("已取消保存（未写盘）");
-            }
+            handleSaveChoice(showSaveErrors(errors));
             return;
+        }
+        if ("on".equalsIgnoreCase(document.override.getOrDefault("deathtrap.closeall", "off"))) {
+            int closeAll = JOptionPane.showConfirmDialog(this,
+                    "deathtrap.closeall=on 会每个 client tick 无条件关掉所有界面：\n"
+                            + "背包 / 暂停 / 聊天 / 标题都打不开，HUD 常驻提示。\n\n"
+                            + "它不属于任何 mode 默认集合；关掉开关立即恢复，重启完全复位。\n\n"
+                            + "确认保存 closeall=on？",
+                    "无条件关屏确认", JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+            if (closeAll != JOptionPane.YES_OPTION) {
+                status.setText("已取消 closeall=on 保存");
+                return;
+            }
         }
         if ("purge".equals(document.mode)) {
             int again = JOptionPane.showConfirmDialog(this,
@@ -920,6 +1111,81 @@ public final class PolicyEditorFrame extends JFrame {
     }
 
     /**
+     * 保存异常 → 中文原因（纯函数；绝不把英文异常原串丢给用户）。
+     * 只描述“为什么没写盘”，技术细节由调用方决定是否写日志。
+     */
+    public static String saveFailureReason(Throwable error) {
+        if (error == null) {
+            return "未知错误，本次没有写盘。";
+        }
+        Throwable cause = error.getCause();
+        if (error instanceof AccessDeniedException || cause instanceof AccessDeniedException) {
+            return "没有写入权限（policy.json 或 config/star_sword 目录只读/被占用）。";
+        }
+        String message = error.getMessage() == null ? "" : error.getMessage();
+        if (error instanceof PolicyStore.PolicyStoreException) {
+            if (message.startsWith("invalid policy:")) {
+                return "策略内容未通过校验（含未知开关、非法档位或非法 target）。";
+            }
+            if (message.contains("unknown switch")) {
+                return "策略里存在未知开关 id，已拒绝写盘。";
+            }
+            if (message.startsWith("cannot write")) {
+                return "无法写入 policy.json（目录只读、磁盘空间不足或被其它程序占用）。";
+            }
+            if (message.startsWith("read-back")) {
+                return "写入后读回校验未通过（文件可能被游戏或看门狗同时改写）。";
+            }
+            if (message.startsWith("document is null")) {
+                return "没有可保存的策略文档。";
+            }
+            return "保存 policy.json 失败（校验或文件系统错误）。";
+        }
+        if (error instanceof SecurityException) {
+            return "没有写入权限（安全策略拒绝访问该文件）。";
+        }
+        if (error instanceof IOException) {
+            return "读写 policy.json 失败（磁盘或路径异常）。";
+        }
+        return "保存 policy.json 失败（未知错误，本次没有写盘）。";
+    }
+
+    /** 与 {@link #saveFailureReason(Throwable)} 配对的中文修复建议。 */
+    public static String saveFailureRepair(Throwable error) {
+        String message = error == null || error.getMessage() == null ? "" : error.getMessage();
+        Throwable cause = error == null ? null : error.getCause();
+        if (error instanceof AccessDeniedException || cause instanceof AccessDeniedException) {
+            return "关闭占用文件的程序，去掉 policy.json 的只读属性，或换到有写权限的游戏目录后重试。";
+        }
+        if (message.startsWith("read-back")) {
+            return "先关闭正在写该文件的游戏/看门狗，点“重新加载”后再保存。";
+        }
+        if (message.startsWith("invalid policy:") || message.contains("unknown switch")) {
+            return "在开关总表把未知/非法项改为“跟随档位”，或恢复默认后重新保存。";
+        }
+        return "检查 policy.json 内容与 config/star_sword 目录权限，点“重新加载”后重试。";
+    }
+
+    /** 保存失败三件套的统一处理：去 targets / 改为 defend 并保存 / 取消。 */
+    private void handleSaveChoice(int choice) {
+        if (choice == 0) {
+            selectTab(TAB_TARGETS);
+            status.setText("请先在 targets 页修正 64 位十六进制 SHA-256，再保存");
+        } else if (choice == 1) {
+            this.document = forceDefend(document);
+            refreshAll();
+            status.setText("已改为 defend 并重新保存…");
+            if (persist(false)) {
+                status.setText("已改为 defend 并保存成功（原子写 + 读回校验）");
+            } else {
+                status.setText("改为 defend 后仍未保存（未写盘）");
+            }
+        } else {
+            status.setText("已取消保存（未写盘）");
+        }
+    }
+
+    /**
      * 可操作的保存失败对话框：每条原因一行中文 + 一行修复建议；按钮固定三件套。
      *
      * @return 0=去 targets 页，1=改为 defend 并保存，2=取消
@@ -930,10 +1196,24 @@ public final class PolicyEditorFrame extends JFrame {
             body.append("• ").append(errorMessage(error)).append('\n');
             body.append("  修复：").append(errorRepair(error)).append('\n');
         }
-        Object[] options = {"去 targets 页添加", "改为 defend 并保存", "取消"};
+        Object[] options = {"去 targets 页", "改为 defend 并保存", "取消"};
         return JOptionPane.showOptionDialog(this, body.toString(), "无法保存（未写盘）",
                 JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE, null,
                 options, options[2]);
+    }
+
+    /** IO/校验异常的可操作对话框（同样三件套中文按钮，绝不展示英文原串）。 */
+    private void showSaveFailure(Throwable error) {
+        String reason = saveFailureReason(error);
+        String repair = saveFailureRepair(error);
+        String body = "以下原因导致本次没有写盘：\n\n"
+                + "• " + reason + "\n"
+                + "  修复：" + repair + "\n";
+        Object[] options = {"去 targets 页", "改为 defend 并保存", "取消"};
+        int choice = JOptionPane.showOptionDialog(this, body, "无法保存（未写盘）",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE, null,
+                options, options[2]);
+        handleSaveChoice(choice);
     }
 
     /** 原子写 + 读回校验。interactive=false 时用于 hot 实时写，不弹确认框。 */
@@ -945,7 +1225,7 @@ public final class PolicyEditorFrame extends JFrame {
         if (!errors.isEmpty()) {
             status.setText("保存失败（未写盘）：" + errorMessage(errors.get(0)));
             if (interactive) {
-                showSaveErrors(errors);
+                handleSaveChoice(showSaveErrors(errors));
             }
             return false;
         }
@@ -963,16 +1243,267 @@ public final class PolicyEditorFrame extends JFrame {
             refreshAll();
             return true;
         } catch (RuntimeException error) {
-            status.setText("保存失败：" + error.getMessage());
-            showError("保存 policy.json 失败", error);
+            status.setText("保存失败（未写盘）：" + saveFailureReason(error));
+            if (interactive) {
+                showSaveFailure(error);
+            }
             return false;
         }
     }
 
+    // ===================== 第三档 =====================
+
+    private void rescanMods() {
+        if (files == null) {
+            return;
+        }
+        this.trust = files.readTrust();
+        refreshTrustList();
+        refreshThirdTier();
+        status.setText("已重新扫描 mods/ 与 run/mods（只读；SHA-12 为整文件哈希前 12 位）");
+    }
+
+    private void refreshThirdTier() {
+        if (files == null || modsModel == null) {
+            return;
+        }
+        if (trust == null) {
+            trust = files.readTrust();
+        }
+        String tier = resolved == null ? "1" : resolved.value("pluginguard.tier");
+        this.thirdTierActive = "3".equals(tier);
+        modsStatus.setForeground(MUTED);
+        this.modsJars = ModsScanner.scan(gameDir, trust);
+        modsModel.fireTableDataChanged();
+        int blocked = blockedJars().size();
+        int allowed = modsJars.size() - blocked;
+        modsCounts.setText("扫描：" + ModsScanner.dirsText(gameDir)
+                + " · 共 " + modsJars.size() + " 个 jar · 放行 " + allowed
+                + " · " + (thirdTierActive ? "已拦截 " : "将被拦 ") + blocked);
+        modsStatus.setText(thirdTierActive
+                ? "第三档已开启（pluginguard.tier=3）：未授权 jar 由运行时准入制拦截；本页不直接控制进程。"
+                : "第三档未开启（pluginguard.tier=" + (tier.isBlank() ? "—" : tier)
+                + "）。“开始拦截”需要逐字确认 P3-E 后果。");
+        updateThirdTierButtons();
+        updateInterceptedCard();
+    }
+
+    private List<ModsScanner.ModJar> blockedJars() {
+        List<ModsScanner.ModJar> blocked = new ArrayList<>();
+        for (ModsScanner.ModJar jar : modsJars) {
+            if (jar.blocked()) {
+                blocked.add(jar);
+            }
+        }
+        return blocked;
+    }
+
+    private void updateThirdTierButtons() {
+        if (addTrustSelectedButton == null) {
+            return;
+        }
+        List<ModsScanner.ModJar> blocked = blockedJars();
+        int selectedBlocked = 0;
+        for (int row : modsTable.getSelectedRows()) {
+            if (row >= 0 && row < modsJars.size() && modsJars.get(row).blocked()) {
+                selectedBlocked++;
+            }
+        }
+        addTrustSelectedButton.setEnabled(!thirdTierActive && selectedBlocked > 0);
+        addAllTrustButton.setEnabled(!thirdTierActive && !blocked.isEmpty());
+        startBlockButton.setEnabled(!thirdTierActive && !blocked.isEmpty());
+        startBlockButton.setToolTipText(blocked.isEmpty()
+                ? "没有未授权 jar 可拦"
+                : "把 pluginguard.tier 设为 3（会先列出 " + blocked.size() + " 个 jar + P3-E 后果）");
+        undoBlockButton.setVisible(thirdTierActive);
+        undoBlockButton.setEnabled(thirdTierActive);
+    }
+
+    private void updateInterceptedCard() {
+        if (interceptedCard == null || interceptedArea == null) {
+            return;
+        }
+        if (!thirdTierActive) {
+            interceptedCard.setVisible(false);
+            interceptedArea.setText("");
+            return;
+        }
+        List<ModsScanner.ModJar> blocked = blockedJars();
+        StringBuilder text = new StringBuilder();
+        text.append("第三档已生效：以下 ").append(blocked.size())
+                .append(" 个未授权 jar 被标记为“已拦截”。\n")
+                .append("V1 不可还原：已经 hollow（打空）的类在本次进程内无法恢复；重启游戏进程完全恢复。\n\n");
+        for (ModsScanner.ModJar jar : blocked) {
+            text.append("  - ").append(jar.fileName()).append("  ").append(jar.sha12())
+                    .append("  [").append(jar.relativePath()).append("]\n");
+        }
+        if (blocked.isEmpty()) {
+            text.append("（当前没有未授权 jar；第三档仍然开启。）\n");
+        }
+        interceptedArea.setText(text.toString());
+        interceptedArea.setCaretPosition(0);
+        interceptedCard.setVisible(true);
+    }
+
+    private void addSelectedModsToTrust() {
+        List<ModsScanner.ModJar> selected = new ArrayList<>();
+        for (int row : modsTable.getSelectedRows()) {
+            if (row >= 0 && row < modsJars.size() && modsJars.get(row).blocked()) {
+                selected.add(modsJars.get(row));
+            }
+        }
+        if (selected.isEmpty()) {
+            modsStatus.setText("先在表格里选中至少 1 个“未授权”jar。");
+            return;
+        }
+        addModsToTrust(selected, "选中的");
+    }
+
+    private void addAllUnauthorizedToTrust() {
+        List<ModsScanner.ModJar> blocked = blockedJars();
+        if (blocked.isEmpty()) {
+            modsStatus.setText("当前没有未授权 jar，无需加入 trust。");
+            return;
+        }
+        int confirm = JOptionPane.showConfirmDialog(this,
+                "将把 " + blocked.size() + " 个未授权 jar（SHA-256 + 路径）写入 trust.jsonl。\n\n"
+                        + "写好后它们属于 W3 白名单，第三档不再拦它们。\n"
+                        + "这是“放行”操作，不是删除文件；仍会原子写并读回校验。\n\n确认全部加入？",
+                "全选未授权加入 trust", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (confirm != JOptionPane.YES_OPTION) {
+            modsStatus.setText("已取消：没有写 trust.jsonl。");
+            return;
+        }
+        addModsToTrust(blocked, "全部未授权的");
+    }
+
+    /** 加入 trust 并立即原子保存；失败时回滚内存列表，不留半写。 */
+    private void addModsToTrust(List<ModsScanner.ModJar> jars, String what) {
+        int added = 0;
+        int skipped = 0;
+        for (ModsScanner.ModJar jar : jars) {
+            try {
+                trust.add(jar.relativePath(), jar.sha256(), "第三档页加入");
+                added++;
+            } catch (IllegalArgumentException skippedEntry) {
+                skipped++;
+            }
+        }
+        if (added == 0) {
+            modsStatus.setText("没有新增条目（" + skipped + " 个已在 trust.jsonl 或 SHA 不可读）。");
+            return;
+        }
+        try {
+            this.trust = trust.save();
+        } catch (RuntimeException error) {
+            this.trust = files.readTrust();
+            refreshTrustList();
+            modsStatus.setForeground(ERROR);
+            modsStatus.setText("写入 trust.jsonl 失败（未写盘）：" + saveFailureReason(error));
+            return;
+        }
+        refreshTrustList();
+        refreshThirdTier();
+        modsStatus.setForeground(new Color(0x1E7B34));
+        modsStatus.setText("已把" + what + " " + added + " 个 jar 加入 trust.jsonl 并原子保存"
+                + (skipped > 0 ? "（跳过 " + skipped + " 个已存在/不可读）" : "")
+                + "；重新扫描后它们属于 W3。");
+        status.setText("trust.jsonl 已更新并读回校验：" + files.trustFile());
+    }
+
+    private void startThirdTier() {
+        List<ModsScanner.ModJar> blocked = blockedJars();
+        if (blocked.isEmpty()) {
+            modsStatus.setText("当前没有未授权 jar，无需开启第三档。");
+            return;
+        }
+        PolicyEditorModel.Targets parsed = PolicyEditorModel.parseTargets(targetsArea.getText());
+        if (!parsed.ok()) {
+            status.setText("未开启：targets 有非法行，请先修正（不会弹模态框）。");
+            selectTab(TAB_TARGETS);
+            return;
+        }
+        String mode = selectedMode();
+        String block = saveBlockText(mode, parsed.values());
+        if (!block.isEmpty()) {
+            status.setText("未开启：" + block);
+            selectTab("purge".equals(mode) ? TAB_TARGETS : TAB_MODE);
+            return;
+        }
+
+        StringBuilder body = new StringBuilder();
+        body.append("即将把 pluginguard.tier 设为 3（第三档准入制）。\n\n");
+        body.append("将被拦的 jar（").append(blocked.size()).append(" 个）：\n");
+        for (ModsScanner.ModJar jar : blocked) {
+            body.append("  - ").append(jar.fileName()).append("  ").append(jar.sha12()).append('\n');
+        }
+        body.append('\n').append(THIRD_TIER_CONSEQUENCE).append("\n\n确认开启第三档？");
+        int confirm = JOptionPane.showConfirmDialog(this, body.toString(),
+                "第三档确认（P3-E）", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (confirm != JOptionPane.YES_OPTION) {
+            status.setText("已取消：pluginguard.tier 未改变。");
+            return;
+        }
+
+        // 点确认后才把 targets/档位落到文档，再写 tier=3（避免取消时改了内存文档）。
+        document.pluginguardTargets.clear();
+        document.pluginguardTargets.addAll(parsed.values());
+        document.mode = mode;
+        PolicyDocument before = document.copy();
+        PolicyResolver.Result beforeResolved = resolved;
+        this.document = PolicyEditorModel.setOverride(document, "pluginguard.tier", "3");
+        this.resolved = PolicyResolver.resolve(document);
+        status.setText("正在写入 pluginguard.tier=3…");
+        if (!persist(false)) {
+            this.document = before;
+            this.resolved = beforeResolved;
+            refreshAll();
+            status.setText("开启失败（未写盘）：pluginguard.tier 保持原值。");
+            return;
+        }
+        ArrayList<String> names = new ArrayList<>();
+        for (ModsScanner.ModJar jar : blocked) {
+            names.add(jar.fileName());
+        }
+        status.setText("第三档已开启（只对本次进程生效）：" + blocked.size()
+                + " 个 jar 将被拦；V1 已打空的类重启前不可还原。");
+        modsStatus.setForeground(ERROR);
+        modsStatus.setText("已拦截 " + blocked.size() + " 个 jar：" + String.join("、", names));
+    }
+
+    private void undoThirdTier() {
+        int confirm = JOptionPane.showConfirmDialog(this,
+                "撤销第三档：把 pluginguard.tier 改回 1，并停止新的准入处置。\n\n"
+                        + "V1 不可还原：已经 hollow（打空）的类在本次进程内无法恢复；\n"
+                        + "只有重启游戏进程才会完全恢复。撤销不会修改任何 jar 文件。\n\n确认撤销？",
+                "撤销第三档（V1 不可还原）", JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE);
+        if (confirm != JOptionPane.YES_OPTION) {
+            status.setText("已取消撤销。");
+            return;
+        }
+        PolicyDocument before = document.copy();
+        PolicyResolver.Result beforeResolved = resolved;
+        this.document = PolicyEditorModel.setOverride(document, "pluginguard.tier", "1");
+        this.resolved = PolicyResolver.resolve(document);
+        if (!persist(false)) {
+            this.document = before;
+            this.resolved = beforeResolved;
+            refreshAll();
+            status.setText("撤销失败（未写盘）：pluginguard.tier 保持 3。");
+            return;
+        }
+        status.setText("已撤销第三档（tier=1）：停止新的准入处置；已 hollow 的类仍需重启才能还原。");
+        modsStatus.setForeground(MUTED);
+        modsStatus.setText("第三档已撤销（V1：本次进程内已 hollow 的类不可还原）。");
+    }
+
+    // ===================== 启动参数 / 诊断 =====================
+
     private void refreshStartup() {
         StartupArgs.Plan plan = StartupArgs.build(gameDir, resolved);
         StringBuilder text = new StringBuilder();
-        text.append("# ").append(StartupArgs.orderCriterion()).append("\n\n");
+        // 第一行必须就是 -agentpath（判据文本在下方 JLabel 单独展示，不插在参数前面）。
         text.append(plan.text());
         text.append("\n# jar: ").append(plan.agentJar())
                 .append(plan.agentJarExists() ? "" : "（缺失）").append('\n');
@@ -980,6 +1511,7 @@ public final class PolicyEditorFrame extends JFrame {
                 .append(plan.nativeLibExists() ? "" : "（缺失，-javaagent fallback）").append('\n');
         startupArea.setText(text.toString());
         startupArea.setCaretPosition(0);
+        startupOptions.setText(plan.agentPathOptions());
         startupNotes.setText(plan.notes().isEmpty() ? " " : String.join("；", plan.notes()));
     }
 
@@ -1145,6 +1677,14 @@ public final class PolicyEditorFrame extends JFrame {
                         : new Color(0xF0F1F3));
                 component.setForeground(item.apply().isHot() ? Color.BLACK : new Color(0x555555));
             }
+            // P2：closeall=on 是“全屏都打不开”的高风险档，整行红字常驻。
+            if ("deathtrap.closeall".equals(item.id())
+                    && "on".equals(String.valueOf(value))) {
+                component.setForeground(PolicyEditorFrame.ERROR);
+                if (component instanceof JLabel label) {
+                    label.setText(String.valueOf(value) + "（高风险：所有界面都会关）");
+                }
+            }
             if (component instanceof JLabel label) {
                 if (column == 1) {
                     String doc = PolicyCatalog.valueDoc(item.id(), String.valueOf(value));
@@ -1164,6 +1704,73 @@ public final class PolicyEditorFrame extends JFrame {
                     }
                 } else {
                     label.setToolTipText(null);
+                }
+            }
+            return component;
+        }
+    }
+
+    private final class ModsTableModel extends AbstractTableModel {
+        private final String[] columns = {"jar", "SHA-12", "判定", "说明"};
+
+        @Override
+        public int getRowCount() {
+            return modsJars.size();
+        }
+
+        @Override
+        public int getColumnCount() {
+            return columns.length;
+        }
+
+        @Override
+        public String getColumnName(int column) {
+            return columns[column];
+        }
+
+        @Override
+        public Object getValueAt(int row, int column) {
+            if (row < 0 || row >= modsJars.size()) {
+                return "";
+            }
+            ModsScanner.ModJar jar = modsJars.get(row);
+            return switch (column) {
+                case 0 -> jar.fileName();
+                case 1 -> jar.sha12();
+                case 2 -> jar.verdict(thirdTierActive);
+                case 3 -> jar.reason();
+                default -> "";
+            };
+        }
+    }
+
+    /** 未授权行红字；已拦截行加粗红底；W1/W2/W3 绿字。 */
+    private final class ModsRenderer extends DefaultTableCellRenderer {
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object value,
+                                                       boolean isSelected, boolean hasFocus,
+                                                       int row, int column) {
+            Component component = super.getTableCellRendererComponent(table, value,
+                    isSelected, hasFocus, row, column);
+            if (row < 0 || row >= modsJars.size()) {
+                return component;
+            }
+            ModsScanner.ModJar jar = modsJars.get(row);
+            if (!isSelected) {
+                if (jar.blocked()) {
+                    component.setBackground(thirdTierActive ? new Color(0xFFE5E1)
+                            : new Color(0xFFF4F2));
+                    component.setForeground(PolicyEditorFrame.ERROR);
+                } else {
+                    component.setBackground(Color.WHITE);
+                    component.setForeground(new Color(0x1E7B34));
+                }
+            }
+            if (component instanceof JLabel label) {
+                label.setToolTipText(jar.path().toString() + "  " + jar.sha256());
+                if (column == 2) {
+                    label.setFont(label.getFont().deriveFont(
+                            jar.blocked() ? Font.BOLD : Font.PLAIN));
                 }
             }
             return component;

@@ -99,3 +99,16 @@ javaw -jar dist\star_sword_mod-2.5.0.JAR --game-dir C:\mcv\server
 
 相关文档：[策略与开关总表](policy.md)、[JVMTI native](jvmti-native.md)、
 [管理员定向处置](dispatch.md)、[机制面板](mechanic-panel.md)。
+
+## 10. 2.6.0：准入与常驻拦截面在时序中的位置
+
+1. **进场层**：`-agentpath` premain 最前（`-agentpath` 必须排在所有 `-javaagent` 之前）；
+   `PolicyRuntime` 在 200ms 内完成首轮 `policy.loaded`。
+2. **链序**：JVMTI 链按 env 创建顺序；后附加者最后说话。`attachguard=block` 或自证链尾，
+   否则不显示 neutralized。
+3. **四件套**：进场层、跨重启状态（`policy.state.tsv` / `mechanic.state.tsv`）、
+   整组打空（V1–V11）、链尾保证。
+4. **P3 第三档**：在 `FMLLoadCompleteEvent` 后开始扫描；新 jar 出现时补扫；
+   只对 `mods/` 未授权 jar，E1–E7 永远优先；V1 不可逆。
+5. **P4 常驻拦截面**：F2 每 5s、F1 47 槽、F3/F4 在 CFLH/事件调用点、F5/F6/F7 在各自入口；
+   全部 fail-open，全部有开关与计数。

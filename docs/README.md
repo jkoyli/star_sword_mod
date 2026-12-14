@@ -59,3 +59,6 @@
 - **真实目标指纹 / 私服数据**：`native/` 与 `tools/` 的实现不点名任何对手，只带中性示例与合成测试夹具；
   运行者自己的 spec、patchdir、baseline 需在本地生成。
 - **本机测试环境**：文档中的 `<test-env-dir>`、`<server-dir>`、`<client-dir>`、`%APPDATA%` 等均为示例路径，按自己的环境替换即可。`tools/mc-*.ps1` 是作者本地的验收脚本，里面的默认路径同样是示例。
+
+- [learn.md](learn.md)：第三档准入制（向量/白名单/限流/撤销/误伤）。
+- [echoes-adopted.md](echoes-adopted.md)：P4 拦截面 S/A/B 三态对照（E1–E7）。

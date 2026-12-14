@@ -36,6 +36,20 @@ public class StarSwordMod {
         } catch (Throwable throwable) {
             ModLog.log(ModLog.AGENT, "seatguard.start.skip reason=" + throwable);
         }
+        // 2.6.0（P3）：第三档准入制调度。默认 tier=1/learn=auto 时只空转，不做任何动作。
+        try {
+            java.nio.file.Path modsDir = cn.autoforged.star_sword_mod_1785589476.dispatch
+                    .PluginGuardDispatch.modsDir(null);
+            cn.autoforged.star_sword_mod_1785589476.admission.AdmissionRuntime.startGlobal(modsDir);
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "admission.start.skip reason=" + throwable);
+        }
+        // 2.6.0（P4）：常驻拦截面（服务表/事件/字段/注入/库/线程/渲染）。默认 report。
+        try {
+            cn.autoforged.star_sword_mod_1785589476.guard.GuardService.startGlobal();
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "guardservice.start.skip reason=" + throwable);
+        }
         // 看门狗读 <GameDir>/logs/star_sword.heartbeat（native 每 2s 覆盖写）；
         // 脚本缺失/拉起失败只 WARN，不阻断启动。
         try {

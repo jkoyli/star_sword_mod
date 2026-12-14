@@ -591,3 +591,26 @@ Minecraft.setScreen(screen) 入口
 - 只读局部变量拿 `Screen`，不注入字节码、不改原方法体；
 - MethodEntry 仅对配置线程开启（默认 `Render thread`），不对全 JVM 开启；
 - 血量发布值来自 `NativeDeathScreenBridge`，它在客户端 tick 更新；读到 NaN 一律 fail-open。
+## 11. 2.6.0：假死屏判据矩阵与 5 检查点
+
+| 输入 | 快速命中 | 行为判据 | 结果 |
+|---|---|---|---|
+| `DeathScreen`（含子类）+ hp>0 | 是 | - | trap，入口拦 + tick 关 |
+| `DeathScreen` + hp≤0/NaN | 否 | - | 放行；NaN 记 `deathtrap.hp-invalid` |
+| 基类 Screen + 三项≥2 + 60tick≥3 | 否 | 是 | trap |
+| 基类 Screen + 三项≥2 + 重复不足 | 否 | 是 | 只记录，不关 |
+| TitleScreen / 背包 / 暂停 / 聊天 | 否 | 否 | 零误伤 |
+| 我方屏（包前缀） | 否 | 排除 | 零误伤 |
+| 原版必要屏 | 否 | 排除 | 零误伤 |
+
+5 检查点（按顺序，缺哪行=断在哪）：
+
+| 缺哪行 | 断在哪 | 先看 |
+|---|---|---|
+| `hotkey.proc` | 键盘事件没到我们 | KeyboardHandlerKeyMixin / MixinProbe |
+| `hotkey.detect` | 组合键没匹配 | `deathtrap.panic.key` + InputConstants |
+| `hotkey.write` | hardClose 没执行 | ClientScreenBypass |
+| `nativecmd.consume` | native 命令没消费 | nativecmd 目录/PID |
+| `deathtrap.panic` | 计数/日志没落 | FakeDeathScreenGuard.notePanic |
+
+`agent status` 输出：`hotkey: hotkey=alive|dead missing=... proc=.. detect=..`。

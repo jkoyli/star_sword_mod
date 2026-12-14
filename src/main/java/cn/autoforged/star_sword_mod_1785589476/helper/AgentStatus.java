@@ -734,6 +734,20 @@ public final class AgentStatus {
         // 放在最前面：RCON 状态输出可能被单包截断，这一行必须稳定可见。
         lines.add("deathtrap: " + DeathTrapStats.describe() + " " + DeathTrapGuardMode.describe()
                 + " accel=" + deathTrapAccelState());
+        // 2.6.0 P1/P2：trap 集合 + closeall + 5 检查点（客户端类用反射，专用服安全跳过）。
+        lines.add("trap: " + counterLine("cn.autoforged.star_sword_mod_1785589476.client.TrapScreenRegistry",
+                "describe", "classes=0"));
+        String closeAll = policyValue("deathtrap.closeall");
+        lines.add("closeall=" + closeAll + " count=" + counterLine(
+                "cn.autoforged.star_sword_mod_1785589476.client.FakeDeathScreenGuard",
+                "closeAllCount", "0"));
+        lines.add("hotkey: " + counterLine(
+                "cn.autoforged.star_sword_mod_1785589476.client.HotkeyCheckpoints",
+                "describe", "hotkey=unknown"));
+        lines.add("admission: " + admissionLine());
+        lines.add("guards: " + counterLine(
+                "cn.autoforged.star_sword_mod_1785589476.guard.GuardService",
+                "statusLine", "guards: unavailable"));
         // 2.5.0：策略档位 + 每个带档位开关 + order.premain/pluginsSeen（唯一映射源 PolicyCatalog）。
         lines.addAll(cn.autoforged.star_sword_mod_1785589476.policy.PolicyStatus.describe(
                 cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get()));
@@ -1121,6 +1135,37 @@ public final class AgentStatus {
      * L0/L1/L2 照常。
      */
     /** 死亡页防御分层：保证层默认开、加速器默认关，一行说清。 */
+    /** 反射调用客户端/可选类的无参静态字符串方法；类不存在时返回 fallback。 */
+    private static String counterLine(String className, String method, String fallback) {
+        try {
+            Class<?> type = Class.forName(className, false, AgentStatus.class.getClassLoader());
+            Object value = type.getMethod(method).invoke(null);
+            return value == null ? fallback : String.valueOf(value);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static String policyValue(String id) {
+        try {
+            return cn.autoforged.star_sword_mod_1785589476.policy.PolicyGates.value(id);
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
+
+    private static String admissionLine() {
+        try {
+            Class<?> type = Class.forName(
+                    "cn.autoforged.star_sword_mod_1785589476.admission.AdmissionRuntime",
+                    false, AgentStatus.class.getClassLoader());
+            Object value = type.getMethod("statusLineGlobal").invoke(null);
+            return String.valueOf(value);
+        } catch (Throwable ignored) {
+            return "state=off（admission runtime 未加载）";
+        }
+    }
+
     private static String deathTrapAccelState() {
         String value = System.getProperty("star_sword.deathtrap.accel", "on");
         boolean off = "off".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value) || "0".equals(value);

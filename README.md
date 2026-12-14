@@ -28,8 +28,8 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 
 | 项 | 值 |
 | --- | --- |
-| 当前版本 | **2.5.0**（`gradle.properties` 的 `mod_version`） |
-| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.5.1.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.5.1.JAR)（内嵌 native DLL，含 native CFLH；策略编辑器请双击 `dist/policy-editor.cmd`） |
+| 当前版本 | **2.6.0**（`gradle.properties` 的 `mod_version`） |
+| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.6.0.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.0.JAR)（内嵌 native DLL，含 native CFLH；策略编辑器请双击 `dist/policy-editor.cmd`） |
 | 运行环境 | Minecraft 1.20.1 · Forge 47.x · JDK 17 |
 | 构建 | Gradle 8.14.x（wrapper 已带）+ JDK 17 |
 | 许可 | All Rights Reserved（见 [许可与声明](#许可与声明)） |
@@ -37,6 +37,29 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 **下载**：优先用 [Releases](https://github.com/jkoyli/star_sword_mod/releases)（每个版本附 jar 与 `.sha256`）；
 仓库 [`dist/`](dist/README.md) 保留发布包副本与校验表，仅供核对。`dist/` 里是发布包（大写 `.JAR`），
 `build/libs/` 里是本地开发包（小写 `.jar`），两者不要互相改名。
+
+## 2.6.0：假死屏闭环 / 第三档 / 拦截面 / 控制面
+
+> 默认姿态仍是 **coexist**：只记录、不主动清除。以下能力全部有开关、有计数、失败 fail-open；
+> 唯一不可逆是 **V1 已 hollow 的类**（只对本次进程，重启完全恢复）。
+
+- **P1 假死屏闭环**：`DeathTrapJudge` 同时支持“快速命中（DeathScreen + 权威血量>0）”与
+  “行为判据 + 60 tick 内 ≥3 次重复”；`MinecraftSetScreenMixin` 在入口拦，`KeyboardHandlerKeyMixin`
+  以 priority 2000 接 panic，HUD 改走 `RenderGuiEvent.Post`（不再 setScreen 提示屏）。
+- **P2 无条件关屏总闸**：`deathtrap.closeall=off|on`，默认 **off**。on 时每 client tick 清空
+  `screen` 字段，无视白名单/TTL/血量；HUD 常驻“ALL SCREENS CLOSED”；不触发反击；关掉开关立即恢复。
+- **P3 第三档准入制**：`pluginguard.tier=3` 时，`mods/` 下不在 W1/W2/W3 白名单里的 jar 会被
+  **立即全向量拦截**（V9→V8→V4→V5→V1→V2→V3→V6→V7→V11→V10）。完整后果见
+  [`docs/learn.md`](docs/learn.md) 与编辑器“第三档”页；**包括你没有主动怀疑过的模组**。
+- **P4 拦截面**：F1 JVMTI 47 槽锁、F2 服务表、F3 事件闸门、F4 Mixin handler 抹除、
+  F5 注入 API、F6 字段/原生库/线程、F7 渲染层（不白屏）、F8 nativecmd。三态对照见
+  [`docs/echoes-adopted.md`](docs/echoes-adopted.md)。
+- **P5 控制面**：native 持有 `config/star_sword/mechanic.state.tsv` 权威状态；Java 面板只做薄视图，
+  顶部显示 `control=native|java-fallback|degraded`。
+- **P6 双击编辑器**：双击 `dist/policy-editor.cmd`（自动找 JDK 17 + `--self-test`），六页签：
+  档位 / 开关总表 / 第三档 / targets / 启动参数 / 诊断。
+- **一劳永逸的边界**：只对本次进程生效；不改磁盘 jar、存档、注册表、启动器配置；重启完全恢复
+  （V1 已 hollow 的类也随进程结束恢复）。
 
 ## 功能概览
 
@@ -264,7 +287,7 @@ javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
 | --- | --- | --- |
 | attach 器 | 145 | `cmd /c tools\jvmti-attach\build.cmd` |
 | PatchTool | 1935 | `powershell -ExecutionPolicy Bypass -File native\patch\selftest.ps1` |
-| native selfcheck | 613 | `powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1` |
+| native selfcheck | 636 | `powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1` |
 | M0/M2/dump/check/jniops | 19/40/24/11/66 | `native\starsword_jvmti\selftest\run-*-selftest.ps1` |
 | watchdog / verify / invariant | 92 / 77 / 153 | 同名 `run-*-selftest.ps1` |
 | E6 字段写闸门 / 冗余触发 | 14 / 9 | `run-fieldwatch-selftest.ps1`、`run-ticktrigger-selftest.ps1` |
@@ -279,9 +302,16 @@ javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
 | S3′ 任务 0 fixture（B 可行性） | — | `powershell -ExecutionPolicy Bypass -File tools\s3-fixture\run-task0.ps1` |
 | L3 关闭路径（状态 + 不执行） | 27（带 MC classpath 28） | `javac -encoding UTF-8 -d build\tools-l3 -cp "build\classes\java\main;agent\build\classes\java\main" tools\L3GateTest.java` → `java -cp "build\tools-l3;build\classes\java\main;agent\build\classes\java\main" L3GateTest` |
 | L3 基线结构证据（为何不可行） | 11 | 同上编译 `tools\L3BaselineTest.java` → `java ... L3BaselineTest` |
-| Mixin 覆盖自检（登记缺口） | 109 | `javac -encoding UTF-8 -d build\tools-test tools\MixinCoverageTest.java` → `java -cp build\tools-test MixinCoverageTest`（任何 `tools\mc-client-verify.ps1` 启动前也会先跑它） |
+| Mixin 覆盖自检（登记缺口） | 141 | `javac -encoding UTF-8 -d build\tools-test tools\MixinCoverageTest.java` → `java -cp build\tools-test MixinCoverageTest`（任何 `tools\mc-client-verify.ps1` 启动前也会先跑它） |
 | 危险区（面板三条危险能力） | 111 | `javac -encoding UTF-8 -cp build\classes\java\main -d build\tools-test tools\MechanicDangerousTest.java` → `java -cp "build\tools-test;build\classes\java\main" MechanicDangerousTest` |
-| 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 318 + PolicyEditorTest 71 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 11 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
+| P1/P2 假死屏与 closeall | `TrapGuardTest` 40 | `java -cp "build\tools-260;build\classes-260" TrapGuardTest` |
+| P3 第三档准入制 | `AdmissionTest` 51（T1–T8） | 同上，类名换成 `AdmissionTest` |
+| P4 JVMTI 47 槽 | `JvmtiLockTest` 17 | 同上，`JvmtiLockTest` |
+| P4 事件闸门 | `EventGateTest` 67 | 同上，`EventGateTest` |
+| P4 服务表/Mixin/字段 | `P4TransformTest` 107 | 同上（需 ASM 9.x classpath） |
+| P4 注入/库/线程/渲染 | `P4NativeGuardTest` 107 | 同上，`P4NativeGuardTest` |
+| P6 编辑器 | `PolicyEditorTest` 225 + `--self-test` 200 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.0.JAR --self-test` |
+| 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 592 + PolicyEditorTest 225 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 25 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
 
 完整清单与真机验收项见 [`docs/handover-jvmti-native.md`](docs/handover-jvmti-native.md) §1 与
 [`native/README.md`](native/README.md)。

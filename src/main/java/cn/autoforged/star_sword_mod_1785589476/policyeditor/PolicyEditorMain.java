@@ -22,7 +22,7 @@ import java.util.List;
  */
 public final class PolicyEditorMain {
 
-    public static final String TITLE = "星辉剑 2.5.0 · 策略编辑器";
+    public static final String TITLE = "星辉剑 2.6.0 · 策略编辑器";
 
     private PolicyEditorMain() {
     }
@@ -152,7 +152,7 @@ public final class PolicyEditorMain {
     }
 
     private static void printUsage(PrintStream out) {
-        out.println("用法: java -jar star_sword_mod-2.5.0.jar [options]");
+        out.println("用法: java -jar star_sword_mod-2.6.0.jar [options]");
         out.println("  (无参数)              打开 Swing 编辑器（默认当前目录/上次目录）");
         out.println("  --game-dir <dir>      指定游戏目录");
         out.println("  --self-test           headless 自检并退出（0=全部通过）");

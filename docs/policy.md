@@ -1,6 +1,6 @@
-# 策略与开关总表（2.5.1）
+# 策略与开关总表（2.6.0）
 
-> 适用版本：**2.5.1** · 默认姿态：**coexist（只记录，不主动清除）** · 最后核对：2026-12-14
+> 适用版本：**2.6.0** · 默认姿态：**coexist（只记录，不主动清除）** · 最后核对：2026-12-14
 >
 > 本文的开关表由 `PolicyCatalog.markdownTable()` 生成；**代码里的唯一映射源**是
 > `src/main/java/cn/autoforged/star_sword_mod_1785589476/policy/PolicyCatalog.java`。
@@ -318,7 +318,7 @@ dist\policy-editor.cmd C:\mcv\server
 1. **档位**：三张模式卡片，每张显示 §3.2 的 `modeDocs` 全文（做什么 / 改哪些开关 / 适用 / 代价）；
    选 purge 且 targets 为空时，卡片内红字“需要至少 1 个 targets”，保存按钮禁用，**不弹窗**；
    实时列出该档会改变哪些开关（读 `modeDelta`）；
-2. **开关总表**：按组列出 11 项，显示 `id | 当前有效值 | 来源 | 默认值 | 生效方式 | 风险`；
+2. **开关总表**：按组列出 25 项，显示 `id | 当前有效值 | 来源 | 默认值 | 生效方式 | 风险`；
    选中任意行，下方详情区显示该开关的 `scopeDoc` + 当前值 `valueDocs`（并列出全部档位说明）；
    悬停“当前有效值”或值下拉框时，tooltip 显示对应档位的 valueDocs；
    restart 行灰底标“需要重启”，hot 行实时写文件；
@@ -349,5 +349,50 @@ java -cp "build\classes\java\main;build\tools-test" cn.autoforged.star_sword_mod
 **R-EOL-61**（运行期恢复接线，`agent status` 的 `recovery:` 行）、
 **R-EOL-62**（看门狗巡检，contested 照实显示）、
 **R-EOL-63**（同意模型默认值：`selfguard=report` / `pluginguard=report` / `seatguard=readd-own`）。
-`PolicyCoreTest` 已断言总表 11 项、三档映射与默认值；`selfguard=restore` 的显式 override 不被
+`PolicyCoreTest` 已断言总表 25 项、三档映射与默认值；`selfguard=restore` 的显式 override 不被
 coexist 强制回落（同意模型），但恢复效果属真机未验证。
+
+## 8. 2.6.0：新增开关与 R-EOL-64..80
+
+### 8.1 默认档（启动断言 `PolicyCatalog.assertDefaults()`）
+
+| id | 默认 | id | 默认 |
+|---|---|---|---|
+| `policy.mode` | `coexist` | `pluginguard.tier` | `1` |
+| `learn` | `auto` | `attachguard` | `audit` |
+| `exitblock` | `log` | `pluginguard` | `report` |
+| `selfguard` | `report` | `seatguard` | `readd-own` |
+| `deathtrap.counter` | `report` | `deathtrap.closeall` | **`off`** |
+| `deathtrap.panic` | `on` | `jvmtilock.mode` | `report` |
+| `serviceGuard` | `report` | `eventgate` | `report` |
+| `mixinguard` | `report` | `injectguard` | `report` |
+| `fieldguard` | `report` | `libguard` | `report` |
+| `threadguard` | **`off`** | `daemon` | `on` |
+| `renderguard` | `report` | `contractl2` | `dryrun` |
+| `s3` | `dryrun` | `dispatch` | `off` |
+
+`deathtrap.closeall` / `pluginguard.tier=3` / `threadguard=interrupt` **不属于任何 mode 默认集合**，
+必须显式 override；切档不会自动开启。
+
+### 8.2 回归清单
+
+| 编号 | 能力 | 验收点 |
+|---|---|---|
+| R-EOL-64 | P1 快速命中 | `instanceof DeathScreen` + 权威血量 >0 才关；hp=0/NaN 放行 |
+| R-EOL-65 | P1 行为判据 | 基类 Screen + 三项 ≥2 + 60tick≥3 次才 trap；标题/背包/暂停/聊天零误伤 |
+| R-EOL-66 | P1 入口拦 | trap 集合命中 `ci.cancel()`；TTL 600 tick；每 tick ≤1 条日志 |
+| R-EOL-67 | P1 HUD/panic | HUD 走 `RenderGuiEvent.Post`，无额外 setScreen；KeyboardHandler priority 2000 |
+| R-EOL-68 | P1 检查点 | `hotkey.proc/detect/write`、`nativecmd.consume`、`deathtrap.panic` 五行可定位 |
+| R-EOL-69 | P2 closeall | on 全屏关+计数；off 热加载立即恢复；screen=null 不刷日志 |
+| R-EOL-70 | P2 不反击 | closeall=on 不触发 `deathtrap.counter`；HUD 常驻提示 |
+| R-EOL-71 | P3 全向量 | T1 未授权 jar 一次扫描后 V9…V11 执行；单向量失败不阻断 |
+| R-EOL-72 | P3 白名单 | T2 W1/W2/W3 零动作；T3 平台 loader 零动作；T8 我方/平台负例 |
+| R-EOL-73 | P3 限流 | 60s ≤3 jar、每会话 ≤20；T5 4 个⇒3+1 ratelimit，下轮补打 |
+| R-EOL-74 | P3 撤销 | trust 新增立即解除 V2–V9/V11；V1 记 `v1=irreversible` |
+| R-EOL-75 | P3 复验 | hollow 黏性 / attach 被拒 / 席位摘后再摘 / 屏被拦 |
+| R-EOL-76 | P4 E1–E7 | 自我豁免唯一来源；本应被拦的 E1–E7 构造场景全部放行 |
+| R-EOL-77 | P4 F1 | 47 槽判定层夹具；report 只记录；self 调用真成功 |
+| R-EOL-78 | P4 F2–F7 | 服务表/事件/Mixin/注入/字段/库/线程/渲染 五要素齐全 |
+| R-EOL-78a | P4 F2/F4/F6a 离线 | `tools/P4TransformTest` 107 项：E1–E7、report/enforce、5s→15s→60s、平台方法逐字节不变、自写放行 |
+| R-EOL-79 | P5 控制面 | 状态表往返/热加载/非法行跳过/三入口一致/闸门拒绝 |
+| R-EOL-80 | P6/P8 | 六页签；Main-Class；dist SHA/内嵌 DLL/mods.toml 2.6.0；双击 cmd |
