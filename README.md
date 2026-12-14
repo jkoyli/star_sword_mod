@@ -28,8 +28,8 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 
 | 项 | 值 |
 | --- | --- |
-| 当前版本 | **2.6.1**（`gradle.properties` 的 `mod_version`） |
-| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.6.1.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.1.JAR)（内嵌 native DLL，含 native CFLH；策略编辑器请双击 `dist/policy-editor.cmd`） |
+| 当前版本 | **2.6.2**（`gradle.properties` 的 `mod_version`） |
+| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.6.2.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.2.JAR)（内嵌 native DLL，含 native CFLH；策略编辑器请双击 `dist/policy-editor.cmd`） |
 | 运行环境 | Minecraft 1.20.1 · Forge 47.x · JDK 17 |
 | 构建 | Gradle 8.14.x（wrapper 已带）+ JDK 17 |
 | 许可 | All Rights Reserved（见 [许可与声明](#许可与声明)） |
@@ -38,7 +38,7 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 仓库 [`dist/`](dist/README.md) 保留发布包副本与校验表，仅供核对。`dist/` 里是发布包（大写 `.JAR`），
 `build/libs/` 里是本地开发包（小写 `.jar`），两者不要互相改名。
 
-## 2.6.1：假死屏闭环 / 第三档 / 拦截面 / 控制面
+## 2.6.2：假死屏闭环 / 第三档 / 拦截面 / 控制面
 
 > 默认姿态仍是 **coexist**：只记录、不主动清除。以下能力全部有开关、有计数、失败 fail-open；
 > 唯一不可逆是 **V1 已 hollow 的类**（只对本次进程，重启完全恢复）。
@@ -310,7 +310,7 @@ javaw -jar dist\star_sword_mod-2.5.1.JAR --game-dir C:\mcv\server
 | P4 事件闸门 | `EventGateTest` 67 | 同上，`EventGateTest` |
 | P4 服务表/Mixin/字段 | `P4TransformTest` 107 | 同上（需 ASM 9.x classpath） |
 | P4 注入/库/线程/渲染 | `P4NativeGuardTest` 107 | 同上，`P4NativeGuardTest` |
-| P6 编辑器 | `PolicyEditorTest` 225 + `--self-test` 200 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.1.JAR --self-test` |
+| P6 编辑器 | `PolicyEditorTest` 225 + `--self-test` 200 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.2.JAR --self-test` |
 | 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 592 + PolicyEditorTest 225 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 25 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
 
 完整清单与真机验收项见 [`docs/handover-jvmti-native.md`](docs/handover-jvmti-native.md) §1 与

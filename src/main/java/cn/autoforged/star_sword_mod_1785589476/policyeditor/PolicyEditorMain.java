@@ -5,8 +5,10 @@ import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import java.awt.GraphicsEnvironment;
 import java.io.PrintStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 双击 jar 的入口，同时提供三种无界面模式：
@@ -115,7 +117,23 @@ public final class PolicyEditorMain {
         if (remembered != null) {
             return remembered;
         }
-        return Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+        Path cwd = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+        // 双击 jar / 从资源管理器启动时，user.dir 可能是 C:\Windows\System32，直接当游戏目录会误导。
+        // 这种情况下回退到"本 jar 所在目录"，至少不会指向系统目录。
+        String s = cwd.toString().toLowerCase(Locale.ROOT);
+        if (s.endsWith("\\system32") || s.endsWith("\\syswow64") || s.endsWith("\\windows")) {
+            try {
+                Path self = Path.of(PolicyEditorMain.class.getProtectionDomain()
+                        .getCodeSource().getLocation().toURI());
+                Path parent = Files.isDirectory(self) ? self : self.getParent();
+                if (parent != null) {
+                    return parent.toAbsolutePath().normalize();
+                }
+            } catch (Exception ignored) {
+                // 取不到自身位置就保持 cwd；界面上仍可手动选择。
+            }
+        }
+        return cwd;
     }
 
     private static void launchGui(Path gameDir, PrintStream out, PrintStream err) {

@@ -1283,7 +1283,7 @@ public final class PolicyEditorFrame extends JFrame {
         modsStatus.setText(thirdTierActive
                 ? "第三档已开启（pluginguard.tier=3）：未授权 jar 由运行时准入制拦截；本页不直接控制进程。"
                 : "第三档未开启（pluginguard.tier=" + (tier.isBlank() ? "—" : tier)
-                + "）。“开始拦截”需要逐字确认 P3-E 后果。");
+                + "）。开启不依赖本页扫描（扫描只用于预览）；确认 P3-E 后果后即可开启。");
         updateThirdTierButtons();
         updateInterceptedCard();
     }
@@ -1311,10 +1311,13 @@ public final class PolicyEditorFrame extends JFrame {
         }
         addTrustSelectedButton.setEnabled(!thirdTierActive && selectedBlocked > 0);
         addAllTrustButton.setEnabled(!thirdTierActive && !blocked.isEmpty());
-        startBlockButton.setEnabled(!thirdTierActive && !blocked.isEmpty());
+        // 开启第三档是运行期开关（pluginguard.tier=3 + 200ms 热加载），不依赖本页扫描结果。
+        // 扫描只用于"预览将拦哪些 jar"；即使目录没选对、扫出 0 个，也必须能开启。
+        startBlockButton.setEnabled(!thirdTierActive);
         startBlockButton.setToolTipText(blocked.isEmpty()
-                ? "没有未授权 jar 可拦"
-                : "把 pluginguard.tier 设为 3（会先列出 " + blocked.size() + " 个 jar + P3-E 后果）");
+                ? "把 pluginguard.tier 设为 3（运行时会持续扫描 mods/ 并默认拦截所有非白名单 jar；"
+                    + "本页扫描仅预览）"
+                : "把 pluginguard.tier 设为 3（预览：将拦 " + blocked.size() + " 个 jar；附 P3-E 后果）");
         undoBlockButton.setVisible(thirdTierActive);
         undoBlockButton.setEnabled(thirdTierActive);
     }
@@ -1413,10 +1416,8 @@ public final class PolicyEditorFrame extends JFrame {
 
     private void startThirdTier() {
         List<ModsScanner.ModJar> blocked = blockedJars();
-        if (blocked.isEmpty()) {
-            modsStatus.setText("当前没有未授权 jar，无需开启第三档。");
-            return;
-        }
+        // 不再因为"扫描为空"拒绝开启：第三档是运行期准入制（运行时每 60s 扫描 mods/），
+        // 本页扫描只是预览；游戏目录没选对时扫出 0 个属正常现象，不应阻塞开关。
         PolicyEditorModel.Targets parsed = PolicyEditorModel.parseTargets(targetsArea.getText());
         if (!parsed.ok()) {
             status.setText("未开启：targets 有非法行，请先修正（不会弹模态框）。");
@@ -1433,11 +1434,17 @@ public final class PolicyEditorFrame extends JFrame {
 
         StringBuilder body = new StringBuilder();
         body.append("即将把 pluginguard.tier 设为 3（第三档准入制）。\n\n");
-        body.append("将被拦的 jar（").append(blocked.size()).append(" 个）：\n");
-        for (ModsScanner.ModJar jar : blocked) {
-            body.append("  - ").append(jar.fileName()).append("  ").append(jar.sha12()).append('\n');
+        if (blocked.isEmpty()) {
+            body.append("本页扫描未发现未授权 jar（游戏目录可能没选对，或 mods/ 为空）。\n");
+            body.append("这不影响开启：运行时会自己持续扫描 mods/，并默认拦截所有非白名单 jar。\n\n");
+        } else {
+            body.append("预览：将被拦的 jar（").append(blocked.size()).append(" 个）：\n");
+            for (ModsScanner.ModJar jar : blocked) {
+                body.append("  - ").append(jar.fileName()).append("  ").append(jar.sha12()).append('\n');
+            }
+            body.append('\n');
         }
-        body.append('\n').append(THIRD_TIER_CONSEQUENCE).append("\n\n确认开启第三档？");
+        body.append(THIRD_TIER_CONSEQUENCE).append("\n\n确认开启第三档？");
         int confirm = JOptionPane.showConfirmDialog(this, body.toString(),
                 "第三档确认（P3-E）", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
         if (confirm != JOptionPane.YES_OPTION) {
