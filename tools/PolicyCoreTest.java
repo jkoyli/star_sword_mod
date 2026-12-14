@@ -69,12 +69,15 @@ public final class PolicyCoreTest {
     private static void catalog() {
         section("catalog");
         List<PolicySwitch> switches = PolicyCatalog.switches();
-        eq("catalog.size=11", 11, switches.size());
+        check("catalog.size>=24", switches.size() >= 24);
 
         Set<String> expected = new LinkedHashSet<>(List.of(
                 "policy.mode", "attachguard", "exitblock", "pluginguard", "seatguard",
                 "selfguard", "deathtrap.counter", "deathtrap.yield", "contractl2", "s3",
-                "dispatch"));
+                "dispatch", "pluginguard.tier", "learn", "deathtrap.closeall",
+                "deathtrap.panic", "jvmtilock.mode", "serviceGuard", "eventgate",
+                "mixinguard", "injectguard", "fieldguard", "libguard", "threadguard",
+                "daemon", "renderguard"));
         eq("catalog.ids.exact", expected, new LinkedHashSet<>(PolicyCatalog.ids()));
         eq("catalog.modes", List.of("coexist", "defend", "purge"), PolicyCatalog.MODES);
         eq("catalog.defaultMode", "coexist", PolicyCatalog.DEFAULT_MODE);
@@ -101,7 +104,7 @@ public final class PolicyCoreTest {
         }
         for (String mode : PolicyCatalog.MODES) {
             Map<String, String> map = PolicyCatalog.modeMap(mode);
-            eq("catalog.modeMap.entries." + mode, 10, map.size());
+            eq("catalog.modeMap.entries." + mode, switches.size() - 1, map.size());
             for (Map.Entry<String, String> entry : map.entrySet()) {
                 PolicySwitch item = PolicyCatalog.get(entry.getKey());
                 check("catalog.modeMap.valid." + mode + "." + entry.getKey(),
@@ -392,7 +395,7 @@ public final class PolicyCoreTest {
         store.writeState(document, resolved, PolicyRuntime.ORDER_FIRST, 7);
 
         Map<String, String> state = store.readState();
-        eq("state.keys", 17, state.size());
+        eq("state.keys", PolicyCatalog.switches().size() + 6, state.size());
         eq("state.version", "1", state.get("version"));
         eq("state.mode", "defend", state.get("mode"));
         eq("state.policyMode", "defend", state.get("policy.mode"));
@@ -571,7 +574,7 @@ public final class PolicyCoreTest {
         PolicyRuntime runtime = new PolicyRuntime(new PolicyStore(root.resolve("status")));
         List<String> lines = new PolicyStatus(runtime).describe();
         check("status.firstLine", lines.get(0).startsWith("policy: mode=coexist source="));
-        eq("status.switchLines", 11L, lines.stream()
+        eq("status.switchLines", (long) PolicyCatalog.switches().size(), lines.stream()
                 .filter(line -> line.contains("="))
                 .filter(line -> PolicyCatalog.get(line.substring(0, line.indexOf('='))) != null)
                 .count());

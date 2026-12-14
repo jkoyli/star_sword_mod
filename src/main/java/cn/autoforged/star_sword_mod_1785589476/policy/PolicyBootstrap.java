@@ -26,6 +26,12 @@ public final class PolicyBootstrap {
         }
         synchronized (PolicyBootstrap.class) {
             if (runtime == null) {
+                // 2.6.0 启动断言：默认档必须保持保守；被改动时先记录，不阻断启动（fail-open）。
+                java.util.List<String> defaultProblems = PolicyCatalog.assertDefaults();
+                if (!defaultProblems.isEmpty()) {
+                    System.err.println("[star_sword] policy.defaults.assert.fail "
+                            + String.join(",", defaultProblems));
+                }
                 try {
                     PolicyRuntime created = new PolicyRuntime();
                     created.start();

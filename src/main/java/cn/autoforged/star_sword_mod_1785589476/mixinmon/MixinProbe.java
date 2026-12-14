@@ -50,6 +50,8 @@ public final class MixinProbe {
             e("net.minecraft.world.entity.LivingEntity", "starSword$setHealthReturn"),
             e("net.minecraft.world.entity.LivingEntity", "starSword$afterVanillaSave"),
             e("net.minecraft.world.entity.LivingEntity", "starSword$repairPersistedHealth"),
+            // 2.6.0 P4-F3：事件闸门（ASMEventHandler.invoke HEAD）。
+            e("net.minecraftforge.eventbus.ASMEventHandler", "starSword$eventGate"),
             // PlayerMixin / PlayerDropMixin / EntityMixin / EntityIsRemovedMixin / ServerPlayerMixin
             e("net.minecraft.world.entity.player.Player", "starSword$die"),
             // E3：取消被缴械时的 Player.drop(ItemStack, boolean) 源头（2 参重载）。
@@ -85,7 +87,9 @@ public final class MixinProbe {
             e("net.minecraft.client.Minecraft", "starSword$setScreen"),
             // 2026-12-14 覆盖审计补登记：上一条流新增的 3 个客户端 mixin
             // （handler 原来用 ss$ 前缀，扫描器只认 starSword$，曾使本测试静默变红）。
-            e("net.minecraft.client.Minecraft", "starSword$attributeDeathScreen"),
+            e("net.minecraft.client.Minecraft", "starSword$trapScreenGate"),
+            // 2.6.0 P1-C：KeyboardHandler HUD/panic 第一入口。
+            e("net.minecraft.client.KeyboardHandler", "starSword$panicAtKeyboard"),
             e("net.minecraft.client.renderer.entity.ItemRenderer", "starSword$diagHead"),
             e("net.minecraft.client.renderer.entity.ItemRenderer", "starSword$diagReturn"),
             e("net.minecraft.client.renderer.entity.ItemRenderer", "starSword$guardOverrides")
@@ -95,6 +99,7 @@ public final class MixinProbe {
     private static final List<String> CLIENT_ONLY = List.of(
             "net.minecraft.client.multiplayer.ClientPacketListener",
             "net.minecraft.client.gui.screens.Screen",
+            "net.minecraft.client.KeyboardHandler",
             "net.minecraft.client.player.LocalPlayer",
             "com.mojang.blaze3d.platform.Window",
             "net.minecraft.client.Minecraft",

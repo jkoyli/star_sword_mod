@@ -109,6 +109,8 @@ public final class NativeCmdBridge {
      */
     public static boolean panic() {
         try {
+            cn.autoforged.star_sword_mod_1785589476.client.HotkeyCheckpoints.mark(
+                    cn.autoforged.star_sword_mod_1785589476.client.HotkeyCheckpoints.CONSUME);
             return cn.autoforged.star_sword_mod_1785589476.client.PanicKey.triggerFromNative();
         } catch (Throwable throwable) {
             return false;

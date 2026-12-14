@@ -4,7 +4,9 @@ import cn.autoforged.star_sword_mod_1785589476.agent.AgentInstrumentation;
 import cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchEngine;
 import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapAttribution;
 import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapCounter;
+import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapJudge;
 import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapPolicy;
+import cn.autoforged.star_sword_mod_1785589476.policy.PolicyGates;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
 import cn.autoforged.star_sword_mod_1785589476.hijack.PlayerDefense;
 import cn.autoforged.star_sword_mod_1785589476.networking.ModMessages;
@@ -45,9 +47,26 @@ public final class FakeDeathScreenGuard {
     private FakeDeathScreenGuard() {
     }
 
+    /** 最近一次 setScreen 被 P1 入口拦判为 trap 的类（tick 兜底用）。 */
+    private static volatile String lastTrapClass = "";
+    private static volatile int lastTrapTick = Integer.MIN_VALUE;
+    private static long lastHpInvalidLogMs;
+    private static int closeAllCount;
+    private static long lastCloseAllLogMs;
+    private static String closeAllLastClass = "";
+
     /** 客户端 tick END 调用：负责“关屏”（永不因次数停手）。 */
     public static void tick(Minecraft mc) {
-        if (mc == null || !DeathTrapPolicy.enabled()) {
+        if (mc == null) {
+            return;
+        }
+        int tick = clientTick(mc);
+        TrapScreenRegistry.sweep(tick);
+        if (PolicyGates.closeAll()) {
+            closeAllTick(mc, tick);
+            return;
+        }
+        if (!DeathTrapPolicy.enabled()) {
             return;
         }
         ClientTitleMemory.remember(mc);
@@ -57,18 +76,27 @@ public final class FakeDeathScreenGuard {
         }
         // A2：把本地权威血量发布给 native（NaN = 不可用 = native fail-open）。
         NativeDeathScreenBridge.update(mc);
-        boolean deathScreen = mc.screen instanceof DeathScreen;
-        float authority = authorityHealth(player);
-        if (!DeathTrapPolicy.isFakeDeathScreen(deathScreen, authority)) {
-            // 真死或读数不可用：放行原版行为，不关屏。
+        Screen screen = mc.screen;
+        if (screen == null) {
             return;
         }
-        String runtimeClass = mc.screen.getClass().getName();
+        float authority = authorityHealth(player);
+        String runtimeClass = screen.getClass().getName();
+        boolean deathScreen = screen instanceof DeathScreen;
+        boolean trap = deathScreen
+                ? DeathTrapPolicy.isFakeDeathScreen(true, authority)
+                : (runtimeClass.equals(lastTrapClass)
+                        && tick - lastTrapTick <= TrapScreenRegistry.TTL_TICKS
+                        && TrapScreenRegistry.isTrap(runtimeClass, tick));
+        if (!trap) {
+            return;
+        }
         long now = System.currentTimeMillis();
         DeathTrapPolicy.ScreenAction action = GATE.onFakeScreen(now);
         switch (action) {
             case CLOSE -> {
                 ClientScreenBypass.hardClose(mc, true);
+                TrapScreenRegistry.noteHardClosed(runtimeClass, tick);
                 ModLog.defense("deathtrap.close count=" + GATE.closes() + " reason=normal path=java"
                         + " class=" + runtimeClass + " hp=" + authority
                         + " detected=" + GATE.detected(), null, "");
@@ -88,7 +116,6 @@ public final class FakeDeathScreenGuard {
             case QUIET -> report(mc, false);
             case RATE_LIMITED -> {
                 // 限频不改变“继续关闭”的语义：本次不关只是防闪烁，下一秒继续关。
-                // 日志本身也限频，避免每 tick 刷屏。
                 if (now - lastRateLimitedLogMs >= DeathTrapPolicy.closeIntervalMs()) {
                     lastRateLimitedLogMs = now;
                     ModLog.defense("deathtrap.close count=" + GATE.closes()
@@ -97,6 +124,152 @@ public final class FakeDeathScreenGuard {
                 }
                 report(mc, false);
             }
+        }
+    }
+
+    /**
+     * P2：无条件关屏。只写 screen 字段，不关 HUD、不触发 deathtrap.counter。
+     */
+    private static void closeAllTick(Minecraft mc, int tick) {
+        Screen old = ClientScreenBypass.current(mc);
+        if (old == null) {
+            return;
+        }
+        ClientScreenBypass.hardClose(mc, true);
+        closeAllCount++;
+        closeAllLastClass = old.getClass().getName();
+        long now = System.currentTimeMillis();
+        if (now - lastCloseAllLogMs >= 1000L) {
+            lastCloseAllLogMs = now;
+            ModLog.defense("deathtrap.closeall count=" + closeAllCount + " tick=" + tick
+                    + " class=" + closeAllLastClass + " state=on", null, "");
+        }
+        FakeDeathScreenHud.noteCloseAll(closeAllLastClass);
+    }
+
+    /** 关闭开关后清掉 closeall 的展示计数（下一次开启重新计数）。 */
+    public static void resetCloseAllCounters() {
+        closeAllCount = 0;
+        closeAllLastClass = "";
+        lastCloseAllLogMs = 0L;
+    }
+
+    public static int closeAllCount() {
+        return closeAllCount;
+    }
+
+    public static String closeAllLastClass() {
+        return closeAllLastClass;
+    }
+
+    /**
+     * P1-B 入口拦：{@code Minecraft.setScreen} HEAD 调用。
+     *
+     * @return true = 调用方应 {@code ci.cancel()}
+     */
+    public static boolean shouldBlockSet(Minecraft mc, Screen screen, int tick) {
+        if (mc == null || screen == null) {
+            return false;
+        }
+        if (PolicyGates.closeAll()) {
+            // 总闸开着时任何换屏都拒绝；tick 再兜底清一次（防对手直接写字段）。
+            TrapScreenRegistry.noteBlocked(screen.getClass().getName(), tick, "closeall");
+            return true;
+        }
+        if (!DeathTrapPolicy.enabled()) {
+            return false;
+        }
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            // 登录期 DeathScreen 仍按旧规则拒绝（原版 init 会空指针）。
+            return screen instanceof DeathScreen;
+        }
+        float hp = authorityHealth(player);
+        DeathTrapJudge.Verdict verdict = judge(screen, hp, tick, true);
+        if ("hp-invalid".equals(verdict.reason())) {
+            long now = System.currentTimeMillis();
+            if (now - lastHpInvalidLogMs >= 1000L) {
+                lastHpInvalidLogMs = now;
+                ModLog.defense("deathtrap.hp-invalid class="
+                        + screen.getClass().getName() + " hp=" + hp
+                        + " action=fail-open", null, "");
+            }
+        }
+        if (verdict.trap()) {
+            String className = screen.getClass().getName();
+            lastTrapClass = className;
+            lastTrapTick = tick;
+            TrapScreenRegistry.noteBlocked(className, tick, String.valueOf(hp));
+            FakeDeathScreenHud.note("已拦截陷阱屏 " + DeathTrapJudge.shortName(className)
+                    + "（" + verdict.reason() + "）");
+            ModLog.defense("deathtrap.block class=" + className + " reason=" + verdict.reason()
+                    + " hp=" + hp + " tick=" + tick, null, "");
+            return true;
+        }
+        return false;
+    }
+
+    /** 纯判据入口（也供离线测试）：先记录重复次数，再判 trap。 */
+    public static DeathTrapJudge.Verdict judge(Screen screen, float hp, int tick,
+                                               boolean record) {
+        if (screen == null) {
+            return new DeathTrapJudge.Verdict(false, false, false, "null-screen");
+        }
+        String className = screen.getClass().getName();
+        boolean baseIsScreen = Screen.class.isAssignableFrom(screen.getClass());
+        boolean pause = safePause(screen);
+        boolean esc = safeCloseOnEsc(screen);
+        int children = safeChildren(screen);
+        boolean self = DeathTrapJudge.isSelfScreen(className);
+        boolean essential = isVanillaEssential(screen);
+        int previous = TrapScreenRegistry.hits(className, tick);
+        DeathTrapJudge.Facts facts = new DeathTrapJudge.Facts(
+                screen instanceof DeathScreen, className, baseIsScreen, pause, esc,
+                children, hp, previous + 1, self, essential);
+        DeathTrapJudge.Verdict verdict = DeathTrapJudge.judge(facts);
+        if (record) {
+            TrapScreenRegistry.record(className, tick, hp, verdict);
+        }
+        return verdict;
+    }
+
+    private static boolean safePause(Screen screen) {
+        try {
+            return screen.isPauseScreen();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean safeCloseOnEsc(Screen screen) {
+        try {
+            return screen.shouldCloseOnEsc();
+        } catch (Throwable ignored) {
+            return true; // fail-open：读不到就当作可 ESC，不关。
+        }
+    }
+
+    private static int safeChildren(Screen screen) {
+        try {
+            return screen.children() == null ? 0 : screen.children().size();
+        } catch (Throwable ignored) {
+            return 1; // fail-open：读不到就当作有子控件，不关。
+        }
+    }
+
+    private static boolean isVanillaEssential(Screen screen) {
+        return screen instanceof net.minecraft.client.gui.screens.TitleScreen
+                || screen instanceof net.minecraft.client.gui.screens.PauseScreen
+                || screen instanceof net.minecraft.client.gui.screens.ChatScreen
+                || screen instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen;
+    }
+
+    /** 当前 client tick（拿不到就 0；只用于 TTL/重复率，不参与权威判定）。 */
+    public static int clientTick(Minecraft mc) {
+        try {
+            return mc.player == null ? 0 : mc.player.tickCount;
+        } catch (Throwable ignored) {
+            return 0;
         }
     }
 
@@ -214,22 +387,12 @@ public final class FakeDeathScreenGuard {
     }
 
     private static void showNotice(Minecraft mc, String runtimeClass, float authority) {
-        try {
-            // 不能走 mc.setScreen：对手（以及夹具）正是钉住这个方法。
-            // 直接写 screen 字段，保证提示屏真的能显示。
-            AnomalyNoticeScreen notice = new AnomalyNoticeScreen();
-            try {
-                ((cn.autoforged.star_sword_mod_1785589476.mixin.MinecraftAccessor) (Object) mc)
-                        .starSword$setScreen(notice);
-            } catch (Throwable directFailed) {
-                mc.setScreen(notice);
-            }
-            ModLog.defense("deathtrap.fake-death-screen.notice class=" + runtimeClass
-                    + " hp=" + authority + " reason=yield-on", null, "");
-        } catch (Throwable t) {
-            ModLog.defense("deathtrap.fake-death-screen.notice.error reason="
-                    + t.getClass().getSimpleName(), null, "");
-        }
+        // 2.6.0：不再 setScreen 一个 AnomalyNoticeScreen（对手正钉住 setScreen，且会额外换屏）。
+        // 改成 HUD 提示：3s 淡出 + 计数，完全绕开 Screen 生命周期。
+        FakeDeathScreenHud.note("已拦截假死屏 " + runtimeClass + "（hp=" + authority
+                + "，closed=" + GATE.closes() + "）");
+        ModLog.defense("deathtrap.fake-death-screen.notice.hud class=" + runtimeClass
+                + " hp=" + authority + " reason=yield-on", null, "");
     }
 
     /** panic 计数 + 上报（不抢屏）。 */
@@ -268,6 +431,13 @@ public final class FakeDeathScreenGuard {
         lastReportedPanic = -1;
         lastReportedCounter = -1;
         lastRateLimitedLogMs = 0L;
+        lastTrapClass = "";
+        lastTrapTick = Integer.MIN_VALUE;
+        lastHpInvalidLogMs = 0L;
+        resetCloseAllCounters();
+        TrapScreenRegistry.reset();
+        FakeDeathScreenHud.reset();
+        HotkeyCheckpoints.reset();
     }
 
     /** 计数进 {@code agent status}（经上报包）。 */

@@ -110,7 +110,8 @@ public final class PanicKey {
      */
     public static boolean onScreenKeyPressed(Minecraft mc, int keyCode, int scanCode, int modifiers) {
         if (mc == null || !cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapPolicy.enabled()
-                || !cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapPolicy.panicEnabled()) {
+                || !cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapPolicy.panicEnabled()
+                || !cn.autoforged.star_sword_mod_1785589476.policy.PolicyGates.panicEnabled()) {
             return false;
         }
         int[] combo = combo();
@@ -128,6 +129,37 @@ public final class PanicKey {
                 return false;
             }
         }
+        trigger(mc, keyCode);
+        return true;
+    }
+
+    /**
+     * <b>P1-C 第一入口</b>：{@code KeyboardHandler.keyPress} HEAD 的原始按键。
+     *
+     * @return true = 已执行 panic，调用方应消费这次按键
+     */
+    public static boolean onRawKeyPressed(Minecraft mc, int keyCode, int scanCode, int modifiers) {
+        if (mc == null || !cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapPolicy.enabled()
+                || !cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapPolicy.panicEnabled()
+                || !cn.autoforged.star_sword_mod_1785589476.policy.PolicyGates.panicEnabled()) {
+            return false;
+        }
+        int[] combo = combo();
+        if (combo.length == 0 || keyCode != combo[combo.length - 1]) {
+            return false;
+        }
+        long window = 0L;
+        try {
+            window = mc.getWindow().getWindow();
+        } catch (Throwable t) {
+            return false;
+        }
+        for (int i = 0; i < combo.length - 1; i++) {
+            if (!InputConstants.isKeyDown(window, combo[i])) {
+                return false;
+            }
+        }
+        HotkeyCheckpoints.mark(HotkeyCheckpoints.DETECT);
         trigger(mc, keyCode);
         return true;
     }
@@ -161,9 +193,12 @@ public final class PanicKey {
     }
 
     /** 执行解封（不经过 setScreen）。 */
-    public static void trigger(Minecraft mc, int keyCode) {        Screen old = ClientScreenBypass.current(mc);
+    public static void trigger(Minecraft mc, int keyCode) {
+        Screen old = ClientScreenBypass.current(mc);
         ClientScreenBypass.hardClose(mc, true);
+        HotkeyCheckpoints.mark(HotkeyCheckpoints.WRITE);
         FakeDeathScreenGuard.notePanic();
+        HotkeyCheckpoints.mark(HotkeyCheckpoints.PANIC);
         // 自己重注册监听（不调对方 restore）；只有确实静默时才重注册，避免重复监听。
         ClientGuardThreads.ensureAlive();
         boolean reRegistered = ClientGuardThreads.repairIfSilent("panic");

@@ -125,6 +125,89 @@ public final class PolicyCatalog {
                 "管理员定向处置命令面（默认关；只展示，不进普通开关 UI 的可编辑区）。",
                 Set.of()));
 
+        // ===================== 2.6.0：假死屏闭环 / 第三档 / 拦截面 / 控制面 =====================
+        defs.add(new PolicySwitch("pluginguard.tier", "entry",
+                List.of("1", "2", "3"), "1",
+                PolicySwitch.Apply.HOT,
+                "第三档准入制：tier=3 时 mods/ 下未白名单 jar（W1/W2/W3 之外）立即全向量拦截；"
+                        + "只对本次进程生效，已 hollow 的类重启前不可还原。",
+                Set.of()));
+        defs.add(new PolicySwitch("learn", "entry",
+                List.of("off", "auto", "on"), "auto",
+                PolicySwitch.Apply.HOT,
+                "学习/准入开关：auto 只在 pluginguard.tier=3 时生效；on 也只在第三档生效；"
+                        + "off 停止新的准入处置（已在内存里 hollow 的类不会因此还原）。",
+                Set.of()));
+        defs.add(new PolicySwitch("deathtrap.closeall", "deathtrap",
+                List.of("off", "on"), "off",
+                PolicySwitch.Apply.HOT,
+                "无条件关屏总闸：on 时每个 client tick 清空 screen 字段（无视白名单/TTL/血量）；"
+                        + "不关 HUD；关掉开关立即恢复界面能力。",
+                Set.of()));
+        defs.add(new PolicySwitch("deathtrap.panic", "deathtrap",
+                List.of("on", "off"), "on",
+                PolicySwitch.Apply.HOT,
+                "panic 热键（默认 RSHIFT+RCTRL+F9，可由系统属性改键）是否可用；"
+                        + "off 只关闭键盘入口，已显示的屏仍可用 closeall 清理。",
+                Set.of()));
+        defs.add(new PolicySwitch("jvmtilock.mode", "selfguard",
+                List.of("off", "report", "silent", "error"), "report",
+                PolicySwitch.Apply.RESTART,
+                "JVMTI 全锁：未豁免调用方对会改变“类→字节”语义的槽位调用被记录/拒绝；"
+                        + "report 只记录，silent/error 返回错误；需要重启装载锁。",
+                Set.of()));
+        defs.add(new PolicySwitch("serviceGuard", "seats",
+                List.of("report", "enforce"), "report",
+                PolicySwitch.Apply.HOT,
+                "服务表全量守卫：报告/剔除未授权 jar 的 ITS/LPS 条目，保留 E1–E7 与 FML/Mixin/AT；"
+                        + "每 5s 补回自己，被反复摘除时退避。",
+                Set.of("enforce")));
+        defs.add(new PolicySwitch("eventgate", "seats",
+                List.of("report", "enforce"), "report",
+                PolicySwitch.Apply.HOT,
+                "事件闸门：按 handler 所属 jar 跳过未授权监听器；E1–E7 无条件放行。",
+                Set.of("enforce")));
+        defs.add(new PolicySwitch("mixinguard", "isolation",
+                List.of("report", "enforce"), "report",
+                PolicySwitch.Apply.HOT,
+                "Mixin handler 抹除：只清未授权 jar 注入到平台类的 handler$/mixin$ 方法体，"
+                        + "平台原方法逐字节不动。",
+                Set.of("enforce")));
+        defs.add(new PolicySwitch("injectguard", "isolation",
+                List.of("report", "deny"), "report",
+                PolicySwitch.Apply.HOT,
+                "注入 API 守卫：覆盖 Instrumentation/attach/GetEnv 等入口；未知模块 fail-open。",
+                Set.of("deny")));
+        defs.add(new PolicySwitch("fieldguard", "isolation",
+                List.of("report", "enforce"), "report",
+                PolicySwitch.Apply.HOT,
+                "字段写保护：报告/剥除未授权 jar 对 IEventBus、RemovalReason 等字段的写入；"
+                        + "我方写入放行。",
+                Set.of("enforce")));
+        defs.add(new PolicySwitch("libguard", "isolation",
+                List.of("report", "deny"), "report",
+                PolicySwitch.Apply.HOT,
+                "原生库守卫：按哈希黑名单 + 路径子树报告/拒绝外来 DLL；我方 DLL 永远放行。",
+                Set.of("deny")));
+        defs.add(new PolicySwitch("threadguard", "isolation",
+                List.of("off", "report", "interrupt"), "off",
+                PolicySwitch.Apply.HOT,
+                "线程清理（等效）：对未授权模组线程 interrupt + 打空循环体；"
+                        + "绝不 Thread.stop，E4 我方线程永不触碰。",
+                Set.of("interrupt")));
+        defs.add(new PolicySwitch("daemon", "selfguard",
+                List.of("on", "off"), "on",
+                PolicySwitch.Apply.RESTART,
+                "native 200ms 守护：重断言 JVMTI 锁与注入守卫 hook，只重装自己的；"
+                        + "off 需重启才停止守护线程。",
+                Set.of()));
+        defs.add(new PolicySwitch("renderguard", "isolation",
+                List.of("report", "enforce"), "report",
+                PolicySwitch.Apply.HOT,
+                "渲染层守卫（GDI 等效）：检测 SwapBuffers 外来 overlay，报告或恢复原入口；"
+                        + "绝不清屏。",
+                Set.of("enforce")));
+
         SWITCHES = List.copyOf(defs);
         Map<String, PolicySwitch> byId = new LinkedHashMap<>();
         for (PolicySwitch item : SWITCHES) {
@@ -135,39 +218,31 @@ public final class PolicyCatalog {
         BY_ID = Collections.unmodifiableMap(byId);
 
         Map<String, Map<String, String>> mapping = new LinkedHashMap<>();
-        mapping.put("coexist", Map.of(
-                "attachguard", "audit",
-                "exitblock", "log",
-                "pluginguard", "report",
-                "seatguard", "readd-own",
-                "selfguard", "report",
-                "deathtrap.counter", "report",
-                "deathtrap.yield", "on",
-                "contractl2", "dryrun",
-                "s3", "dryrun",
-                "dispatch", "off"));
-        mapping.put("defend", Map.of(
-                "attachguard", "block",
-                "exitblock", "block",
-                "pluginguard", "report",
-                "seatguard", "readd-own",
-                "selfguard", "report",
-                "deathtrap.counter", "report",
-                "deathtrap.yield", "on",
-                "contractl2", "dryrun",
-                "s3", "dryrun",
-                "dispatch", "off"));
-        mapping.put("purge", Map.of(
-                "attachguard", "block",
-                "exitblock", "block",
-                "pluginguard", "neutralize",
-                "seatguard", "strip-foreign",
-                "selfguard", "report",
-                "deathtrap.counter", "hollow",
-                "deathtrap.yield", "on",
-                "contractl2", "block",
-                "s3", "enforce",
-                "dispatch", "off"));
+        for (String mode : MODES) {
+            // 每个档位都显式覆盖所有非 mode 开关：新增开关不会在档位映射里“漏项”。
+            Map<String, String> values = new LinkedHashMap<>();
+            for (PolicySwitch item : SWITCHES) {
+                if ("policy.mode".equals(item.id())) {
+                    continue;
+                }
+                values.put(item.id(), item.defaultValue());
+            }
+            if ("defend".equals(mode)) {
+                values.put("attachguard", "block");
+                values.put("exitblock", "block");
+            } else if ("purge".equals(mode)) {
+                values.put("attachguard", "block");
+                values.put("exitblock", "block");
+                values.put("pluginguard", "neutralize");
+                values.put("seatguard", "strip-foreign");
+                values.put("deathtrap.counter", "hollow");
+                values.put("contractl2", "block");
+                values.put("s3", "enforce");
+            }
+            // deathtrap.closeall / pluginguard.tier=3 / threadguard=interrupt 不属于任何 mode 默认集合：
+            // 必须由用户显式 override，避免切档时意外开启不可逆或全屏关闭能力。
+            mapping.put(mode, Collections.unmodifiableMap(values));
+        }
         MODE_MAP = Collections.unmodifiableMap(mapping);
 
         Map<String, Map<String, String>> valueDocs = new LinkedHashMap<>();
@@ -284,6 +359,121 @@ public final class PolicyCatalog {
                 "on", "做什么：开放 /starsword dispatch 定向处置（仍需 --confirm）。"
                         + "什么时候用：管理员现场处置、且接受逐类日志与预算。"
                         + "代价：命令面本身是高权限入口，误用会改变目标功能。"));
+        valueDocs.put("pluginguard.tier", Map.of(
+                "1", "做什么：默认档，只启用现有 report/neutralize 点名处置，不做准入制拦截。"
+                        + "什么时候用：日常运行。"
+                        + "代价：不认识的 mods jar 不会被主动处理。",
+                "2", "做什么：保留点名处置，并加强审计（记录所有未授权 jar 的类/服务/事件证据）。"
+                        + "什么时候用：准备开启第三档前先看清影响面。"
+                        + "代价：日志量增加，仍不主动拦截。",
+                "3", "做什么：准入制全向量拦截，mods/ 下未白名单 jar 立即在内存中打空、拒绝后续接入、"
+                        + "摘除席位并拦截其事件/注入/渲染入口。"
+                        + "什么时候用：只在你确认接受“可能误伤所有未点名模组”时。"
+                        + "代价：V1 已 hollow 的类在本次进程内不可还原；重启完全恢复；只对本次进程生效。"));
+        valueDocs.put("learn", Map.of(
+                "off", "做什么：停止新的准入学习/拦截调度，已在内存里改过的类不还原。"
+                        + "什么时候用：现场止损、排查误伤。"
+                        + "代价：新出现的未授权 jar 不再被自动处理。",
+                "auto", "做什么：默认；只在 pluginguard.tier=3 时参与准入判定。"
+                        + "什么时候用：绝大多数情况。"
+                        + "代价：tier<3 时完全不动作。",
+                "on", "做什么：显式开启学习调度；仍只在 tier=3 时执行准入拦截。"
+                        + "什么时候用：需要把“学习”状态写进审计记录时。"
+                        + "代价：日志更多；不会绕过 tier=3 的准入前提。"));
+        valueDocs.put("deathtrap.closeall", Map.of(
+                "off", "做什么：不启用无条件关屏；假死屏仍按 P1 判据处理（默认）。"
+                        + "什么时候用：日常运行。"
+                        + "代价：对手换新类名/新行为时仍可能卡屏，需要 panic。",
+                "on", "做什么：每个 client tick 只要 screen 非空就直接写字段关屏，无视白名单/TTL/血量/判据。"
+                        + "什么时候用：屏被彻底钉死、P1 判据失效的紧急现场。"
+                        + "代价：背包/暂停/聊天/标题都打不开；HUD 会常驻提示；关掉开关立即恢复。"));
+        valueDocs.put("deathtrap.panic", Map.of(
+                "on", "做什么：允许 RSHIFT+RCTRL+F9（可改键）触发 hardClose + 消费按键（默认）。"
+                        + "什么时候用：任何需要从被钉住的屏里脱身的场景。"
+                        + "代价：组合键可能与其它软件冲突。",
+                "off", "做什么：关闭键盘 panic 入口，不消费组合键。"
+                        + "什么时候用：排查按键冲突。"
+                        + "代价：屏被钉死时只能靠 closeall 或重启。"));
+        valueDocs.put("jvmtilock.mode", Map.of(
+                "off", "做什么：不锁 JVMTI 槽位。"
+                        + "什么时候用：与其它 JVMTI agent 联调、确认冲突时。"
+                        + "代价：对手可直接改类字节，完全不可见。",
+                "report", "做什么：锁全表但只记录未豁免调用，仍返回成功（默认）。"
+                        + "什么时候用：先观察谁在用 JVMTI。"
+                        + "代价：只留证据，不阻止。",
+                "silent", "做什么：未豁免调用返回错误但不记日志。"
+                        + "什么时候用：日志噪声不可接受、且已确认误伤范围。"
+                        + "代价：排障时缺少证据。",
+                "error", "做什么：未豁免调用返回错误并记 jvmtilock.deny。"
+                        + "什么时候用：确认要阻止其它 JVMTI 使用者。"
+                        + "代价：会影响其它合法 agent；豁免只保我们自己。"));
+        valueDocs.put("serviceGuard", Map.of(
+                "report", "做什么：每 5s 检查 ITS/LPS 服务表，只报告未授权条目（默认）。"
+                        + "什么时候用：先观察谁在抢席位。"
+                        + "代价：不阻止抢跑。",
+                "enforce", "做什么：剔除未授权 jar 的 ITS/LPS 条目，保留 E1–E7 与 FML/Mixin/AT；"
+                        + "被反复摘时退避 5s→15s→60s。"
+                        + "什么时候用：确认席位被抢。"
+                        + "代价：是消耗战；可能影响依赖该 provider 的模组。"));
+        valueDocs.put("eventgate", Map.of(
+                "report", "做什么：统计未授权监听器的事件调用，不跳过（默认）。"
+                        + "什么时候用：先看事件热路径。"
+                        + "代价：不阻止事件处理。",
+                "enforce", "做什么：按 handler 所属 jar 跳过未授权监听器；E1–E7 无条件放行。"
+                        + "什么时候用：确认对手用事件总线。"
+                        + "代价：可能跳过合法模组的监听器。"));
+        valueDocs.put("mixinguard", Map.of(
+                "report", "做什么：统计未授权 jar 注入到平台类的 handler$/mixin$ 方法，不改字节（默认）。"
+                        + "什么时候用：先确认注入面。"
+                        + "代价：不阻止注入。",
+                "enforce", "做什么：只清未授权 handler 的方法体；平台原方法逐字节不动。"
+                        + "什么时候用：确认对手用 Mixin。"
+                        + "代价：只对本次进程生效；对手可重注入。"));
+        valueDocs.put("injectguard", Map.of(
+                "report", "做什么：记录对 Instrumentation/attach/GetEnv 等注入入口的调用（默认）。"
+                        + "什么时候用：先建立调用者清单。"
+                + "代价：不阻止注入。",
+                "deny", "做什么：拒绝未授权模块的注入调用；未知模块 fail-open 并记 injectguard.unknown。"
+                        + "什么时候用：确认注入面。"
+                        + "代价：可能拒绝合法工具。"));
+        valueDocs.put("fieldguard", Map.of(
+                "report", "做什么：统计未授权 jar 对 IEventBus/RemovalReason 等字段的写入（默认）。"
+                        + "什么时候用：先看谁在改字段。"
+                        + "代价：不阻止写入。",
+                "enforce", "做什么：剥除未授权 PUTFIELD；我方写入放行。"
+                        + "什么时候用：确认字段被投毒。"
+                        + "代价：可能改变对手功能；只对本次进程生效。"));
+        valueDocs.put("libguard", Map.of(
+                "report", "做什么：只报告命中哈希黑名单/路径子树的外来 DLL（默认）。"
+                        + "什么时候用：先看加载面。"
+                        + "代价：不阻止加载。",
+                "deny", "做什么：拒绝黑名单 DLL；我方 DLL 白名单永远放行。"
+                        + "什么时候用：确认原生层被利用。"
+                        + "代价：黑名单之外的新样本仍可能漏过。"));
+        valueDocs.put("threadguard", Map.of(
+                "off", "做什么：不碰外来模组线程（默认）。"
+                        + "什么时候用：日常运行。"
+                        + "代价：对手线程继续运行。",
+                "report", "做什么：只统计尝试清理的线程，不动作。"
+                        + "什么时候用：先看线程面。"
+                        + "代价：不阻止。",
+                "interrupt", "做什么：interrupt + 打空循环体（等效清理），绝不用 Thread.stop；E4 我方线程永不碰。"
+                        + "什么时候用：确认对手线程干扰。"
+                        + "代价：对手可重建线程，是消耗战。"));
+        valueDocs.put("daemon", Map.of(
+                "on", "做什么：native 每 200ms 重断言 JVMTI 锁与注入守卫 hook，只重装自己的（默认）。"
+                        + "什么时候用：绝大多数情况。"
+                        + "代价：极低常数开销。",
+                "off", "做什么：停止重断言；需要重启。"
+                        + "什么时候用：与其它 native agent 冲突时。"
+                        + "代价：hook 被摘后不会自动恢复。"));
+        valueDocs.put("renderguard", Map.of(
+                "report", "做什么：检测 SwapBuffers 外来 overlay/hook，只记录（默认）。"
+                        + "什么时候用：先看渲染面。"
+                        + "代价：不阻止覆盖。",
+                "enforce", "做什么：恢复原入口；绝不清屏。"
+                        + "什么时候用：确认对手用 overlay 遮挡。"
+                        + "代价：可能影响合法渲染模组；只对本次进程生效。"));
         VALUE_DOCS = Collections.unmodifiableMap(valueDocs);
 
         Map<String, String> scopeDocs = new LinkedHashMap<>();
@@ -308,6 +498,24 @@ public final class PolicyCatalog {
                 + "不管 L2 契约写回与 L0 探针。");
         scopeDocs.put("dispatch", "管管理员定向处置命令面（hollow/restore 等）；"
                 + "不管普通策略开关的自动生效。");
+        scopeDocs.put("pluginguard.tier", "管 mods/ 下未白名单 jar 的准入制全向量拦截；"
+                + "不管平台类自身方法体，也不管白名单 W1/W2/W3。");
+        scopeDocs.put("learn", "管第三档准入扫描/处置调度；不管 tier 阈值，也不还原已 hollow 的类。");
+        scopeDocs.put("deathtrap.closeall", "管无条件关屏；不管 HUD，也不改 P1 判据本身。");
+        scopeDocs.put("deathtrap.panic", "管键盘 panic 入口；不管 closeall 总闸。");
+        scopeDocs.put("jvmtilock.mode", "管 JVMTI 会改变类字节语义的槽位调用；"
+                + "不管原生库加载与事件回调内容。");
+        scopeDocs.put("serviceGuard", "管 ITS/LPS 服务表条目；不管普通模组类加载。");
+        scopeDocs.put("eventgate", "管事件 handler 的调用跳过；不管事件注册本身。");
+        scopeDocs.put("mixinguard", "管未授权 jar 注入到平台类的 handler 方法体；"
+                + "平台原方法体一个字节不动。");
+        scopeDocs.put("injectguard", "管 Instrumentation/attach/GetEnv 注入入口；"
+                + "不管 JVMTI 槽位锁。");
+        scopeDocs.put("fieldguard", "管未授权 jar 对关键字段的 PUTFIELD；不管我方写入。");
+        scopeDocs.put("libguard", "管外来原生库加载；不管 Java 类字节。");
+        scopeDocs.put("threadguard", "管未授权模组线程的等效清理；E4 我方线程永不触碰。");
+        scopeDocs.put("daemon", "管 native 200ms 重断言；不管 Java 侧策略热加载。");
+        scopeDocs.put("renderguard", "管 SwapBuffers 外来 overlay/hook；不管 UI 布局与字体。");
         SCOPE_DOCS = Collections.unmodifiableMap(scopeDocs);
 
         Map<String, List<String>> modeDocs = new LinkedHashMap<>();
@@ -427,6 +635,50 @@ public final class PolicyCatalog {
     public static String coexistSafeValue(String id) {
         return modeMap("coexist").getOrDefault(id,
                 BY_ID.containsKey(id) ? BY_ID.get(id).defaultValue() : "");
+    }
+
+    /**
+     * 启动断言：2.6.0 的保守默认档必须与总表一致。
+     *
+     * <p>故意把期望值写死在这里（而不是读 {@link #switches()} 再比较自己），
+     * 这样“默认值被无意改激进”会在启动期直接暴露。返回不匹配项；空表 = 通过。
+     */
+    public static List<String> assertDefaults() {
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("policy.mode", "coexist");
+        expected.put("attachguard", "audit");
+        expected.put("exitblock", "log");
+        expected.put("pluginguard", "report");
+        expected.put("pluginguard.tier", "1");
+        expected.put("seatguard", "readd-own");
+        expected.put("selfguard", "report");
+        expected.put("deathtrap.counter", "report");
+        expected.put("deathtrap.closeall", "off");
+        expected.put("contractl2", "dryrun");
+        expected.put("s3", "dryrun");
+        expected.put("dispatch", "off");
+        expected.put("learn", "auto");
+        expected.put("jvmtilock.mode", "report");
+        expected.put("serviceGuard", "report");
+        expected.put("eventgate", "report");
+        expected.put("mixinguard", "report");
+        expected.put("injectguard", "report");
+        expected.put("fieldguard", "report");
+        expected.put("libguard", "report");
+        expected.put("threadguard", "off");
+        expected.put("daemon", "on");
+        expected.put("renderguard", "report");
+        List<String> problems = new ArrayList<>();
+        for (Map.Entry<String, String> entry : expected.entrySet()) {
+            PolicySwitch item = BY_ID.get(entry.getKey());
+            if (item == null) {
+                problems.add("missing:" + entry.getKey());
+            } else if (!entry.getValue().equals(item.defaultValue())) {
+                problems.add(entry.getKey() + ": expected=" + entry.getValue()
+                        + " actual=" + item.defaultValue());
+            }
+        }
+        return List.copyOf(problems);
     }
 
     /** 生成文档表格（与总表同源，避免文档漂移）。 */

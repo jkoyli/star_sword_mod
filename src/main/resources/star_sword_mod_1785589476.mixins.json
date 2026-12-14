@@ -8,6 +8,7 @@
     "compatibilityLevel": "JAVA_17",
     "refmap": "star_sword_mod_1785589476.refmap.json",
     "mixins": [
+        "ASMEventHandlerMixin",
         "LivingEntityMixin",
         "EntityMixin",
         "EntityIsRemovedMixin",
@@ -21,7 +22,8 @@
         "ClientPacketListenerMixin",
         "LocalPlayerMixin",
         "MinecraftAccessor",
-        "MinecraftSetScreenGuardMixin",
+        "MinecraftSetScreenMixin",
+        "KeyboardHandlerKeyMixin",
         "ItemModelDiagMixin",
         "ItemRendererOverridesGuardMixin",
         "ScreenKeyMixin",
