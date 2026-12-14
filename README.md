@@ -58,6 +58,9 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
   顶部显示 `control=native|java-fallback|degraded`。
 - **P6 双击编辑器**：双击 `dist/policy-editor.cmd`（自动找 JDK 17 + `--self-test`），六页签：
   档位 / 开关总表 / 第三档 / targets / 启动参数 / 诊断。
+- **编辑器启动参数修复（2026-12-14 重打）**：找不到可用 native DLL 时不再输出失效的 `-agentpath`
+  （旧逻辑在 `C:\Windows\System32` 工作目录会生成不存在的路径，导致 JVM 初始化失败、日志只剩几行）；
+  改为只输出 `-javaagent`，或优先从发布 jar 提取内嵌 DLL。
 - **一劳永逸的边界**：运行期处置只对本次进程生效；除本模组 `config/star_sword/` 下的策略/状态文件外，
   不改磁盘 jar、存档、注册表、启动器配置；重启后运行期处置完全恢复（V1 已 hollow 的类也随进程结束恢复），
   管理员写下的配置/状态则保留，需手动恢复默认。

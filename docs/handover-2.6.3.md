@@ -2,7 +2,7 @@
 
 > 给下一位接手者：先读 `README.md` 的「定位与权限」与本文 §5，再动代码。
 > 代码基线为提交 `63393a7`；当前 HEAD 与工作树状态以 `git log -1` / `git status` 为准
-> （2026-12-14 文档整理提交叠加在其上）。
+> （2026-12-14 文档整理与启动参数修复提交叠加在其上）。
 
 ## 1. 一句话定位
 
@@ -15,8 +15,8 @@
 | 项 | 值 |
 | --- | --- |
 | 版本 | `2.6.3`（`gradle.properties`） |
-| 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,600,604 B |
-| SHA-256 | `3ce0ec48c0f5b2466261629dcb68274754f917a8852cbb7553a5d96d2ca5ea40` |
+| 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,602,270 B（2026-12-14 23:11 原地重打，含启动参数修复） |
+| SHA-256 | `55426ddc63b0db0da03539840b10834cce93b0bba77182122d2d867763a32a0e` |
 | 内嵌 DLL | 440,677 B · `34322798e57815f787f7d77c4f199f219489b853d563679cfce97b3e3995617f`（`build-260`） |
 | 构建 | 真 `reobfJar`（129 个类带 SRG 引用）；`--self-test` 203/203；`AdmissionTest` 51/51 |
 | tag | **未创建、未推送**（`v*` 会触发 GitHub Release，需人工确认） |
@@ -130,4 +130,6 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   找不到时**不输出 `-agentpath`，只输出 `-javaagent`**，进场标记降为 `STARTUP_JAVAAGENT`。
 - 验证：`--self-test` **203/203**、`PolicyEditorTest` **228/228**、`PolicyCoreTest` **592/592**、
   `AdmissionTest` **51/51**（2026-12-14）。
-- **dist 仍是旧的 2.6.3，未重建**；发版前需升版本、重建 `distJar` 并更新 `dist/README.md` 与 SHA。
+- **已原地重建 2.6.3 dist**（同一版本，未打 tag）：`dist/star_sword_mod-2.6.3.JAR`
+  3,602,270 B / sha256 `55426ddc63b0db0da03539840b10834cce93b0bba77182122d2d867763a32a0e`；
+  `--self-test` 203/203；内嵌 DLL 仍为 `build-260`（440,677 B / `34322798…`）。
