@@ -62,3 +62,4 @@
 
 - [learn.md](learn.md)：第三档准入制（向量/白名单/限流/撤销/误伤）。
 - [echoes-adopted.md](echoes-adopted.md)：P4 拦截面 S/A/B 三态对照（E1–E7）。
+| [`handover-2.6.3.md`](handover-2.6.3.md) | 交接文档：现状、构建命令、5 个坑、未完成缺口、下一步 | 2.6.3（2026-12-14） | ✅ |

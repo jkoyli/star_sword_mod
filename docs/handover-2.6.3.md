@@ -1,0 +1,118 @@
+# 交接 · 2.6.3（2026-12-14）
+
+> 给下一位接手者：先读 `README.md` 的「定位与权限」与本文 §5，再动代码。
+> 当前 HEAD = `63393a7`，工作树干净，本地 = `origin/main`（0/0）。
+
+## 1. 一句话定位
+
+管理员武器模组（MC 1.20.1 / Forge 47.x / JDK 17，modid `star_sword_mod_1785589476`）。
+**对所在 JVM 实例拥有最高权限**：平台类字节、服务表、事件总线、对手 jar 的运行期结构都在处置范围。
+约束不是"不碰别人"，而是三条：**点名/影响可控、可观测、可撤销（重启复位）**。
+
+## 2. 当前状态
+
+| 项 | 值 |
+| --- | --- |
+| 版本 | `2.6.3`（`gradle.properties`） |
+| 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,600,604 B |
+| SHA-256 | `3ce0ec48c0f5b2466261629dcb68274754f917a8852cbb7553a5d96d2ca5ea40` |
+| 内嵌 DLL | 440,677 B · `34322798e57815f787f7d77c4f199f219489b853d563679cfce97b3e3995617f`（`build-260`） |
+| 构建 | 真 `reobfJar`（129 个类带 SRG 引用）；`--self-test` 200/200；`AdmissionTest` 51/51 |
+| tag | **未创建、未推送**（`v*` 会触发 GitHub Release，需人工确认） |
+
+近期提交：
+
+```
+63393a7 fix(self-exempt): 修复第三档把自己打空的自毁 bug（union CodeSource 导致 W2 失效）
+721fe1b fix(editor): 第三档开启不再依赖扫描（扫描仅预览）；修双击默认目录落到 System32
+fa0b10c fix(release): 2.6.1 用 gradle reobf 重建，撤回未 reobf 的 2.6.0 手工包
+197991e release: 2.6.0 控制面/六页编辑器/文档/离线 dist
+```
+
+## 3. 构建与验收（必须用这套，别自己发明）
+
+```powershell
+# 编译（离线；必须带这三个参数，否则会去 maven.neoforged.net 解析 neoform-runtime 而失败）
+.\gradlew.bat compileJava jar reobfJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+
+# 打 dist（必须引号包住 -P，路径里有反斜杠）
+.\gradlew.bat distJar "-PssNativeLib=native\starsword_jvmti\build-260\starsword_jvmti.dll" `
+  -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+
+# 编辑器/策略自检
+java -jar dist\star_sword_mod-2.6.3.JAR --self-test
+
+# 离线测试（已编译产物，不重新编译 tools/）
+java -cp "build\tools-260;build\classes\java\main" PolicyEditorTest     # 225/225
+java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
+```
+
+**打包自检清单**（每次发布都要做）：dist sha 与 `.sha256` 一致；内嵌 DLL 哈希 == 源 DLL；
+`mods.toml` 版本号；`Main-Class` 仍在；测试类/夹具 0 个；SRG 引用约 129 个类（**没有 SRG = 没 reobf**）。
+
+**DLL**：MinGW 工具链在 `%LOCALAPPDATA%\native-toolchain`（`build-jvmti.ps1`，gcc 16.2 + CMake/Ninja）。
+仓库里的 `build-win.ps1` 是 MSVC-only，会 exit 2，别用。
+
+## 4. 本版交付了什么
+
+- **P1 假死屏闭环**：判据（DeathScreen 快速命中 / 行为判据 + 60 tick≥3）+ `Minecraft.setScreen` 入口拦
+  （TTL 600 tick）+ panic 走 `KeyboardHandler.keyPress`（priority 2000）+ HUD 提示 + 外部热键 5 检查点。
+- **P2 `deathtrap.closeall`**：每 tick 关所有非 null screen，无视白名单/血量，默认 off。
+- **P3 第三档准入制**：`pluginguard.tier=3`，`mods/` 下非白名单 jar 按 V9→…→V10 全向量拦截；
+  白名单 W1 平台 / W2 我方 / W3 trust.jsonl；限流 3/60s、20/session；撤销解除 V2–V9，V1 不可还原。
+- **P4 拦截面（判定层）**：F1 JVMTI 锁 / F2 服务表 / F3 事件闸门 / F4 Mixin handler 抹除 /
+  F5 注入 API / F6 字段·库·线程 / F7 渲染 / F8 命令通道；自我豁免表 E1–E7。
+- **P5 控制面**：native 权威 `mechanic.state.tsv`（200 ms 热加载），三入口同写。
+- **P6 六页编辑器**：`dist/policy-editor.cmd` 启动（**不要双击 .jar**，见下）；纯 JDK Swing。
+- **P7 文档**：`docs/learn.md`、`docs/echoes-adopted.md`、`docs/policy.md`、`docs/boot-timing.md`、
+  `docs/health-defense.md`、`docs/watchdog.md`。
+
+## 5. 必须知道的 5 个坑（都踩过）
+
+1. **`.jar` 文件关联指向 Java 8**：双击 jar → `UnsupportedClassVersionError`（class 61 vs 52）。
+   必须双击 `dist/policy-editor.cmd`（自动找 JDK 17 + `--self-test` 预检）。
+2. **`reobfJar` 是生死线**：2.6.0 的手工包没 reobf（SRG 引用只有 10 个类），运行期 `NoSuchMethodError`。
+   已撤回；判定方法：`dist` jar 里带 `m_xxx_` 的 class 数应在 129 左右。
+3. **第三档曾把自己打空（2.6.2 崩溃）**：Forge 的 CodeSource 是 `union:/…/mods/x.jar%23159!/`，
+   `Paths.get(uri)` 抛异常 → `selfJar()=null` → W2 失效 → 自己 jar 被判未授权 → `DispatchCommand.build()`
+   被 hollow 成 `return null` → `RegisterCommandsEvent` NPE。
+   2.6.3 已修：解析 union/jar/file URL、E3 类级硬豁免、`hasSelfIdentity()` 失败拒绝执行、命令注册崩溃隔离。
+4. **第三档默认关，但开了就是"清场"**：`mods/` 下所有不在白名单的 jar 都会被打空（含未被怀疑的）。
+   它的默认值是 `tier=1`；开前先看编辑器「第三档」页的名单与后果文案。
+   **不要在开着 tier=3 的客户端上直接跑其它模组**。
+5. **`uncovered`/扫描语义**：编辑器里的第三档扫描只是**预览**，开启不依赖它（2.6.2 起）；
+   运行时自己每 60 s 扫 `mods/`。目录选错的旧默认值（System32）也已修。
+
+## 6. 未完成 / 已知缺口（下一任优先看这里）
+
+| 缺口 | 影响 | 建议 |
+| --- | --- | --- |
+| **P3 `AdmissionHold` 是 Java 注册表，native CFLH 未接** | 第三档拦不住"之后才加载的类"；`V1 keepclinit` 未打通 native | 下轮第一优先：把 AdmissionHold 接进原生 CFLH |
+| **P4 native hook 未安装** | F1 47 槽只有判定层；F2 实际摘除、F5 注入 API、F7 SwapBuffers、F4/F6 的 CFT 链都只有 API/计划 | 第二轮：把判定层挂到真实 hook |
+| 真机未验 | 假死屏真实时序、第三档真机、编辑器双击、新 DLL attach | 真机清单在 `dist/README.md` 的「已知未验证」 |
+| V1 不可还原 | 已 hollow 的类进程内无法恢复（只能重启） | 已在文档/UI/日志写明；不要"修"它 |
+| 席位对抗（V4/F2）是消耗战 | 对手 5 s 补回，我们退避 5s→15s→60s | 保持 `contested` 状态诚实，不要显示成功 |
+| 文档里"旧边界"残留 | 例如"只改内存"一句在早期文档可能还在 | 搜索 `不改/不加锁` 清理 |
+| `mods/star_sword_mod-2.6.0.JAR` 残留 | 2.6.0 已被撤回，本地文件被某进程占用删不掉 | 关占用进程后删除，勿再分发 |
+
+## 7. 参考研究（不要重新发明）
+
+- `_research/07-其他模组拆解分析/echoes-of-legend/`：`08-拦截点清单与取舍.md`（S/A/B 清单）、
+  `06-自愈与热注入.md`、`04-可借鉴清单.md`。
+- 同目录 `pig2mod/`（5 通道 + 伪不死）、`forever-night-sword/`（服务层抢跑、席位清扫、FreshLoader）。
+- 设计文档：`_research/01-调研/05-攻击层级/共享契约保护-设计.md`、`docs/policy.md`、`docs/learn.md`。
+
+## 8. 工作方式约定（用户偏好）
+
+- 交付要**先证据后结论**；PASS/FAIL/SKIP 分开，SKIP 不许写 PASS。
+- 改完**要打包、要 push**（不推 tag，除非用户明确说）。
+- **不允许以"风险/复杂"为由不做**；允许"默认保守 + 可关闭 + 自我豁免"。
+- 共享文件只有 lead 改；子代理只改认领文件，多智能体并行。
+- 不写"已通过"如果没有命令输出；拿不到就写"未取到"。
+
+## 9. 推荐下一步（按顺序）
+
+1. 打一个 `v2.6.3` tag + Release（先看 `dist/README.md` 的未验证清单，确认可接受）。
+2. **接线轮**：`AdmissionHold` → native CFLH；`V1 keepclinit`；F1/F5/F7 的真实 hook 安装。
+3. 真机轮：`C:\mcv` 原服或等价服复跑 P1/P2/P3 清单；把 `dist/README.md` 的未验证项逐个划掉。
+4. 收尾：清理 2.6.0 残留、统一旧文档措辞。
