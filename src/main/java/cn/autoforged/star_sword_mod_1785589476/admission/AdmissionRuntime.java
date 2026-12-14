@@ -267,6 +267,15 @@ public final class AdmissionRuntime implements AutoCloseable {
                     AdmissionState.OFF.token());
         }
 
+        // 自保前提：识别不出"我们自己"时拒绝执行第三档，避免把本模组当未授权打空。
+        // （生产环境 CodeSource 是 union: URL 时，selfJar() 曾返回 null -> W2 失效 ->
+        //   DispatchCommand.build() 被 hollow 成 return null -> RegisterCommandsEvent NPE。）
+        if (!cn.autoforged.star_sword_mod_1785589476.helper.selfexempt.SelfExempt.hasSelfIdentity()) {
+            log.accept("admission.self-exempt.failed action=refuse tier=" + policy.tier());
+            return new RunReport(now, false, report.scanned().size(), report.deniedCount(),
+                    0, pending.size(), 0, 0, AdmissionState.SCAN.token());
+        }
+
         List<AdmissionRecord> queue = new ArrayList<>();
         // 1) 上一轮被限速的 jar 优先补做。
         List<AdmissionRecord> waiting = new ArrayList<>(pending.values());

@@ -120,10 +120,62 @@ public final class SelfExempt {
             if (source == null || source.getLocation() == null) {
                 return null;
             }
-            return Paths.get(source.getLocation().toURI()).toAbsolutePath().normalize();
+            // Forge/ModLauncher 生产环境的 CodeSource 可能是
+            //   union:/D:/.../mods/star_sword_mod-2.6.2.JAR%23159!/
+            //   jar:file:/D:/.../mods/xxx.jar!/ 
+            // 直接 Paths.get(location.toURI()) 会抛异常 -> 返回 null -> 本模组无法进 W2，
+            // 第三档会把我们自己的 jar 当成"未授权"打空（曾导致 DispatchCommand.build()
+            // 被 hollow 成 return null，进而 RegisterCommandsEvent NPE 崩溃）。
+            String parsed = parseLocation(source.getLocation().toString());
+            if (parsed == null || parsed.isBlank()) {
+                return null;
+            }
+            return Paths.get(parsed).toAbsolutePath().normalize();
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /**
+     * 把 {@code union:}/{@code jar:}/{@code file:} 位置还原成本地路径。
+     * 兼容 {@code %23<id>}、{@code !/}、以及 {@code /C:/...} 形式。
+     */
+    public static String parseLocation(String location) {
+        if (location == null) {
+            return null;
+        }
+        String s = location;
+        if (s.startsWith("jar:")) {
+            s = s.substring(4);
+        }
+        if (s.startsWith("union:")) {
+            s = s.substring(6);
+        }
+        int bang = s.indexOf("!/");
+        if (bang >= 0) {
+            s = s.substring(0, bang);
+        }
+        int hash = s.indexOf("%23");
+        if (hash >= 0) {
+            s = s.substring(0, hash);
+        }
+        try {
+            s = java.net.URLDecoder.decode(s, StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            // 解码失败就按原串继续
+        }
+        if (s.startsWith("file:")) {
+            s = s.substring(5);
+        }
+        if (s.startsWith("/") && s.length() > 2 && s.charAt(2) == ':') {
+            s = s.substring(1);
+        }
+        return s;
+    }
+
+    /** 是否已经知道"我自己是谁"（E1 可用）。用于第三档启动前的自检。 */
+    public static boolean hasSelfIdentity() {
+        return selfJar() != null || !SELF_PATHS.isEmpty() || !SELF_SHA.isEmpty();
     }
 
     /** E1：该 jar 是不是本 mod/agent 自己。 */

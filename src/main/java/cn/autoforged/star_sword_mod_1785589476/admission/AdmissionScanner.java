@@ -344,7 +344,11 @@ public final class AdmissionScanner {
                         continue;
                     }
                     String internal = name.substring(0, name.length() - ".class".length());
-                    classes.add(internal);
+                    // E3 hard exemption: our own classes never enter the unauthorized target set.
+                if (SelfExempt.isSelfClass(internal)) {
+                    continue;
+                }
+                classes.add(internal);
                     try (InputStream in = jarFile.getInputStream(entry)) {
                         PluginGuardScanner.ClassFileInfo info =
                                 PluginGuardScanner.parse(in.readAllBytes());

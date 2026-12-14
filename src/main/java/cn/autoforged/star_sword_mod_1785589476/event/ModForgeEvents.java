@@ -378,6 +378,33 @@ public class ModForgeEvents {
      */
     @SubscribeEvent
     public static void onRegisterCommands(RegisterCommandsEvent event) {
+        // 崩溃隔离：任何子命令构造失败（例如对手把我们的类 hollow 成返回 null）
+        // 都不应该让 RegisterCommandsEvent 把客户端/服务端带走。
+        try {
+            registerStarSwordCommands(event);
+        } catch (Throwable error) {
+            ModLog.log(ModLog.AGENT, "command.register.failed "
+                    + error.getClass().getSimpleName() + ": " + error.getMessage());
+        }
+    }
+
+    /**
+     * 构造 dispatch 子命令；build() 返回 null（例如被 hollow）时降级为空字面量，
+     * 绝不把 null 交给 Brigadier 的 {@code then(...)}（那会 NPE 掉整个 RegisterCommandsEvent）。
+     */
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<
+            net.minecraft.commands.CommandSourceStack> safeDispatchBuilder() {
+        try {
+            var builder = cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchCommand.build();
+            return builder != null ? builder : Commands.literal("dispatch");
+        } catch (Throwable error) {
+            ModLog.log(ModLog.AGENT, "command.register.failed dispatch-builder "
+                    + error.getClass().getSimpleName() + ": " + error.getMessage());
+            return Commands.literal("dispatch");
+        }
+    }
+
+    private static void registerStarSwordCommands(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("starsword")
                 .then(Commands.literal("agent")
                         .then(Commands.literal("status")
@@ -480,7 +507,7 @@ public class ModForgeEvents {
                                     return replaced > 0 ? 1 : 0;
                                 })))
                 // B1：管理员定向处置（OP level 4；默认关，无 --confirm 只出计划）。
-                .then(cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchCommand.build()));
+                .then(safeDispatchBuilder()));
     }
 
     @SubscribeEvent

@@ -1,14 +1,14 @@
 # 发布产物与下载
 
 > 正式下载请走 GitHub Releases：<https://github.com/jkoyli/star_sword_mod/releases>
-> 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.2.JAR>
+> 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.3.JAR>
 >
 > 本目录保留发布包副本与 SHA-256 表，便于在仓库内核对；新版本由 `v*` 标签触发
 > `.github/workflows/release.yml` 自动发布。
 
 | 版本 | 文件 | SHA-256 | 内容摘要 |
 |---|---|---|---|
-| 2.6.2 | [star_sword_mod-2.6.2.JAR](star_sword_mod-2.6.2.JAR) | `b3099f524e54181049f8574cab33a23602d1479f08531a0e966a6501a9940a6f` | 3,599,585 B。**P1 假死屏闭环 + P2 closeall + P3 第三档准入制 + P4 拦截面 + P5 控制面 + P6 六页编辑器 + P7 文档**：默认仍 `coexist`；`deathtrap.closeall=off`、`pluginguard.tier=1`、`learn=auto`、`threadguard=off`。P1 判据（DeathScreen 快速命中 / 行为+60tick≥3）、入口拦、KeyboardHandler priority 2000、HUD 走 `RenderGuiEvent.Post`；P2 on 时每 tick 清 screen、不触发反击；P3 `tier=3` 对 `mods/` 未白名单 jar 全向量拦截（V1 不可逆，重启复位），W1/W2/W3 与 E1–E7 豁免，限流 3/60s、20/session；P4 F1–F8 判定层 + 47 槽夹具（native 注入 hook 未真机安装）；P5 native 权威 `mechanic.state.tsv` + 面板 `control=`；P6 `dist/policy-editor.cmd` 双击，六页签（档位/开关总表/第三档/targets/启动参数/诊断）。内嵌 `starsword/native/win-x64/starsword_jvmti.dll` **440,677 B**、sha256 `34322798e57815f787f7d77c4f199f219489b853d563679cfce97b3e3995617f`（MinGW 16.2 + CMake/Ninja，`build-260`，含 ss_policy 40 槽）；内嵌 `agent/star_sword_agent.jar` 1,087,052 B；`mods.toml` 版本 2.6.2；`Main-Class` 保留。**已知未验证：① 真机双击编辑器与真实 Forge 进程内六页签；② P1 真实死亡屏/panic 时序；③ P3 第三档真机全向量（仅离线 T1–T8）；④ P4 native hook 未安装（判定层与离线夹具完成）；⑤ 本版 DLL 未做真机 attach。** **2.6.0 已撤回**：2.6.0 的 dist 是手工 staging，未跑 `reobfJar`（SRG 引用仅 10 个类），运行期会 `NoSuchMethodError`；2.6.2 用 `gradlew jar reobfJar` 重建（SRG 引用 129 个类）；2.6.2 另修：编辑器第三档开启不再依赖扫描（扫描仅预览）。 |
+| 2.6.3 | [star_sword_mod-2.6.3.JAR](star_sword_mod-2.6.3.JAR) | `3ce0ec48c0f5b2466261629dcb68274754f917a8852cbb7553a5d96d2ca5ea40` | 3,600,604 B。**P1 假死屏闭环 + P2 closeall + P3 第三档准入制 + P4 拦截面 + P5 控制面 + P6 六页编辑器 + P7 文档**：默认仍 `coexist`；`deathtrap.closeall=off`、`pluginguard.tier=1`、`learn=auto`、`threadguard=off`。P1 判据（DeathScreen 快速命中 / 行为+60tick≥3）、入口拦、KeyboardHandler priority 2000、HUD 走 `RenderGuiEvent.Post`；P2 on 时每 tick 清 screen、不触发反击；P3 `tier=3` 对 `mods/` 未白名单 jar 全向量拦截（V1 不可逆，重启复位），W1/W2/W3 与 E1–E7 豁免，限流 3/60s、20/session；P4 F1–F8 判定层 + 47 槽夹具（native 注入 hook 未真机安装）；P5 native 权威 `mechanic.state.tsv` + 面板 `control=`；P6 `dist/policy-editor.cmd` 双击，六页签（档位/开关总表/第三档/targets/启动参数/诊断）。内嵌 `starsword/native/win-x64/starsword_jvmti.dll` **440,677 B**、sha256 `34322798e57815f787f7d77c4f199f219489b853d563679cfce97b3e3995617f`（MinGW 16.2 + CMake/Ninja，`build-260`，含 ss_policy 40 槽）；内嵌 `agent/star_sword_agent.jar` 1,087,052 B；`mods.toml` 版本 2.6.3；`Main-Class` 保留。**已知未验证：① 真机双击编辑器与真实 Forge 进程内六页签；② P1 真实死亡屏/panic 时序；③ P3 第三档真机全向量（仅离线 T1–T8）；④ P4 native hook 未安装（判定层与离线夹具完成）；⑤ 本版 DLL 未做真机 attach。** **2.6.0 已撤回**：2.6.0 的 dist 是手工 staging，未跑 `reobfJar`（SRG 引用仅 10 个类），运行期会 `NoSuchMethodError`；2.6.3 用 `gradlew jar reobfJar` 重建（SRG 引用 129 个类）；2.6.3 另修：编辑器第三档开启不再依赖扫描；**修关键自毁 bug**——Forge 生产环境 CodeSource 是 union: URL 时 SelfExempt.selfJar() 返回 null，导致 W2 失效、第三档把自己的 jar 打空（DispatchCommand.build() 变 return null → RegisterCommandsEvent NPE 崩溃）；现支持 union:/jar:/file: 解析，并加 E3 类级硬豁免、`hasSelfIdentity()` 自检失败拒绝执行、命令注册崩溃隔离。 |
 | 2.5.1 | [star_sword_mod-2.5.1.JAR](star_sword_mod-2.5.1.JAR) | `de55c896452735a71acb0b7425fbda10fd106d03c9a324cea7a7621d65f47454` | 3,325,295 B。**策略编辑器：每档位中文说明 + 校验可操作**：11 个开关的每个档位值都有 `valueDocs`（做什么/什么时候用/代价），每个开关有 `scopeDoc`（管什么/不管什么），三种模式有 3–5 行 `modeDocs`（含“代价”）；模式页三张卡片直接显示全文；开关总表选中行下方显示 scope + 当前值说明，值下拉/当前值 tooltip 同步；校验错误改为结构化 `code+params`，保存失败对话框为中文原因 + 修复建议 + `[去 targets 页添加]` / `[改为 defend 并保存]` / `[取消]`；`purge` 缺 targets 时保存按钮禁用并在卡片内红字提示、不弹窗。**规则不变：purge 仍需至少 1 个 targets。** 内嵌 `starsword/native/win-x64/starsword_jvmti.dll` **437,605 B**、sha256 `756fe5077a58fc40d09c7fb49bbd81a76e33c5f02e8aa502c1ab3482c52bcdf8`（含 I1/I2 的 seatguard/heartbeat/自保护命令）；内嵌 `agent/star_sword_agent.jar` 1,087,052 B；`mods.toml` 版本 2.5.1。**已知未验证：真机双击编辑器与真实 Forge 进程内的编辑器 UI；本版 native DLL 未做新的真机 attach 验收。** |
 | 2.5.0 | [star_sword_mod-2.5.0.JAR](star_sword_mod-2.5.0.JAR) | `2cf1317be7bb1ef712a17a2e613efa8355f36b08ac232ad2aacc101bbb1de36f` | 3,239,287 B。**启动时序层 + 双击策略编辑器**：`policy.json`（coexist/defend/purge，`override > mode > default`，坏文件回落 coexist，主动清除强制回落并记 `policy.forced coexist`）、`PolicyCatalog` 唯一开关总表、200ms 热加载、`policy.state.tsv` native 200ms 轮询 + `policy.status` 命令；`order.premain=first|later` / `pluginsSeen` / `pluginJars` 进 `agent status`；ITDS/ITS 服务层只点火（`candidates()`/`transformers()` 恒空）；P2 抢跑者 jar 静态识别（`sha12 + interfaces`）；P3 pluginguard（tags / 批量 / 四态 / 链序拒绝 / keepclinit）；P4 selfguard（基线/restore/三通道）；P5 T1–T5 离线夹具。**同一个 jar 带 `Main-Class`；启动编辑器请双击 `dist/policy-editor.cmd`，不要双击 `.JAR`**——Windows 的 `.jar` 关联常指向 Java 8 的 `javaw`，会报 `UnsupportedClassVersionError`（class 61 vs 52）；`.cmd` 会自动找 JDK 17 并用 `--self-test` 预检。（纯 JDK Swing，不加载 MC/Forge，不改 `mods/*.jar`）。内嵌 `starsword/native/win-x64/starsword_jvmti.dll` **417,762 B**、sha256 `596880f49b5bb09c722c6a7080f4cd0c900dbd684e006b96a621ed4c2411d724`（MinGW gcc 16.2.0 + CMake/Ninja 从当前源码构建，目录 `native/starsword_jvmti/build-250`，含 `ss_policy.c`；构建成功、非直编）；内嵌 `agent/star_sword_agent.jar` 1,087,052 B。**默认姿态 coexist（只记录，不主动清除）**。**已知未验证：① 真机启动顺序自检（`order.premain=first` 在真实 Forge 客户端/服务端的表现）；② 黏性 T1–T5 真机版（FreshLoader/attachLate 实际 5s 时序）；③ 编辑器双击（**已定位**：`.jar` 关联到 Java 8 会 `UnsupportedClassVersionError`，改用 `policy-editor.cmd` 后命令行验证通过、GUI 进程可拉起；真机手动双击待确认）；④ 本版 native DLL 未做真机 attach 验收。** |
 | 2.4.1 | [star_sword_mod-2.4.1.JAR](star_sword_mod-2.4.1.JAR) | `f9b69a0bb61474f41c3047eb7812aaadaaeb6c2a0eea26b7fd55964795815bba` | 2,876,461 B。2.4.0 之后工作树的快照发布。**新增「危险区面板」**：机制面板（M）的攻击栏/移除栏底部各加一节红字「危险区」，三条开关（`attack_dispatch_hollow`、`attack_dispatch_swapcontainer`、`attack_remove_including_players`）**默认全关**、需 OP（`star_sword.mechanic.dangerousOpLevel`，**默认 ≥ 2**）、每会话限 3 次、**重启即恢复默认**；服务端在攻击那一刻再做一次权限/目标/潜行门校验。**「管理员定向处置」（dispatch，2.4.0 引入、本版沿用）**：点名 jar / 默认关 / `--confirm` / 逐条日志 / 重启即撤销；`hollow`、`swapcontainer`、`remove_including_players`。native CFLH **优先在 C 侧生成打空字节**（`source=nativeGenerated`），失败回退 Java 预生成/原字节。内嵌 `starsword/native/win-x64/starsword_jvmti.dll` **319,149 B**、sha256 `2501ab30e932399243a16c627c4f266470716b5b98198292a7b5031fc05c2cdb`（MinGW gcc 16.2.0 从当前源码直编，源集含 `ss_hollow.c` + `ss_hollowgen.c` + MinHook；本机 CMake/Ninja 的 try-compile 在本会话沙箱内会挂住，故改用与 CMakeLists 等价的 gcc 命令直编）；内嵌 `agent/star_sword_agent.jar` 1,087,052 B。**已知未验证：① 危险区面板的真机交互（M 面板点击 / 潜行攻击触发）未在真机验收；② dispatch 的 D1–D5 与 dist 冒烟均在 workspace 等价 Forge 1.20.1 专用服完成，未在 `C:\mcv` 原服复跑；③ 本版 native DLL 未做真机 attach 验收。** |
@@ -25,8 +25,8 @@
 ## 直接下载
 
 - Releases 页面：<https://github.com/jkoyli/star_sword_mod/releases>
-- 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.2.JAR>
-- 仓库内副本：[`star_sword_mod-2.6.2.JAR`](star_sword_mod-2.6.2.JAR)
+- 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.3.JAR>
+- 仓库内副本：[`star_sword_mod-2.6.3.JAR`](star_sword_mod-2.6.3.JAR)
 
 ## 安装
 
@@ -52,7 +52,7 @@
 补充：`swapcontainer` 换的是服务端共享容器（其它模组也会看到新容器），只对本次进程生效、重启恢复；
 `loadclass` 是验收门控命令（需 `-Dstar_sword.dispatch.testload=true`），不属于生产命令面。
 
-## 默认姿态（2.6.2：coexist）
+## 默认姿态（2.6.3：coexist）
 
 | 开关 | 默认 | 说明 |
 |---|---|---|
@@ -66,7 +66,7 @@
 | `deathtrap.closeall` | **`off`** | 无条件关屏总闸；开即所有界面打不开，关掉立即恢复（hot） |
 | `pluginguard.tier` / `learn` | `1` / `auto` | 第三档默认关；`tier=3` 才是准入制全向量拦截（hot） |
 | `jvmtilock.mode` / `daemon` | `report` / `on` | JVMTI 47 槽默认只报告；native 守护默认开（restart） |
-| `serviceGuard` / `eventgate` / `mixinguard` / `injectguard` / `fieldguard` / `libguard` / `renderguard` | `report` | 2.6.2 拦截面默认只记录 |
+| `serviceGuard` / `eventgate` / `mixinguard` / `injectguard` / `fieldguard` / `libguard` / `renderguard` | `report` | 2.6.3 拦截面默认只记录 |
 | `threadguard` | **`off`** | 线程清理默认关；`interrupt` 才动作，绝不用 Thread.stop |
 | `contractl2` / `s3` | `dryrun` / `dryrun` | 只写计划/只审计（hot） |
 | `dispatch` 执行 | 关 | 无 `--confirm` 只出计划 |
@@ -77,7 +77,7 @@
 
 - 本目录只放发布用构建产物，源码构建见仓库根 [`README.md`](../README.md)。
 - 每个版本的 SHA-256 以本表为准；校验命令（PowerShell）：
-  `Get-FileHash -Algorithm SHA256 .\star_sword_mod-2.6.2.JAR`
+  `Get-FileHash -Algorithm SHA256 .\star_sword_mod-2.6.3.JAR`
 - `star_sword_mod-2.5.1.sha256` 是机器可读记录
   （jar 大小 / jar sha / 内嵌 DLL sha），与上表冲突时以该文件为准。
 - 目录结构、可再生成文件、清理命令见 [`docs/workspace-map.md`](../docs/workspace-map.md)。
