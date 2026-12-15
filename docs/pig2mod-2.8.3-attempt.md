@@ -159,3 +159,57 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\mc-client-verify.ps1 `
   -MonitorSec 140 -PostWorldSec 15 -HardTimeoutSec 300 -SkipMixinCoverage
 # 卡住≠卡死判据：jstack <gamePid>，看 Render thread 是否在 GLFW.glfwWaitEventsTimeout
 ```
+
+## 7. 追加：`!` 命名与“提前处理重启/退出代码”的 PoC（2026-12-16）
+
+### 7.1 `!` / `!!` / `!!!` 前缀
+
+- 把 early jar 改名加 `!` 不改变 ITS 的 `onLoad/initialize` 顺序：顺序是 ModLauncher
+  `serviceLookup` 的 HashMap 迭代（键 = 服务 `name()`，如 `yongye_watch`、`pig2xform`、
+  `star_sword_earlyentry`），与 jar 文件名/模块名无关。已实测 `!!star_sword_early.jar`
+  （文件系统序在 `!Forever…` 前）顺序不变（`docs/timing-adversary-verify.md` §3.1）。
+- 自动模块名会剥掉前导 `!`：`!`/`!!`/`!!!star_sword_early.jar` 的模块名都是 `star.sword.early`；
+  `!0star…` 无法形成合法模块名（`0star` 不是 Java 标识符）；只有 `!Astar…` 之类才会变成
+  `Astar.sword.early`（也不影响 HashMap 服务顺序）。所以 `!!!` 同样无效。
+- 对 pig2mod 而言更关键的是：它的重启发生在其 ITS 的**类初始化**阶段（`MyXformService.<clinit>` →
+  `MyCheck.check1()` → `f10` → `f03`），早于任何 ITS 的 `onLoad/initialize`；我们的 early ITS 在
+  `initialize` 才写 marker/起 helper，改名抢不到这个点。
+
+### 7.2 现有可用的预处理代码与实测
+
+- 我们的 `StarSwordAgent` 支持作为 **premain** 启动：`-javaagent:<agent.jar>=methodcancel=<spec>[,exitblock=…,patchdir=…,nativeattach=…]`；
+  `MethodCancel` 在类加载期按 `class/method/desc/整类 sha256/mode=cancel` 取消指定方法（spec 为运行者本地
+  文件）。agent jar 在 `build/pig2-2.8.3/star_sword_agent.jar`（从主 jar 解出、测试用）。
+- PoC 命令（客户端，HMCL mods 里只启用 pig2mod + 我方两 jar；本地 spec 不入库）：
+  `tools/mc-client-verify.ps1 … -ExtraJvmArgs "-javaagent:<...>/star_sword_agent.jar=methodcancel=<...>/neutralize-pig2.spec"`
+- 结果（`build/client-run/pig2-neutralize1|2|3/`）：
+  1. `neutralize1`（spec 含 `MyCheckB.f03/f95/f96/f97` 等 6 条）：agent 以 premain 加载、`methodcancel.ready entries=6`，
+     但同一类只应用了**最后一条**（`MyCheckB.f97`）——`MethodCancel` 的 `byClass` 是
+     `Map<className, Entry>`（**每类仅一条**）；`f03` 未取消 → +8 s 仍自重启。
+  2. `neutralize2`：spec 首行带 UTF-8 BOM → `class=` 未识别、`MyCheckB` 整条被跳过（`line=1 reason=no-class`）
+     → 仍重启。
+  3. `neutralize3`（无 BOM，spec 为 `MyCheckB.f03`、`MyWatcher.doSomething`、`MyHelper.setDebugVal1` 各一条）：
+     `methodcancel.applied class=…MyCheckB method=f03 shaMatch=true site=load` 且
+     `methodcancel.hit site=…MyCheckB.f03 count=1`（f03 被调用但已变空）→ **+8 s 的自重启没有发生**；
+     但 +29 s 仍出现新的 game pid（stdout 被重定向到 `logs/system.out.log`，是 f03 式重启），说明还有
+     **另一个类加载器里的同一份 pig2 类**（service 层 / 游戏层双副本）在跑未取消的 `f03`：
+     `MethodCancel` 的 `applied` 是按类名全局的 `Set`，第二份副本不再改写（也不打 applied 日志）。
+     同时 `exitblock`（默认 `log`）对 `MyKaizo`/`MyCheck` 报
+     `exitblock skip … bridge cn.autoforged…AgentHooks not visible from this loader`：我们的 exitblock 桥在
+     ModLauncher 的模组类加载器里不可见，当前写法对这类模组类不生效；且 pig2 的 `f03/f95/f97` 用反射调
+     `System.exit/Runtime.halt`，调用点改写本身也拦不到。
+- 结论：**“有代码可用”是真的**（`methodcancel`/`patchdir`/`exitblock`/premain 都在），但当前 `methodcancel`
+  有两个限制会挡住完整预处理：① 每类只能一条（要取消 `f03/f95/f96/f97` 必须改数据结构）；
+  ② `applied` 按类名全局、多加载器副本不生效。要真把 pig2 的重启/退出全处理掉，需要在**我们被加载为
+  premain**（或 `-agentpath`）的前提下，把 `MethodCancel` 扩成“每类多条 + 按 (类名, loader) 记录”，
+  或用 `patchdir` 做整类替换（覆盖双副本；patchdir 的 dedupe 行为本次未验），并对 `MyCheckB`/`MyWatcher`/
+  `MyHelper` 提供本地 spec/patch。均为需要你确认的代码/发布形态改动，本批未动默认口径与源码。
+
+### 7.3 需要你确认
+
+1. 是否允许改 `MethodCancel`（每类多条 + 按 loader 记录 applied）并补离线测试，然后用 premain + 本地 spec
+   再做一次“不重启、不退出”的客户端回归；
+2. 或者先用 `patchdir` 整类替换（不改 Java 代码）验证；若要 exitblock 也覆盖 ModLauncher 模组类，需另外
+   解决桥类可见性（当前 `exitblock skip … not visible from this loader`）；
+3. 发布形态是否接受 `-javaagent`/`-agentpath`（这是唯一早于 pig2 的 ITS/clinit 的层；pig2 的 `f07` 会检测
+   外部启动 agent，必须先用上述预处理把 `f03` 等关掉，否则它的重启会把我们的 agent 参数丢掉）。
