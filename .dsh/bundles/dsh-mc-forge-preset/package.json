@@ -1,0 +1,12 @@
+{
+  "name": "@local/dsh-mc-forge-preset",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local agent preset for Minecraft 1.20.1 / Forge 47.x mod development.",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
