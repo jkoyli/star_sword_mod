@@ -224,3 +224,21 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **未验证/下一批（优先级见报告 §9.4）**：客户端 in-world 对手矩阵；`setHealth/getHealth` 注入的
   运行时行为与最终字节共存性（需最终字节 dump）；对手“改写调用点”专项；重复进场告警夹具；premain
   发布形态仍待用户确认；helper 超时迟到回写 `entry.fallback` 的语义竞态已记录、本批未改。
+
+## 16. 2026-12-16 pig2mod 1.20.1-2.8.3 尝试
+
+- 详见 [`pig2mod-2.8.3-attempt.md`](pig2mod-2.8.3-attempt.md)；样本 sha256 `40af7684…`，只读副本在 `build/pig2-2.8.3/`（未入库），
+  HMCL `mods/` 已恢复原状。
+- **专用服**：pig2mod 2.8.3 的 ITS 因 `MyLib2.checkForgeVersion()`（classpath 无 `1.20.1-47.`）抛
+  `ServiceConfigurationError`，未激活；我方 ITS+helper 正常、DONE。`admission.deny … pig2mod … reason=not-whitelisted`。
+- **客户端（HMCL）两次**：pig2mod 检测到 `mods/` 里别的 ITS jar（`star_sword_early.jar`）后，在 ITS 静态初始化时
+  启动新进程（`-javaagent:pig2_agent`、`-DPig2.hukkatsu=true`）并 `Runtime.halt(0)` 老进程（+8 s，harness 记
+  `SELF-RESTART`）；新进程 170 s 存活于主菜单（`jstack` 显示 `GLFW.glfwWaitEventsTimeout`，首次的
+  `CLIENT STALLED` 是 latest.log 空闲误报）。重启后其 agent 过滤 `ModDirTransformerDiscoverer.candidates`，
+  我方 ITS 不再被发现：无 marker/helper、`order.premain=later`、`seatguard.capture.fail no-own-seat`，
+  回退 `RUNTIME_ATTACH`；`-Dstar_sword.log=true` 在重启进程丢失（ModLog 未更新，与 `f02` 静态一致）。
+  我方 watchdog 在加载门 60 s 后 `repair.gate.degraded` 并 retransform 7 类；`injectguard.deny=683`（主要是
+  `lwjgl.dll` 的 `get_env`）；无 crash。
+- **“默认进入我方拦截白名单”未复现**：服务端/客户端均 `admission.deny … reason=not-whitelisted`
+  （`admission.skip state=off tier=1`），`trust.jsonl` 缺失/为空，无 W1/W2/W3 命中；若仍有历史证据需提供日志行/版本。
+- **未验证**：pig2mod 对事件/Mixin/注入的逐项拆除、`MyWatcher` 退出路径、in-world 场景；未改任何默认口径与代码。

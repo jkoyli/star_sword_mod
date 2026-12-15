@@ -46,6 +46,7 @@
 | [`client-evidence-checklist.md`](client-evidence-checklist.md) | 客户端被压制时的日志采集清单与判定表 | 2.3.30 起（2.6.3 核对） | ✅ 参考 |
 | [`batch4.md`](batch4.md) | 批次 4：attachguard 窗口/companion 分发/启动诊断/F4-F7 接线/注入路径/状态字段/dispatch 条件/methodcancel stale | 2.6.3（2026-12-15） | ✅ 当前 |
 | [`timing-adversary-verify.md`](timing-adversary-verify.md) | 批次 5：对 r300 对手的分段时机验证（静态进场清单、服务端/客户端时间线、默认拦截实测、native TLS 崩溃根因与修复、PASS/FAIL/SKIP、复现步骤） | 2.6.3（2026-12-16） | ✅ 当前 |
+| [`pig2mod-2.8.3-attempt.md`](pig2mod-2.8.3-attempt.md) | pig2mod 1.20.1-2.8.3 尝试：专用服版本门/不激活；客户端检测到别的 ITS 模组后自重启+halt、压制我方 ITS 与 -D、白名单未复现 | 2.6.3（2026-12-16） | ✅ 当前 |
 | [`design-notes.md`](design-notes.md) | 实现说明（原根 README 正文）：日志、注入自检、血量/死亡、出站过滤、agent 细节、离线验证 | 2.3.30 基线（2.6.3 核对） | ✅ 参考 |
 
 ## 4. 归档（只读存证）

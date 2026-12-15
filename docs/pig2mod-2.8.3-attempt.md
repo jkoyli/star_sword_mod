@@ -1,0 +1,159 @@
+# pig2mod 1.20.1-2.8.3 尝试记录（真实服务端 + HMCL 客户端）
+
+> 日期：2026-12-16。版本：star_sword_mod 2.6.3（批次 5 产物）。对手/样本：
+> `pig2mod-1.20.1-2.8.3.jar`（988,028 B，sha256 `40af7684524b479426ced039a28594ddb7efb4e872937bd9db051f771d9b5dcc`）。
+> 既有拆解针对 2.8.2（`_research/07-其他模组拆解分析/pig2mod/`）；本文只记录 2.8.3 的实测与差异。
+> 证据（不入库）：`build/pig2-2.8.3/`（只读副本、解包、反编译、解密源码、备份）、
+> `build/timing-verify/runs/pig2-adv1/`（服务端）、`build/client-run/pig2-adv1|pig2-adv2/`（客户端）。
+> 测试后 HMCL `mods/` 已按 `build/pig2-2.8.3/backups/original-mods.txt` 恢复原状（pig2mod 与 r300 均为 `.disabled`）。
+
+## 1. 结论摘要
+
+1. **“检测到其他模组就关闭游戏进程”在客户端实测成立**：pig2mod 2.8.3 发现 `mods/` 里有别的
+   带 `META-INF/services/cpw.mods.modlauncher.api.ITransformationService` 的 jar（我们的
+   `star_sword_early.jar`）时，会在 **ITS 静态初始化阶段** 重拼命令行并启动一个新游戏进程
+   （带 `-javaagent:<pig2_agent>`、`-DPig2.hukkatsu=true`，由 `MyCheckB.f03` 构造），然后对旧进程
+   `Runtime.halt(0)`。两次运行都在 +8 s 出现旧进程消失、新 pid 出现（harness `SELF-RESTART detected`）。
+2. **我方早进场（ITS）在客户端被压制**：第一次进程里 `star_sword:timing` / marker 没有出现（pig2 的
+   ITS 先加载并在重启前摘掉其它 ITS 席位）；重启后进程的 `ModDirTransformerDiscoverer.candidates`
+   被 pig2 内嵌 agent 改写为只保留 `pig2mod`（`kakiku.MyAgent` 的 ClassFileTransformer），
+   我方 `star_sword_early.jar` 的 ITS 不再被发现：无 marker、无 T-1 helper，
+   `policy.startup order.premain=later`、`seatguard.capture.fail reason=no-own-seat`，
+   我方按设计回退到运行期 attach（`agent.entrymode=RUNTIME_ATTACH`）。
+3. **“默认进入我们的拦截白名单”本次未复现**：当前 2.6.3 在服务端与客户端两次进程里都记录
+   `admission.deny jar=…pig2mod-1.20.1-2.8.3.jar sha12=40af7684524b reason=not-whitelisted vectors=V9,V8,…`；
+   W1/W2/W3 里只有我们自己的两个 jar（`reason=W2`）；`trust.jsonl` 不存在/为空。
+   默认 `pluginguard.tier=1` 时 `admission.skip state=off tier=1`（不做动作）。
+   其它拦截面也没有把 pig2mod 当“白名单”：`attachguard=block`、`injectguard=deny`、`libguard=report`
+   均按默认武装（详见 §3）。如果此前确实出现过 `admission.allow …pig2mod…`，请给当时的日志行/版本，
+   本次无法复现，不能据此改动默认口径。
+4. **服务端（本机专用服布局）pig2mod 2.8.3 的 ITS 没起来**：`MyLib2.checkForgeVersion()` 抛
+   `RuntimeException: This Pig2 mod is only for Forge-1.20.1.`，ModLauncher 记
+   `ServiceConfigurationError` 后继续启动（与 2.8.2 在 `build/dispatch-server` 的既有边界相同）；
+   因此它的反制/重启/退出逻辑在服务端**未执行**，我方 ITS + helper 正常，`Done (2.4s)`。
+5. **pig2 重启会丢掉我方 `-Dstar_sword.*`**：重启进程只复制 pig2 自己白名单里的 `-D`；客户端
+   `-Dstar_sword.log=true` 在新进程中丢失，表现为 ModLog 文件停在上一轮（harness 标 `STALE`）。
+   这是既有静态结论（`MyCheckB.f02`）的实机印证；持久姿态应依赖 `config/star_sword/*`。
+6. 重启后的新进程**没有崩溃**：第一次运行 harness 报 `CLIENT STALLED (latest.log 61s 无写入)`，
+   实为**误报**——`jstack` 显示 Render thread 停在 `GLFW.glfwWaitEventsTimeout`
+   （主菜单空闲）；第二次运行 170 s 判定 `CLIENT ALIVE at +172s`（`stallSec=150`）。
+
+## 2. 2.8.3 静态差异（相对既有 2.8.2 拆解）
+
+- 结构：131 个 class（2.8.2 为 415,401 B）；`META-INF/services` 仍只有
+  `ITransformationService -> kakiku.pig2mod.xform.MyXformService`；MANIFEST 仍有 `MixinConfigs: mixins.pig2.json`；
+  内嵌 `assets/pig2mod/libs/pig2_agent.jar`（6,597 B）与 `pig2_lib0.jar`（3,962 B）。
+- **新增 native**：`kakiku.pig2mod.xform.MyNative` 从 jar 内取 `assets/pig2mod/libs/MyNative.dll` 到
+  `%TEMP%\MyNative*.dll` 并 `System.load`；`MyWatcher` 每 500 ms 枚举进程模块：
+  phase1（ITS 构造时起）只对不在 Java 白名单里的新 DLL 调空实现 `MyLib2.SystemExitForDebug()`；
+  命中 `\temp\`（或 downloads/desktop/documents）或 `renderentity-x64.dll` 时走 `doSomething()`
+  （`tryAgain()` → `check1b`，`check2b` 为假则 `System.exit(0)`）；phase2（客户端首屏起）对任何
+  不在白名单的新 DLL（`\windows\`、`\program files`、`programdata`、`java.library.path`、
+  `tmpdir\mynative`、`extnet.dll`、`openal.dll`、`sunmscapi.dll`、`\jna`、**`\appdata\roaming\`**）
+  走 `doSomething()`。注意：HMCL 实例位于 `AppData\Roaming`，因此我方 DLL 在客户端被它当作允许路径。
+- **“检测别的 ITS 模组 → 自我重启”链**（已解密源码）：
+  `MyXformService.<clinit>` → `new MyCheck().check1()` → `MyCheckB.f10()`：
+  设置 `Pig2.paths=paths` 与 `MyXformService.isDebugging=true`；
+  `f07()` 首先调 `f17()`：扫 `mods/` 下所有 `*.jar`（排除 `pig2mod*` 与 OptiFine），
+  只要某个 jar 含 `META-INF/services/cpw.mods.modlauncher.api.ITransformationService` 就返回 true；
+  再检查启动参数里的外部 `-javaagent/-agentlib/-agentpath/…`；两者任一为真且 `f04()` 为真
+  （LWJGL 原生库存在）→ `f10()` 返回 true → `check1()` 调 `f03()`：
+  用 `java.home/bin/java` 起新进程（`-DPig2.hukkatsu=true`、`-javaagent:<temp>/pig2_agent.jar`，
+  只带固定一组 `-D` 与 `-Xmx/-Xms`）、等 2.5 s、`Runtime.halt(0)` 旧进程。
+  重启后 `Pig2.hukkatsu=true`，`f10()` 直接返回 false，不会再重启；
+  `pig2_agent` 的 premain 把 `ModDirTransformerDiscoverer.candidates` 的返回值里非 `pig2mod` 路径剔除，
+  于是别人的 ITS 不再被 ModLauncher 发现。
+- **专用服版本门**：`MyLib2.checkForgeVersion()` 要求 `java.class.path + jdk.module.path` 含
+  `1.20.1-47.` 且不含 `neoforge`，否则抛异常；本机专用服的 `-cp/--module-path` 只含
+  bootstraplauncher/securejarhandler/asm/JarJarFileSystems（`fmlloader-1.20.1-47.4.29.jar` 不在
+  这两个属性里），因此专用服上 ITS 实例化失败；客户端 classpath 含 `fmlloader-1.20.1-47.4.23.jar`，
+  所以客户端能过。
+- 解密：2.8.3 的字符串仍用默认 key `Pig2dummykeyPig2`（`MyCheck.C` 静态块里 `setTrueKey` 反射调用
+  签名不匹配，异常被吞，key 实际就是默认值）；本次解出 2076 条，解密源码在
+  `build/pig2-2.8.3/decoded/`。
+
+## 3. 实测结果
+
+### 3.1 专用服（真实 Forge 47.4.29，`build/timing-verify/server`）
+
+mods：`pig2mod-1.20.1-2.8.3.jar` + `star_sword_early.jar` + `star_sword_mod-2.6.3.JAR`；
+JVM：`-Xms1G -Xmx2G -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dstar_sword.log=true`；
+命令：`tools/timing-server.ps1 -ServerDir build\timing-verify\server -OutDir build\timing-verify\runs\pig2-adv1 -DoneTimeoutSec 240 -SettleSec 30`。
+
+- 结果：**DONE**（`doneAt=2026-12-16 01:28:50.420`，`crashReports=0 hsErr=0`）。
+- pig2mod ITS 未起（`ServiceConfigurationError: Provider kakiku.pig2mod.xform.MyXformService could not be
+  instantiated` / `Caused by: java.lang.RuntimeException: This Pig2 mod is only for Forge-1.20.1.`
+  / `MyLib2.<clinit>` / `MyXformService.<clinit>`）。
+- 我方：marker `at=2026-12-15T17:28:23.541Z entry=its order.premain=first`；`entry.prestart=ok`（tookMs=4488）；
+  `entry.selected=its+helper`；`policy.loaded … order.premain=first pluginsSeen=2`。
+- 准入：`admission.deny jar=…pig2mod-1.20.1-2.8.3.jar sha12=40af7684524b reason=not-whitelisted vectors=V9,V8,V4,…`；
+  `admission.allow …star_sword_early.jar … reason=W2`；`…star_sword_mod-2.6.3.JAR … reason=W2`；
+  `admission.skip state=off tier=1 learn=auto denied=1 pending=0`。
+- 插件扫描：`plugins jar=pig2mod-1.20.1-2.8.3.jar sha12=40af7684524b interfaces=cpw.mods.modlauncher.api.ITransformationService`。
+- 没有退出/重启/崩溃；pig2 的 `MyWatcher`、`check*`、重启、kill 逻辑都未运行（ITS 未起）。
+
+### 3.2 HMCL 客户端（Forge 47.4.23，HMCL 3.16.3）
+
+启用的 3 个 jar：`pig2mod-1.20.1-2.8.3.jar`、`star_sword_early.jar`（含诊断行版本）、
+`star_sword_mod-2.6.3.JAR`（由 harness 部署为 dev-dual 主 jar，sha256 `3ee6b0b2…`）；
+其余模组（legendreliclib、omnimobs、SlashBladeResharped、沧元×2）保持原样，r300 保持 `.disabled`。
+命令：`tools/mc-client-verify.ps1 -Scenario adversary -AdversaryJarRegex 'pig2mod'
+-AdversaryLogTokens 'pig2mod,kakiku' -ModJar build\dev-dual\star_sword_mod-2.6.3.jar
+-OutDir <绝对路径> -MonitorSec 140/170 -SkipMixinCoverage`。两次结果：
+
+| 观察点 | 第 1 次（pig2-adv1） | 第 2 次（pig2-adv2） |
+| --- | --- | --- |
+| 老进程 → 新进程 | +8 s 检测到 self-restart，新 pid 6520（老 pid 22592 消失） | +8 s 新 pid 7596（老 pid 24736 消失） |
+| 新进程状态 | 主菜单空闲；harness 因 latest.log 60 s 无写入判 `CLIENT STALLED`，但 `jstack` 显示 Render thread 在 `GLFW.glfwWaitEventsTimeout`（非死锁）；无 crash report/hs_err | `CLIENT ALIVE at +172s`，`stallSec=150`，无 crash report/hs_err |
+| 我方早进场 | **未发生**：游戏目录 marker 未被本轮更新（仍是上一轮 17:04 的）；首次进程 stdout 无 `[star_sword:timing]`；`seatguard.capture.fail reason=no-own-seat`；`policy.startup order.premain=later earlyEntry=none` | 同（新进程日志 `policy.startup … order.premain=later`） |
+| 我方回退 | 新进程 `[ss-agent] agent.entrymode=RUNTIME_ATTACH source=agentmain mode=bridge`；`attachguard.status`：`mode=block request=block armed=1 … waitMs=10000 waitedMs=2344 state=running peak=block` | 同（RUNTIME_ATTACH） |
+| 新进程 watchdog | 加载门 `repair.deferred phase=loading … tickCalls=0` 持续 60 s → `repair.gate.degraded waited=60125ms timeout=60000 action=allowRepair` → `watchdog round: applied=7 skipped=0 … retransformed=7` | 同（`repair.gate.degraded` 后重转） |
+| `-Dstar_sword.*` | `logs/star_sword_mod_1785589476.log` 未在重启进程写出（harness `modlog-snapshot.log: STALE … mtime=01:06:28`），说明重启命令行丢了 `-Dstar_sword.log=true`；与 `MyCheckB.f02` 静态白名单一致 | 同 |
+| 准入 | `admission.deny … pig2mod-1.20.1-2.8.3.jar sha12=40af7684524b reason=not-whitelisted …`（首/次进程各一次）；我方两 jar `reason=W2` | 同 |
+| 拦截面 | `guards-native.status`：`attachguard` 我方自证信任并 `mode=block`；`jvmtilock: mode=error hosted calls=36730 denied=0`；`injectguard: mode=deny … deny=683 exempt=1189 outofscope=41`（deny 主要是 `lwjgl.dll` 的 `get_env`）；`eventgate.hook … wrapped=283 listeners=341`（17:32:03，pig2 重启后的新进程） | 同量级 |
+| 我方自保 | `selfguard.contested` 行在**无 pig2 的 timing-adv2 日志也存在**（同一组类/老时间戳），不能归因给 pig2；本次未把它当 pig2 证据 | — |
+
+未验证/未取到：
+- 新进程的命令行未直接抓取（进程被 harness 停止后才分析）；`-Dstar_sword.log=true` 丢失由
+  “ModLog 文件未更新 + `f02` 静态代码”互证；`-DPig2.hukkatsu=true` / `-javaagent:pig2_agent` 为静态结论。
+- pig2 的反制（`MyPlugin`/`MyPlugin.transform_*`、`MyHelper.unregisterEventSubscriptionByOtherBadMOD`
+  摘事件、削我们的 Mixin 等）在本次主菜单场景里**没有逐项取证**：`eventgate.hook wrapped=283` 只说明
+  hook 安装时还在；主菜单空闲后无进一步计数；是否已被 pig2 摘掉我们的监听器/改掉注入，未验证。
+- 默认拦截是否“拦截 pig2mod”：`attachguard` 只覆盖运行期 attach，pig2mod 的 agent 是**启动参数
+  `-javaagent`**（重启后）或根本不加载（首启），不在 attachguard 覆盖面；`injectguard` 的 deny 计数
+  来自 `lwjgl.dll` 的 `get_env`，不是 pig2mod；pig2mod 的 `MyNative.dll` 未出现在 injectguard
+  记录里（`libguard=report` 下 `checked=0`）。没有一条“pig2mod 被默认拦截阻断”的实测记录。
+- pig2mod 自身 `MyWatcher` 在 `AppData\Roaming` 下把我方 DLL 视为允许路径；若实例不在 Roaming
+  （如 `build/` 或 `C:\mcv` 之类），新加载的非白名单 DLL 会进 `containsBadPhase2` → `System.exit(0)`
+  （仅客户端首屏后启动 phase2 时）；本次实例在 Roaming，所以未触发。这是需要记录的对手行为边界，
+  不是本次失败。
+
+## 4. 判定
+
+- **PASS**：专用服 + pig2mod 2.8.3 可启动到 Done（pig2 ITS 因版本门未激活），我方 ITS/helper 正常。
+- **PASS**：客户端两次复现“检测到别的 ITS 模组 → 重启新进程 + `halt(0)` 老进程”（旧进程消失、新 pid
+  出现；新进程到主菜单且无崩溃）。
+- **FAIL/风险（我方）**：pig2mod 在场时，客户端我方**最早进场（ITS）被压制**——首进程我们的 ITS 没
+  执行，重启后其 agent 过滤 `ModDirTransformerDiscoverer.candidates`，我方 ITS 不被发现，回退
+  `RUNTIME_ATTACH`；且重启丢掉 `-Dstar_sword.*`（ModLog 丢失）。只记录事实，不改默认。
+- **未复现**：pig2mod 默认进入我方准入白名单（当前日志是 `admission.deny … not-whitelisted`）。
+- **未验证**：pig2mod 对事件/Mixin/注入的逐项拆除、pig2mod 的 `MyWatcher` 退出路径、in-world 场景。
+
+## 5. 复现步骤
+
+```powershell
+# 只读副本/解包/反编译（workdir 根）
+Copy-Item <attachment>\pig2mod-1.20.1-2.8.3.jar.disabled build\pig2-2.8.3\pig2mod-1.20.1-2.8.3.jar
+# 专用服：mods = pig2mod + star_sword_mod-2.6.3.JAR + star_sword_early.jar
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\timing-server.ps1 `
+  -ServerDir build\timing-verify\server -OutDir build\timing-verify\runs\pig2-adv1 `
+  -JvmArgs '-Xms1G -Xmx2G -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dstar_sword.log=true' `
+  -DoneTimeoutSec 240 -SettleSec 30 -HardTimeoutSec 360
+# 客户端：先把 HMCL mods/ 下 pig2mod 的 .jar.disabled 改回 .jar（测试后恢复），再跑
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\mc-client-verify.ps1 `
+  -Scenario adversary -AdversaryJarRegex 'pig2mod' -AdversaryLogTokens 'pig2mod,kakiku' `
+  -ModJar 'build\dev-dual\star_sword_mod-2.6.3.jar' `
+  -OutDir (Join-Path (Get-Location).Path 'build\client-run\pig2-adv1') `
+  -MonitorSec 140 -PostWorldSec 15 -HardTimeoutSec 300 -SkipMixinCoverage
+# 卡住≠卡死判据：jstack <gamePid>，看 Render thread 是否在 GLFW.glfwWaitEventsTimeout
+```
