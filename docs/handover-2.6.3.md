@@ -197,7 +197,10 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **验证状态摘要（本次实测，非历史数字）**：
   - 服务端真实 Forge 47.4.29：纯我方 1a/1a'/1b/1c 全 DONE（首启 fallback + companion 部署；二次/双 jar
     首启 ITS `entry.selected=its+helper`，helper 约 4.0–4.1 s）；对手同场修复后 run4/5/6 全 DONE。
-  - **抢跑结论**：对手 ITS 在服务端与客户端都先于我方 ITS 执行（`mods/` 目录名序 `!` < `s`，且其
+  - **抢跑结论**：对手 ITS 在服务端与客户端都先于我方 ITS 执行（决定因素是 ModLauncher
+    `serviceLookup` 的 HashMap 迭代序（键 = ITS `name()`）：实测 `[mixin, fml, yongye_watch,
+    star_sword_earlyentry]`，**与 jar 文件名/`!` 前缀无关**；2026-12-16 追加的 `!!star_sword_early.jar`
+    对照实验顺序不变，见 timing 报告 §3.1；且其
     initialize 收尾后我方 activate 才发生）；对手 `ILaunchPluginService` 在类加载期先改写
     `Entity/LivingEntity/Player/ServerPlayer/SynchedEntityData`，我方 Java agent 在 FMLLoadComplete 后
     `retransform` 同一批类（我方输入比纯我方基线多 198–1,386 B），我方 1/1/1/9/4 处注入仍被应用。
@@ -242,3 +245,8 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **“默认进入我方拦截白名单”未复现**：服务端/客户端均 `admission.deny … reason=not-whitelisted`
   （`admission.skip state=off tier=1`），`trust.jsonl` 缺失/为空，无 W1/W2/W3 命中；若仍有历史证据需提供日志行/版本。
 - **未验证**：pig2mod 对事件/Mixin/注入的逐项拆除、`MyWatcher` 退出路径、in-world 场景；未改任何默认口径与代码。
+
+- **追加（2026-12-16，顺序归因修正）**：`!!star_sword_early.jar` 对照实验（`build/timing-verify/runs/order-bang-adv`）证明
+  ITS 的 `onLoad/initialize` 先后由 ModLauncher `serviceLookup` 的 HashMap（键 = 服务 `name()`）决定，
+  **与 jar 文件名/`!` 前缀无关**：`debug.log` 仍是 `[mixin,fml,yongye_watch,star_sword_earlyentry]`，对手输出仍在前。
+  改 jar 名还会让主 jar 按固定名重新部署 `star_sword_early.jar`（下轮双 ITS 风险）。详见 timing 报告 §3.1。

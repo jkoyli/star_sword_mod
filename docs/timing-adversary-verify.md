@@ -6,8 +6,11 @@
 > ② 修复验证中暴露的 native 崩溃（`ss_guardhooks.c` 的 TLS 用法，见 §6）。
 > 对手 jar 不进入仓库、不进入发行包；证据目录在 `build/timing-verify/`、`build/client-run/timing-*`（均不入库）。
 
-**一句话结论**：在真实 Forge 服务端/客户端里，**对手 r300 的 ITS 因 `mods/` 服务发现顺序（`!` 开头 jar 排在
-`star_sword_early.jar` 之前）先于我方 ITS 执行**；它的 `ILaunchPluginService` 在类加载期先改写原版
+**一句话结论**：在真实 Forge 服务端/客户端里，**对手 r300 的 ITS 先于我方 ITS 执行**——真实原因是
+ModLauncher 把 ITS 提供者收进以服务 `name()` 为键的 `HashMap`（`TransformationServicesHandler.discoverServices`
+→ `Collectors.toMap(ITransformationService::name, …)`），`onLoad/initialize` 按 `HashMap.values()` 迭代，
+实测顺序 `[mixin, fml, yongye_watch, star_sword_earlyentry]`；**与 jar 文件名/`!` 前缀无关**（§3.1 的
+`!!star_sword_early.jar` 对照实验已证伪“目录名序”解释）。它的 `ILaunchPluginService` 在类加载期先改写原版
 `Entity/LivingEntity/Player/ServerPlayer/SynchedEntityData`，我方 Java agent 在 FMLLoadComplete 之后才
 `retransform` 同一批类，因此“最早改写同一目标类”这一项**我方落后**（落后的是阶段，不是几毫秒）。
 我方预启动 native helper 仍按“服务层最早”在对手 ITS 之后约 15 ms 启动、约 4.1 s 完成；默认拦截基线
@@ -78,10 +81,13 @@ r300 的进场通道（与 r285 同构，本次静态复核）：
 | ④b Java agent | `PocAgentBootstrap`（FMLLoadComplete）→ helper tier3 → `Instrumentation.retransformClasses` | attachguard 审计 +15.3 s；`retransform` 完成 +16.0 s |
 | ⑤ Mixin | 编译期织入，类加载时应用；`MixinProbe` 自检 | 启动后 15.7 s 自检通过 |
 
-**预期先手/待测假设（分段 0 结论）**：
+**预期先手/待测假设（分段 0 结论；H1 的“目录名序”归因已被 2026-12-16 追加实验证伪，见 §3.1）**：
 - H1：`mods/` 里两个带 ITS 的 jar（`!Forever…` 与 `star_sword_early.jar`）都会被
-  `ModDirTransformerDiscoverer` 发现，顺序取 `Files.walk(mods,1)` 的目录顺序；NTFS 按名排序，`!`(0x21)
-  在 `s` 之前 ⇒ **对手 ITS 先加载、先 onLoad/initialize**。→ **实测成立**（§4、§5、§7）。
+  `ModDirTransformerDiscoverer` 发现（目录顺序只决定候选/提供者发现顺序）；**真正决定
+  `onLoad/initialize` 先后的是 ModLauncher `serviceLookup` 的 HashMap 迭代顺序（键 = ITS `name()`）**。
+  实测 `[mixin, fml, yongye_watch, star_sword_earlyentry]` ⇒ 对手 ITS 先 onLoad/initialize；
+  把我方 jar 改名为 `!!star_sword_early.jar`（文件系统序在 `!Forever…` 之前）后顺序**不变**。
+  → **实测成立**（§3.1、§4、§5、§7）。
 - H2：对手 ILPS 在 vanilla 类加载期先改写 `LivingEntity` 等；我方 Java agent 在 `FMLLoadComplete` 后
   `retransform` 同一批类，因此**同一目标类上我方后手**，且我方 `retransform` 输入应带对手增量。→ **实测成立**（§5.3）。
 - H3：默认 `attachguard=block` 会拒绝外来自附加 agent、放行我方引导；但对手 r300 在 mods jar 下不发起
@@ -147,6 +153,34 @@ r300 的进场通道（与 r285 同构，本次静态复核）：
   `b22c8a7743baa59ddea6bdccdeb4ce83d8dd4fe61666a675460d3b658a511d64`（不符，确认 spec stale）。
 
 ---
+
+### 3.1 服务顺序的真实决定因素（`!` 对照实验，2026-12-16 追加）
+
+**结论：jar 文件名（含 `!` 前缀）不影响 ITS 的 `onLoad/initialize` 先后。**
+
+- ModLauncher 10.0.9 `TransformationServicesHandler.discoverServices` 用
+  `ServiceLoader.load(serviceLayer, ITransformationService.class)` 取提供者，再
+  `Collectors.toMap(ITransformationService::name, TransformationServiceDecorator::new)` 放进
+  **HashMap**；`loadTransformationServices`（onLoad）与 `initialiseTransformationServices`（initialize）
+  都按 `serviceLookup.values()`（HashMap 迭代序）执行。
+- 实机 `debug.log`（`build/timing-verify/runs/order-bang-adv/evidence/debug.log`，run5 相同）：
+  `Found transformer services : [mixin,fml,yongye_watch,star_sword_earlyentry]`。用 Java HashMap 对这四个
+  `name()` 复算，迭代序完全一致（与插入顺序无关）。若 r300 与 pig2mod 同时在且都能实例化，同法复算为
+  `[mixin, pig2xform, fml, yongye_watch, star_sword_earlyentry]`（pig2 的 ITS 名字在 r300 之前；
+  该组合未单独实跑，属静态推演）。
+- 对照实验 `order-bang-adv`（专用服，mods = `!!star_sword_early.jar` + `!Forever_Night_Sword-r300.jar`
+  + 主 jar）：`dir /b /on` 与 `Directory.GetFiles` 都是 `!!star_sword_early.jar` 在前；
+  自动模块名 `!!star_sword_early.jar` → `star.sword.early`、`!Forever…` → `Forever.Night.Sword.r300`；
+  但 `debug.log` 服务顺序仍是 `[mixin,fml,yongye_watch,star_sword_earlyentry]`，同一 stdout 流里
+  对手 ITS 输出（`[永夜护身]` 约 39.5、`[永夜哨兵]` 40.185）仍在我方
+  `[star_sword:timing] at=17:41:39.735` 之前；`entry.selected=its+helper` 正常。
+- 附带副作用（该实验也观察到）：主 jar 在 mod 构造时仍按固定名重新部署了 `star_sword_early.jar`
+  （`entry.companion.deploy action=installed`），若不改部署逻辑就把 early jar 改名，下一次启动会出现
+  两个同包 ITS provider（模块层 split package / 同名服务冲突风险），因此“改名”不是可随手用的方案。
+- 推论：想靠改 jar 名/加 `!` 抢在别人前面**无效**；ITS 顺序由 `name()` 的哈希桶决定（改名服务 `name()`
+  同样脆弱，且 `mixin`/`fml` 恒在最前）；真正更早的层是 premain（`-agentpath`/`-javaagent`），
+  但那要改启动参数/发布形态，且对 pig2mod 会被其 `f07` 检测并在重启时丢掉（见
+  `docs/pig2mod-2.8.3-attempt.md`）。
 
 ## 4. 分段 1 — 服务端纯我方时机基线
 
@@ -260,7 +294,8 @@ mods = `!Forever_Night_Sword-r300.jar` + `star_sword_early.jar` + `star_sword_mo
   run5 在 00:53:09.994 才 retransform `LivingEntity`；比对手 ITS 晚约 16 s，比对手的类加载期改写
   晚一个“类加载→mod 构造→FMLLoadComplete”的阶段）。**我方在“最早改写同一目标类”上不是抢跑方。**
 - **落后在哪个阶段**：不在 helper/attach（预启动在对手 ITS 之后 15 ms 就起了，4.1 s 内完成），
-  而在**服务层 ITS 的服务顺序**（`mods/` 目录名顺序：`!` < `s`）以及**Java agent 的挂载时机**
+  而在**服务层 ITS 的初始化顺序**（ModLauncher `serviceLookup` 的 HashMap 迭代序；本次
+  `yongye_watch` 恰在 `star_sword_earlyentry` 之前；改 jar 名/加 `!` 无效，见 §3.1）以及**Java agent 的挂载时机**
   （`PocAgentBootstrap` 在 FMLLoadComplete 才运行；native helper 只装 native，不改类字节）。
   也就是说：这是**架构上的后手**（Java 方法注入在 mod 阶段），不是“启动参数缺失/helper 未拉起/
   ready-pending 超时”导致的偶然后手——启动参数方面本次没有用 `-javaagent/-agentpath`，但那是
@@ -414,7 +449,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\mc-client-verify.ps1 `
 
 | 段 | 场景 | 谁先手 | 依据 |
 | --- | --- | --- | --- |
-| 0 | 静态 | 对手 ITS 先（`!` 名序），类加载期改写先于我方 Java 注入 | §1/§3 |
+| 0 | 静态 | 对手 ITS 先（服务 `name()` 的 HashMap 迭代序，非 jar 名），类加载期改写先于我方 Java 注入 | §1/§3.1 |
 | 1 | 服务端纯我方 | 我方 ITS（服务层）+ T-1 helper；Java agent 后置（设计内） | §4 |
 | 2 | 服务端对手同场 | **对手先**：ITS 先执行；`LivingEntity` 等 5 类由对手 ILPS 先改；我方 native 预启动在对手 ITS 之后 15 ms 起，4.1 s 完成；我方 Java retransform 晚约 16 s（stage 级落后） | §5 |
 | 3 | 客户端对手同场 | **对手先**（同 stdout 顺序与字节增量）；默认 attachguard 拦下同场 OmniMobs agent、放行我方 agent | §7 |
@@ -457,10 +492,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\mc-client-verify.ps1 `
 
 ### 9.3 缺口与最小修复建议（不降低默认口径）
 
-1. **服务层抢跑的结构性劣势**：对手 ITS 因 `!` 名序先加载；我方没有 premain 启动参数时只能在
-   ITS 顺序中排第二。若要改善“最早进场”，可选方案（需用户决策，本批未做）：
-   ① 发布包/启动器显式带 `-javaagent`/`-agentpath`（`order.premain=first`，设计已有）；
-   ② 我方早期服务包改名以在目录序上占先（属打包/命名策略，不改语义，但依赖目录排序，脆弱）；
+1. **服务层抢跑的结构性劣势**：对手 ITS 先加载的原因是 ModLauncher `serviceLookup` 的 HashMap
+   迭代序（服务 `name()` 哈希；实测 `yongye_watch` 在 `star_sword_earlyentry` 之前），不是 jar 名序；
+   我方没有 premain 启动参数时只能在 ITS 顺序中排后。若要改善“最早进场”，可选方案（需用户决策，
+   本批未做）：
+   ① 发布包/启动器显式带 `-javaagent`/`-agentpath`（`order.premain=first`，设计已有；但 pig2mod 会在
+      `f07` 检测后重启并丢掉外部 agent 参数）；
+   ② ~~我方早期服务包改名以在目录序上占先~~（**已证伪**：`!!star_sword_early.jar` 实验顺序不变，§3.1）；
    ③ 把方法注入从“FMLLoadComplete 后的 Java agent”提前到 native CFLH（工程量大，属设计级）。
    本批只报告事实与选项，未动默认/包名。
 2. **native TLS 防御**：本次已修 `ss_guardhooks.c`；建议在 `selfcheck.ps1` 增加“源码不得出现

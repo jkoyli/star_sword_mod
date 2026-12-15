@@ -15,7 +15,9 @@
    （带 `-javaagent:<pig2_agent>`、`-DPig2.hukkatsu=true`，由 `MyCheckB.f03` 构造），然后对旧进程
    `Runtime.halt(0)`。两次运行都在 +8 s 出现旧进程消失、新 pid 出现（harness `SELF-RESTART detected`）。
 2. **我方早进场（ITS）在客户端被压制**：第一次进程里 `star_sword:timing` / marker 没有出现（pig2 的
-   ITS 先加载并在重启前摘掉其它 ITS 席位）；重启后进程的 `ModDirTransformerDiscoverer.candidates`
+   ITS 先加载并在重启前摘掉其它 ITS 席位；同场 ITS 的先后由 ModLauncher `serviceLookup` 的 HashMap
+   迭代序决定——若 r300 与 pig2 同时在场且都能实例化，静态复算为 `[mixin, pig2xform, fml,
+   yongye_watch, star_sword_earlyentry]`，pig2 的 ITS 先于 r300，见 timing 报告 §3.1）；重启后进程的 `ModDirTransformerDiscoverer.candidates`
    被 pig2 内嵌 agent 改写为只保留 `pig2mod`（`kakiku.MyAgent` 的 ClassFileTransformer），
    我方 `star_sword_early.jar` 的 ITS 不再被发现：无 marker、无 T-1 helper，
    `policy.startup order.premain=later`、`seatguard.capture.fail reason=no-own-seat`，
