@@ -90,6 +90,7 @@ git push origin v2.6.3
 | 文档 | 用途 |
 | --- | --- |
 | [`handover-2.6.3.md`](handover-2.6.3.md) | **当前主线交接入口**（现状、构建验收、坑、缺口、下一步） |
+| [`code-index.md`](code-index.md) | 逐文件用途索引（自动生成）：先 grep 关键词定位，再读命中文件 |
 | [`archive/handover-jvmti-native-2026-12-11.md`](archive/handover-jvmti-native-2026-12-11.md) | 2.3.30 的 JVMTI/native 旧交接（只读存证） |
 | [`attack-handover.md`](attack-handover.md) | 攻击侧（断根/移除）交接与代码地图 |
 | [`defense-worklog.md`](defense-worklog.md) | 防御侧工作日志（§18/§19 对应 2.3.30） |

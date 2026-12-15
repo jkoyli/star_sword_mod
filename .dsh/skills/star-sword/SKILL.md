@@ -22,6 +22,7 @@ whenToUse: 在本仓库内进行代码修改、构建、调试、测试，或需
 ## 源码地图（包 → 职责 → 入口类）
 
 主代码根：`src/main/java/cn/autoforged/star_sword_mod_1785589476/`。
+逐文件用途索引见 [`docs/code-index.md`](../../../docs/code-index.md)（由 `tools/code-index.ps1` 生成）：先用关键词 grep 索引，再只读命中文件片段；不要整读索引或整个 `src/`。
 
 | 包 | 职责 | 优先看 |
 | --- | --- | --- |
