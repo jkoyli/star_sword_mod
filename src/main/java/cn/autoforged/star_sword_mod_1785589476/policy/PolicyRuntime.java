@@ -263,6 +263,9 @@ public final class PolicyRuntime implements AutoCloseable {
                 + (loaded.misplacedPath() == null ? "" : absolute(loaded.misplacedPath()));
         if (!sourceKey.equals(lastLoggedSourceKey)) {
             lastLoggedSourceKey = sourceKey;
+            log("policy.path.resolve chosen=" + absolute(store.configDir())
+                    + " gameDir=" + absolute(PolicyStore.resolveGameDir())
+                    + " gameDir.source=" + PolicyStore.gameDirSource());
             log("policy.source path=" + pathText
                     + " exists=" + (loaded.sourceExists() ? 1 : 0)
                     + " mtime=" + Math.max(0L, loaded.sourceMtimeMillis())
@@ -300,6 +303,11 @@ public final class PolicyRuntime implements AutoCloseable {
                     + " forced=" + resolved.forcedCoexist
                     + " order.premain=" + next.orderPremain
                     + " pluginsSeen=" + next.pluginsSeen);
+            for (String baseline : PolicyCatalog.BASELINE_IDS) {
+                log("policy.baseline id=" + baseline
+                        + " effective=" + resolved.value(baseline)
+                        + " source=" + sourceName(resolved.source(baseline)));
+            }
         }
 
         for (PolicyResolver.Forced forced : resolved.forced) {

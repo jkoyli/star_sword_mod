@@ -55,6 +55,18 @@ public class StarSwordMod {
         }
         // 2.6.0（P4）：常驻拦截面（服务表/事件/字段/注入/库/线程/渲染）。默认 report。
         try {
+            final cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime sinkRuntime =
+                    policyRuntime;
+            cn.autoforged.star_sword_mod_1785589476.guard.GuardSupport.setSink(line -> {
+                String event = line == null ? "" : line;
+                if (sinkRuntime != null) {
+                    sinkRuntime.log(event);
+                } else {
+                    ModLog.log(ModLog.AGENT, event);
+                }
+            });
+            ModLog.log(ModLog.AGENT, "guardsupport.sink="
+                    + (sinkRuntime != null ? "policyfile" : "modlog"));
             cn.autoforged.star_sword_mod_1785589476.guard.GuardService.startGlobal();
         } catch (Throwable throwable) {
             ModLog.log(ModLog.AGENT, "guardservice.start.skip reason=" + throwable);

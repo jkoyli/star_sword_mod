@@ -165,7 +165,7 @@ public final class S3QuarantinePolicy {
 
     private static final long HOUR_MILLIS = 3_600_000L;
 
-    private final Config config;
+    private volatile Config config;
     private final Map<String, SourceState> sources = new LinkedHashMap<>();
 
     public S3QuarantinePolicy(Config config) {
@@ -174,6 +174,14 @@ public final class S3QuarantinePolicy {
 
     public Config config() {
         return config;
+    }
+
+    /** 运行期热更新档位（policy.state 的 s3 值）；其它配置保持不变。 */
+    public void updateMode(Mode mode) {
+        Config current = config;
+        if (mode != null && current.mode() != mode) {
+            config = current.withMode(mode);
+        }
     }
 
     /**

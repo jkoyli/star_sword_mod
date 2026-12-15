@@ -144,7 +144,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **F1**：`ss_guardhooks.c` 把 JVMTI 47 个敏感槽原子替换为 wrapper（`ss_hook.c` 安装/回滚），按 `jvmtilock.mode=report|silent|error|off` 记录/拒绝/停用；我方 env、平台/未知调用 fail-open；`off` 不装锁。状态 `jvmtilock: ... native=installed|not-installed`。
 - **F5**：10 条注入 API + `jvm.dll!GetEnv` 真实 detour；`instrument.dll!Agent_OnAttach` 沿用 attachguard 钩子并叠加 F5 判定。`injectguard=report` 记录后放行、`deny` 只拒绝已识别外来调用方；未知 fail-open + `injectguard.unknown`；E1–E7 与 attachguard 的 trust/sskey 分离。
 - **attachguard native 覆盖**：新增 `GetProcAddress(...,"Agent_OnAttach")` 覆盖点（instrument.dll/我方/trust 除外）；audit 记录、block 返回 NULL 拒绝；状态 `covers=java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered`（不宣称 native 全覆盖）。
-- **默认档位未改**：`attachguard=audit`、`injectguard=report`、`jvmtilock.mode=report`、`libguard=report`；未改 `PolicyCatalog` / `PolicyResolver` / `assertDefaults()`，未把 block/deny 设为默认。
+- **2026-12-15 默认口径更新（批次 2）**：独立拦截基线固定 `attachguard=block`、`jvmtilock.mode=error`、`injectguard=deny`，不随 coexist/defend/purge 降级，仅显式 override 可降；`exitblock` 默认 `log`、删除 `scan`（旧值兼容为 `log` 并写 `policy.diff reason=deprecated-scan`、`block` 仅显式 override）；`deathtrap.yield` 默认 `off`；`libguard=report` 等全量拦截保持保守默认。同步改 `PolicyCatalog` / `PolicyResolver` / `assertDefaults()` / native 默认 / 生成启动参数 / 文档 / 测试。
 - **与第三档解耦**：F1/F5 不引用 `AdmissionWhitelist` / `pluginguard.tier` / W1–W3；`run-jvmtilock-selftest` 含 tier=3 用例，`tools/WhitelistDecouplingTest.java` 覆盖 W3 trust 增删。
 - **离线验证（2026-12-15，本轮实际输出）**：`selfcheck.ps1` 648 项 OK；`run-jvmtilock-selftest.ps1` 38 项 OK；`run-injectguard-selftest.ps1` 43 项 OK；`run-attachguard-selftest.ps1` 99 项 OK（`-SoakSeconds 10`）；M0 19 / M2 40 / DUMP 24 / CHECK 11 / SELFHEAL 30 项 OK。Java：`--self-test` 211/211、`PolicyEditorTest` 236/236、`PolicyCoreTest` 592/592、`CtrlPlaneTest` 37/37、`MechanicDangerousTest` 111/111、`WhitelistDecouplingTest` 11/11。
 - **打包**：2026-12-15 已原地重打 `dist/star_sword_mod-2.6.3.JAR`（同一版本、未打 tag）：
@@ -152,3 +152,10 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   内嵌 DLL 481,431 B / sha256 `3e04d83c9b7bc20b3832a1977adf4502cf57bb608a5a24d5a0d2f25e1d7879e9`（`build-260`）；
   `--self-test` 211/211。
 - **边界/未做**：不真机、不改版本号、不打 tag；F2/F4/F6/F7 未动；不承诺 MPatch/JCplrMsg 或任意改类执行已被根治。
+## 12. 2026-12-15 批次 2（声明→state→组件）
+
+- 默认基线：ttachguard=block、jvmtilock.mode=error、injectguard=deny 作为独立基线，不参与 mode 映射、不被 coexist/defend/purge 降级，仅显式 override 可降；PolicyCatalog / PolicyResolver（BASELINE 来源）/ native 默认 / agent 默认 / 启动参数 / 文档同步。
+- exitblock 默认 log、删除 scan；旧 policy.json 的 scan 兼容为 log 并写 policy.diff reason=deprecated-scan；lock 仅显式 override。deathtrap.yield 默认 off。
+- 2-0A：PolicyStore 解析 gameDir：-Dstar_sword.policy.dir → sun.java.command --gameDir → -Dforge.gameDir → user.dir；日志 policy.path.resolve。2-0B：mechanic-editor Instance.launchGameDir 区分 HMCL 隔离/非隔离实例；状态文件写 presets_source_path / presets_values。
+- 2-1：agent 新增 PolicyStateView（200ms 读 policy.state），exitblock/s3 热读；yield/counter/contractl2 读 policy 快照；exitblock mode reload 日志。2-2：启动参数为 restart 项重建 -D 与 agentpath/javaagent 选项，native jvmtilock 种子。2-3：生产路径 GuardSupport.setSink 落盘 policy log。
+- 验证：compileJava jar reobfJar :agent:jar :mechanic-editor:jar BUILD SUCCESSFUL；--self-test 210/210；PolicyCore 584、PolicySource 42、PolicyPath 30、ExitBlock 62、AttachGuard 149、WhitelistDecoupling 11、Batch2Wiring 25、PolicyEditor 235、P4NativeGuard 107、DeathTrapCounter 49 全 0 失败；native check-defaults.ps1 53 项 OK。native DLL 本机缺 MinHook.h 未能重编，C 源码改动未进入运行 DLL；真机 Forge 客户端/服务端未跑。

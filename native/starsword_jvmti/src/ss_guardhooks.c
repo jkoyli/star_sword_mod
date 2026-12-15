@@ -47,8 +47,8 @@
 #endif
 
 /* ---- 默认值（与 Java PolicyCatalog 一致；不改任何默认档位） ---------------- */
-#define SS_DEFAULT_JVMTILOCK_MODE "report"
-#define SS_DEFAULT_INJECTGUARD_MODE "report"
+#define SS_DEFAULT_JVMTILOCK_MODE "error"
+#define SS_DEFAULT_INJECTGUARD_MODE "deny"
 
 /* ---- 47 槽清单：槽名/顺序与 JvmtiLock.SENSITIVE_SLOTS 完全一致 ----------- */
 #define SS_JVL_LIST(X)                                                                    \

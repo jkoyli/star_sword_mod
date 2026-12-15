@@ -174,15 +174,15 @@ public final class PolicySourceTest {
                 + "\"override\":{\"attachguard\":\"banana\"},\"pluginguardTargets\":[]}");
         PolicyStore.LoadResult loaded = store.load();
         check("badValue.invalid", loaded.invalid());
-        check("badValue.diff", hasDiff(loaded.diffs(), "attachguard", "banana", "audit",
+        check("badValue.diff", hasDiff(loaded.diffs(), "attachguard", "banana", "block",
                 "bad-value"));
 
         PolicyRuntime.Snapshot snapshot = reload(store);
         check("badValue.snapshotDiff", hasDiff(snapshot.diffs(), "attachguard", "banana",
-                "audit", "bad-value"));
+                "block", "bad-value"));
         String log = readLog();
         check("badValue.log.diff", log.contains(
-                "policy.diff id=attachguard declared=banana effective=audit reason=bad-value"));
+                "policy.diff id=attachguard declared=banana effective=block reason=bad-value"));
     }
 
     private static void misplacedModsConfig() throws Exception {

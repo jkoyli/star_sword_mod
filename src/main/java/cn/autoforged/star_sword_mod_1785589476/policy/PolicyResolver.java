@@ -24,7 +24,7 @@ import java.util.Map;
 public final class PolicyResolver {
 
     public enum Source {
-        OVERRIDE, MODE, DEFAULT, FORCED
+        OVERRIDE, MODE, DEFAULT, FORCED, BASELINE
     }
 
     public record Effective(String id, String value, Source source) {
@@ -149,6 +149,10 @@ public final class PolicyResolver {
                     value = mapped;
                     source = Source.MODE;
                 }
+            }
+            if (source == Source.DEFAULT && PolicyCatalog.isBaseline(id)) {
+                // 独立拦截基线：不参与任何 mode 映射，只有显式 override 才能降级。
+                source = Source.BASELINE;
             }
 
             String fallback = null;

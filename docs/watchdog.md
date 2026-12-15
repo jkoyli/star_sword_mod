@@ -119,7 +119,7 @@ cflh=0
 | --- | --- |
 | `policy.mode` | `coexist` / `defend` / `purge` |
 | `attachguard` | `off` / `audit` / `log` / `block` |
-| `exitblock` | `off` / `scan` / `log` / `block` |
+| `exitblock` | `off` / `log` / `block`（旧 `scan` 兼容为 `log`） |
 | `pluginguard` | `off` / `report` / `neutralize` |
 | `seatguard` | `off` / `readd-own` / `strip-foreign` |
 | `selfguard` | `off` / `report` / `restore` |

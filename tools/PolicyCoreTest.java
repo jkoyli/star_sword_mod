@@ -42,6 +42,7 @@ public final class PolicyCoreTest {
             catalog();
             defaults();
             precedence();
+            baseline();
             loadFallback();
             forcedCoexist();
             purge();
@@ -104,7 +105,8 @@ public final class PolicyCoreTest {
         }
         for (String mode : PolicyCatalog.MODES) {
             Map<String, String> map = PolicyCatalog.modeMap(mode);
-            eq("catalog.modeMap.entries." + mode, switches.size() - 1, map.size());
+            eq("catalog.modeMap.entries." + mode,
+                    switches.size() - 1 - PolicyCatalog.BASELINE_IDS.size(), map.size());
             for (Map.Entry<String, String> entry : map.entrySet()) {
                 PolicySwitch item = PolicyCatalog.get(entry.getKey());
                 check("catalog.modeMap.valid." + mode + "." + entry.getKey(),
@@ -203,11 +205,11 @@ public final class PolicyCoreTest {
         defend.mode = "defend";
         PolicyResolver.Result defended = PolicyResolver.resolve(defend);
         eq("precedence.mode.value.attachguard", "block", defended.value("attachguard"));
-        eq("precedence.mode.source.attachguard", PolicyResolver.Source.MODE,
+        eq("precedence.mode.source.attachguard", PolicyResolver.Source.BASELINE,
                 defended.source("attachguard"));
         eq("precedence.mode.noOverride.contractl2", "dryrun", defended.value("contractl2"));
-        check("precedence.mode.beats.default.attachguard",
-                !defended.value("attachguard").equals(PolicyCatalog.get("attachguard").defaultValue()));
+        check("precedence.baseline.notInModeMap",
+                !PolicyCatalog.modeMap("defend").containsKey("attachguard"));
 
         PolicyDocument withOverride = defend.copy();
         withOverride.override.put("attachguard", "off");
@@ -215,6 +217,26 @@ public final class PolicyCoreTest {
         eq("precedence.overrideBeatsMode.value", "off", overridden.value("attachguard"));
         eq("precedence.overrideBeatsMode.source", PolicyResolver.Source.OVERRIDE,
                 overridden.source("attachguard"));
+    }
+
+    // ------------------------------------------------------------- baseline
+
+    private static void baseline() {
+        section("baseline");
+        for (String mode : PolicyCatalog.MODES) {
+            PolicyDocument document = PolicyDocument.defaults();
+            document.mode = mode;
+            PolicyResolver.Result resolved = PolicyResolver.resolve(document);
+            eq("baseline." + mode + ".attachguard", "block", resolved.value("attachguard"));
+            eq("baseline." + mode + ".jvmtilock", "error", resolved.value("jvmtilock.mode"));
+            eq("baseline." + mode + ".injectguard", "deny", resolved.value("injectguard"));
+            eq("baseline." + mode + ".attachguard.source", PolicyResolver.Source.BASELINE,
+                    resolved.source("attachguard"));
+            eq("baseline." + mode + ".jvmtilock.source", PolicyResolver.Source.BASELINE,
+                    resolved.source("jvmtilock.mode"));
+            eq("baseline." + mode + ".injectguard.source", PolicyResolver.Source.BASELINE,
+                    resolved.source("injectguard"));
+        }
     }
 
     // ------------------------------------------------------------- load errors
@@ -248,6 +270,18 @@ public final class PolicyCoreTest {
         PolicyStore.LoadResult badValue = store.load();
         check("load.badOverrideValue.invalid", badValue.invalid());
 
+        // 旧 exitblock=scan：兼容为 log，不整份回落，并产生 deprecated-scan diff。
+        write(file, "{\"version\":1,\"mode\":\"coexist\",\"override\":{\"exitblock\":\"scan\"}}");
+        PolicyStore.LoadResult legacyScan = store.load();
+        check("load.legacyScan.notInvalid", !legacyScan.invalid());
+        eq("load.legacyScan.effective", "log", legacyScan.resolved().value("exitblock"));
+        check("load.legacyScan.diff", legacyScan.diffs().stream().anyMatch(d ->
+                "exitblock".equals(d.id()) && "scan".equals(d.declared())
+                        && "log".equals(d.effective())
+                        && "deprecated-scan".equals(d.reason())));
+        check("load.legacyScan.accepted", PolicyCatalog.get("exitblock").accepts("log")
+                && !PolicyCatalog.get("exitblock").accepts("scan"));
+
         write(file, "{\"mode\":\"coexist\",\"override\":{\"nope\":\"on\"}}");
         check("load.badOverrideId.invalid", store.load().invalid());
 
@@ -271,8 +305,6 @@ public final class PolicyCoreTest {
     private static void forcedCoexist() {
         section("forcedCoexist");
         Map<String, String> dangerous = new LinkedHashMap<>();
-        dangerous.put("attachguard", "block");
-        dangerous.put("exitblock", "block");
         dangerous.put("pluginguard", "neutralize");
         dangerous.put("seatguard", "strip-foreign");
         dangerous.put("deathtrap.counter", "hollow");
@@ -305,6 +337,17 @@ public final class PolicyCoreTest {
         harmless.override.put("s3", "audit");
         PolicyResolver.Result noForce = PolicyResolver.resolve(harmless);
         check("forced.coexist.safeOverride.notForced", !noForce.forcedCoexist);
+
+        // 独立基线的显式降级是 override，不被 coexist 强制回落/改写；exitblock block 也可显式开启。
+        PolicyDocument baselineOverride = PolicyDocument.defaults();
+        baselineOverride.override.put("attachguard", "audit");
+        baselineOverride.override.put("exitblock", "block");
+        PolicyResolver.Result baselineResult = PolicyResolver.resolve(baselineOverride);
+        eq("baseline.override.attachguard", "audit", baselineResult.value("attachguard"));
+        eq("baseline.override.attachguard.source", PolicyResolver.Source.OVERRIDE,
+                baselineResult.source("attachguard"));
+        eq("baseline.override.exitblock", "block", baselineResult.value("exitblock"));
+        check("baseline.override.notForced", !baselineResult.forcedCoexist);
 
         PolicyDocument defend = PolicyDocument.defaults();
         defend.mode = "defend";
@@ -586,15 +629,21 @@ public final class PolicyCoreTest {
         check("status.pluginsSeen", lines.stream().anyMatch(line -> line.startsWith("pluginsSeen=")));
         eq("status.noForcedLine", 0L, lines.stream().filter(line -> line.startsWith("forced=")).count());
 
-        PolicyDocument forced = PolicyDocument.defaults();
-        forced.override.put("attachguard", "block");
-        runtime.store().saveAtomic(forced);
+        PolicyDocument downgraded = PolicyDocument.defaults();
+        downgraded.override.put("attachguard", "audit");
+        runtime.store().saveAtomic(downgraded);
         PolicyRuntime.Snapshot snap = runtime.reloadNow();
-        List<String> forcedLines = PolicyStatus.describe(snap);
+        List<String> overrideLines = PolicyStatus.describe(snap);
+        check("status.baseline.override.value", overrideLines.contains("attachguard=audit(override)"));
+        check("status.baseline.override.notForced", snap.source("attachguard").equals("override"));
+
+        PolicyDocument forced = PolicyDocument.defaults();
+        forced.override.put("s3", "enforce");
+        runtime.store().saveAtomic(forced);
+        PolicyRuntime.Snapshot forcedSnap = runtime.reloadNow();
+        List<String> forcedLines = PolicyStatus.describe(forcedSnap);
         check("status.forced.line", forcedLines.stream().anyMatch(line -> line.startsWith("forced=")));
-        check("status.forced.value", forcedLines.contains("attachguard=audit(forced)"));
-        check("status.forced.containsEvent",
-                forcedLines.stream().anyMatch(line -> line.contains("attachguard:block->audit")));
+        check("status.forced.value", forcedLines.contains("s3=dryrun(forced)"));
 
         List<String> fallback = PolicyStatus.describe((PolicyRuntime.Snapshot) null);
         check("status.nullRuntime.lines", fallback.size() >= 13);

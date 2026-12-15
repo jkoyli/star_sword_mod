@@ -23,7 +23,10 @@ import java.util.regex.Pattern;
 final class Instance {
 
     final String name;
+    /** 版本/实例目录（versions/<名字>）；非隔离时它不是 Minecraft 的 gameDir。 */
     final Path dir;
+    /** Minecraft 实际使用的 gameDirectory：隔离=实例目录，非隔离=HMCL 游戏根目录。 */
+    final Path launchGameDir;
     final boolean isolated;
     final int modCount;
     /** 已安装的星辉剑 jar 文件名；没装为 null。 */
@@ -32,8 +35,14 @@ final class Instance {
 
     Instance(String name, Path dir, boolean isolated, int modCount,
              String installedStarSword, String mcVersion) {
+        this(name, dir, dir, isolated, modCount, installedStarSword, mcVersion);
+    }
+
+    Instance(String name, Path dir, Path launchGameDir, boolean isolated, int modCount,
+             String installedStarSword, String mcVersion) {
         this.name = name;
         this.dir = dir;
+        this.launchGameDir = launchGameDir == null ? dir : launchGameDir;
         this.isolated = isolated;
         this.modCount = modCount;
         this.installedStarSword = installedStarSword;
@@ -53,13 +62,14 @@ final class Instance {
         return sb.toString();
     }
 
-    /** 该实例的 config 目录（星辉剑预设文件放这里，mod 默认就在 gameDir/config 下找）。 */
+    /** 该实例实际 gameDir 下的 config 目录（mod 默认就在 gameDir/config 下找）。 */
     Path configDir() {
-        return dir.resolve("config");
+        return launchGameDir.resolve("config");
     }
 
+    /** 安装/启动实际使用的 mods 目录（非隔离实例在游戏根目录）。 */
     Path modsDir() {
-        return dir.resolve("mods");
+        return launchGameDir.resolve("mods");
     }
 
     // ===================== 扫描 =====================
@@ -75,7 +85,7 @@ final class Instance {
         if (!Files.isDirectory(versions)) {
             // 没有 versions：把游戏目录本身当一个实例（非隔离的旧布局）。
             Instance single = describe(gameDir.getFileName() == null ? "gameDir" : gameDir.getFileName().toString(),
-                    gameDir, gameDir.resolve("mods"));
+                    gameDir, gameDir.resolve("mods"), gameDir);
             if (single != null) {
                 out.add(single);
             }
@@ -87,7 +97,7 @@ final class Instance {
                     .forEach(dir -> {
                         Path mods = dir.resolve("mods");
                         // 非隔离实例的 mods 在游戏目录根：也要能认出来。
-                        Instance instance = describe(dir.getFileName().toString(), dir, mods);
+                        Instance instance = describe(dir.getFileName().toString(), dir, mods, gameDir);
                         if (instance != null) {
                             out.add(instance);
                         }
@@ -99,11 +109,22 @@ final class Instance {
     }
 
     private static Instance describe(String name, Path dir, Path modsCandidate) {
+        return describe(name, dir, modsCandidate, dir);
+    }
+
+    private static Instance describe(String name, Path dir, Path modsCandidate, Path gameRoot) {
         try {
             boolean isolated = Files.isDirectory(dir.resolve(".hmcl"));
+            Path launchGameDir = isolated ? dir : gameRoot;
             Path mods = modsCandidate;
+            if (!isolated) {
+                Path rootMods = gameRoot.resolve("mods");
+                if (Files.isDirectory(rootMods)) {
+                    mods = rootMods;
+                }
+            }
             if (!Files.isDirectory(mods)) {
-                mods = dir.resolve("mods");
+                mods = launchGameDir.resolve("mods");
             }
             Path json = dir.resolve(name + ".json");
             boolean hasJson = Files.isRegularFile(json);
@@ -139,7 +160,7 @@ final class Instance {
             if (mcVersion.isEmpty()) {
                 mcVersion = name;
             }
-            return new Instance(name, dir, isolated, modCount, installed, mcVersion);
+            return new Instance(name, dir, launchGameDir, isolated, modCount, installed, mcVersion);
         } catch (Throwable ignored) {
             return null;
         }

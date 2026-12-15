@@ -35,9 +35,13 @@ public final class ExitBlockTest {
 
     private static int checks;
     private static int failures;
+    private static String oldPolicyDir;
 
     public static void main(String[] args) throws Exception {
         Path work = Files.createTempDirectory("ss-exitblock-");
+        oldPolicyDir = System.getProperty("star_sword.policy.dir");
+        // 隔离宿主仓库旧的 policy.state.tsv，避免 policy.state > -D 优先级影响纯 -D 单测。
+        System.setProperty("star_sword.policy.dir", work.resolve("no-state").toString());
         Map<String, byte[]> classes = compileFixtures(work);
 
         byte[] caller = classes.get("ExitCaller");
@@ -99,13 +103,13 @@ public final class ExitBlockTest {
                 !scope.shouldTransform("com.example.Mod", ExitBlockTest.class.getClassLoader(),
                         null, null));
 
-        // 模式解析（默认必须是"唯一零改写档" scan）。
-        check("default mode is scan (the only zero-rewrite mode)", ExitBlock.parse(null) == ExitBlock.Mode.SCAN);
-        check("mode scan parses", ExitBlock.parse("scan") == ExitBlock.Mode.SCAN);
+        // 模式解析（默认 log；scan 已删除，旧值兼容为 log）。
+        check("default mode is log", ExitBlock.parse(null) == ExitBlock.Mode.LOG);
+        check("legacy scan maps to log", ExitBlock.parse("scan") == ExitBlock.Mode.LOG);
         check("mode log parses", ExitBlock.parse("log") == ExitBlock.Mode.LOG);
         check("mode block parses", ExitBlock.parse("block") == ExitBlock.Mode.BLOCK);
         check("mode off parses", ExitBlock.parse("off") == ExitBlock.Mode.OFF);
-        check("unknown mode falls back to scan", ExitBlock.parse("nonsense") == ExitBlock.Mode.SCAN);
+        check("unknown mode falls back to log", ExitBlock.parse("nonsense") == ExitBlock.Mode.LOG);
 
         // scan 档：只读。必须能列出调用点，且**不产生任何字节**（纯函数，不返回字节）。
         java.util.List<String> scanned = ExitBlockTransformer.scanSites(
@@ -245,6 +249,11 @@ public final class ExitBlockTest {
     }
 
     private static void finish() {
+        if (oldPolicyDir == null) {
+            System.clearProperty("star_sword.policy.dir");
+        } else {
+            System.setProperty("star_sword.policy.dir", oldPolicyDir);
+        }
         System.out.println("ExitBlockTest: " + checks + " checks, " + failures + " failure(s)");
         if (failures > 0) {
             System.exit(1);

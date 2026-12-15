@@ -138,7 +138,98 @@ public final class PolicyStore {
         if (override != null && !override.isBlank()) {
             return Paths.get(override.trim());
         }
-        return Paths.get(DEFAULT_DIR);
+        return resolveGameDir().resolve(DEFAULT_DIR);
+    }
+
+    /**
+     * 实际游戏目录解析：{@code -Dstar_sword.policy.dir} 由调用方优先处理；
+     * 这里按 {@code sun.java.command} 的 {@code --gameDir}（Forge/ModLauncher 启动参数）、
+     * {@code -Dforge.gameDir}、{@code user.dir} 顺序回退，避免 HMCL 版本隔离/启动器工作目录
+     * 与游戏目录不一致时把 state 写到别处。
+     */
+    public static Path resolveGameDir() {
+        try {
+            String fromCommand = gameDirFromCommand(System.getProperty("sun.java.command", ""));
+            if (fromCommand != null && !fromCommand.isBlank()) {
+                return Paths.get(fromCommand.trim()).toAbsolutePath().normalize();
+            }
+        } catch (RuntimeException ignored) {
+            // 继续回退。
+        }
+        String forge = System.getProperty("forge.gameDir");
+        if (forge != null && !forge.isBlank()) {
+            try {
+                return Paths.get(forge.trim()).toAbsolutePath().normalize();
+            } catch (RuntimeException ignored) {
+                // 回退 user.dir。
+            }
+        }
+        return Paths.get(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+    }
+
+    /** 游戏目录解析来源（诊断日志）。 */
+    public static String gameDirSource() {
+        if (System.getProperty(DIR_PROPERTY) != null
+                && !System.getProperty(DIR_PROPERTY).isBlank()) {
+            return "property:" + DIR_PROPERTY;
+        }
+        try {
+            String fromCommand = gameDirFromCommand(System.getProperty("sun.java.command", ""));
+            if (fromCommand != null && !fromCommand.isBlank()) {
+                return "sun.java.command:--gameDir";
+            }
+        } catch (RuntimeException ignored) {
+            // ignore
+        }
+        String forge = System.getProperty("forge.gameDir");
+        if (forge != null && !forge.isBlank()) {
+            return "property:forge.gameDir";
+        }
+        return "user.dir";
+    }
+
+    /** 从 {@code sun.java.command} 提取 {@code --gameDir}（支持引号路径）。 */
+    public static String gameDirFromCommand(String command) {
+        if (command == null || command.isBlank()) {
+            return null;
+        }
+        List<String> tokens = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean quoted = false;
+        char quote = 0;
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (quoted) {
+                if (c == quote) {
+                    quoted = false;
+                } else {
+                    current.append(c);
+                }
+            } else if (c == '"' || c == '\'') {
+                quoted = true;
+                quote = c;
+            } else if (Character.isWhitespace(c)) {
+                if (current.length() > 0) {
+                    tokens.add(current.toString());
+                    current.setLength(0);
+                }
+            } else {
+                current.append(c);
+            }
+        }
+        if (current.length() > 0) {
+            tokens.add(current.toString());
+        }
+        for (int i = 0; i < tokens.size(); i++) {
+            String token = tokens.get(i);
+            if ("--gameDir".equals(token) || "--gamedir".equalsIgnoreCase(token)) {
+                return i + 1 < tokens.size() ? tokens.get(i + 1) : null;
+            }
+            if (token.regionMatches(true, 0, "--gameDir=", 0, "--gameDir=".length())) {
+                return token.substring("--gameDir=".length());
+            }
+        }
+        return null;
     }
 
     /** 默认日志路径；{@code -Dstar_sword.policy.log} 优先。 */
@@ -182,10 +273,12 @@ public final class PolicyStore {
             return fallbackRead("missing", false, file, false, mtime, misplaced, List.of());
         }
         PolicyDocument parsed = null;
+        List<FieldDiff> migrationDiffs = new ArrayList<>();
         try {
             String text = Files.readString(file, StandardCharsets.UTF_8);
             // 注意：normalized() 会丢弃未知 override id，因此字段校验必须先看原始键。
             parsed = PolicyDocument.fromJson(text);
+            migrateLegacyValues(parsed, migrationDiffs);
             List<String> unknown = unknownOverrideIds(parsed);
             if (!unknown.isEmpty()) {
                 return invalidResult(parsed, "invalid: unknown switch: "
@@ -198,14 +291,31 @@ public final class PolicyStore {
                         file, true, mtime, misplaced);
             }
             PolicyResolver.Result resolved = PolicyResolver.resolve(document);
+            List<FieldDiff> diffs = new ArrayList<>(resolverDiffs(resolved));
+            diffs.addAll(migrationDiffs);
             return new LoadResult(document, resolved, false, "", file, true, mtime, misplaced,
-                    resolverDiffs(resolved));
+                    diffs);
         } catch (IOException | RuntimeException error) {
             String message = "invalid: " + describe(error);
             // JSON 本身解析失败时没有可靠声明值可比较；字段校验失败时 parsed 可用。
             List<FieldDiff> diffs = parsed == null ? List.of()
                     : invalidDiffs(parsed, PolicyResolver.resolve(PolicyDocument.defaults()));
             return fallbackRead(message, true, file, true, mtime, misplaced, diffs);
+        }
+    }
+
+    /**
+     * 旧值兼容：{@code exitblock=scan} 已删除，按 {@code log} 处理并记一条差异，
+     * 不把整份旧配置判成 invalid。只迁移不会让配置更激进的值。
+     */
+    private static void migrateLegacyValues(PolicyDocument document, List<FieldDiff> diffs) {
+        if (document == null || document.override == null || diffs == null) {
+            return;
+        }
+        String raw = document.override.get("exitblock");
+        if (raw != null && "scan".equalsIgnoreCase(raw.trim())) {
+            document.override.put("exitblock", "log");
+            diffs.add(new FieldDiff("exitblock", "scan", "log", "deprecated-scan"));
         }
     }
 

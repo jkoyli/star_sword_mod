@@ -147,6 +147,10 @@ public final class MechanicStateWriter {
         boolean pushed = presetsPushedAt > 0L;
         sb.append("  \"presets_pushed\": ").append(pushed).append(",\n");
         sb.append("  \"presets_pushed_at\": ").append(presetsPushedAt).append(",\n");
+        sb.append("  \"presets_source_path\": \"")
+                .append(escape(ClientMechanicPresets.sourcePathText())).append("\",\n");
+        sb.append("  \"presets_values\": ")
+                .append(ClientMechanicPresets.loadedValueCount()).append(",\n");
         sb.append("  \"last_error\": \"").append(escape(lastError)).append("\",\n");
         sb.append("  \"values\": {");
         Map<String, Object> values = new LinkedHashMap<>();

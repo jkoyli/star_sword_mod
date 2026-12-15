@@ -1103,12 +1103,12 @@ public final class AgentStatus {
     private static String describeAttachGuardBase() {
         String mode;
         try {
-            mode = System.getProperty("star_sword.attachguard", "audit");
+            mode = System.getProperty("star_sword.attachguard", "block");
         } catch (Throwable ignored) {
-            mode = "audit";
+            mode = "block";
         }
         if (mode == null || mode.isBlank()) {
-            mode = "audit";
+            mode = "block";
         }
         mode = mode.trim().toLowerCase(java.util.Locale.ROOT);
         if ("off".equals(mode)) {

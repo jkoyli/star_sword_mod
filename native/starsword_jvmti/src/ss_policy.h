@@ -28,6 +28,9 @@ int ss_policy_start(jvmtiEnv *jvmti, int attached);
 /* 停止轮询（幂等；Agent_OnUnload / VMDeath）。 */
 void ss_policy_done(void);
 
+/* 启动参数种子：state 文件尚未写出时作为初始值；state 中同键会覆盖它。 */
+void ss_policy_seed(const char *id, const char *value);
+
 /* 读当前值；未知 id 返回 ""。 */
 const char *ss_policy_get(const char *id);
 

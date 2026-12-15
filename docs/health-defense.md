@@ -438,12 +438,11 @@ L2 把 L0 的"判定"变成"可干跑、可开启、可回滚、可验证"，但
 
 ## 10.3 exitblock：JVM 退出调用（默认只记录）
 
-`exitblock=off|scan|log|block`，**默认 `log`**。它和 L0/L1/L2 是**不同维度**：L2 处理"原版契约被替换"，
+`exitblock=off|log|block`，**默认 `log`**（`scan` 已删除，旧值兼容为 `log` 并写 `policy.diff reason=deprecated-scan`；`block` 仅显式 override）。它和 L0/L1/L2 是**不同维度**：L2 处理"原版契约被替换"，
 exitblock 处理"第三方模组要退出整个 JVM"。
 
 | 档位 | 行为 | 用户可见性 |
 | --- | --- | --- |
-| `scan` | 只读：只记录含退出调用点的类/方法/偏移，不改字节 | `exitblock.scan class=…`；状态行显示改写 0 类 |
 | `log`（默认） | 调用点改写成桥接；桥接记录命中后**照常执行**原 `System.exit`/`Runtime.halt` | `exitblock.hit class=… method=… call=… arg=const|var value=…`；状态行 `exitblock: log(…)` |
 | `block` | 记录 WARN 后**不执行**原退出，返回默认值 | `exitblock.blocked …（已中和，未退出 JVM）`；状态行含拦截次数 |
 | `off`（panic） | 不注册变换器；运行期改属性也会让桥接立即放行 | `exitblock: off（…改写 0 类）` |

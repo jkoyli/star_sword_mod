@@ -75,10 +75,10 @@ public final class WhitelistDecouplingTest {
         check("W3 add: F1/F5 status/counters unchanged", off.detail().equals(on.detail()));
 
         // 默认值保持不变（第三档不参与 F1/F5）。
-        check("default jvmtilock.mode=report",
-                "report".equals(PolicyCatalog.get("jvmtilock.mode").defaultValue()));
-        check("default injectguard=report",
-                "report".equals(PolicyCatalog.get("injectguard").defaultValue()));
+        check("default jvmtilock.mode=error",
+                "error".equals(PolicyCatalog.get("jvmtilock.mode").defaultValue()));
+        check("default injectguard=deny",
+                "deny".equals(PolicyCatalog.get("injectguard").defaultValue()));
         check("default pluginguard.tier=1",
                 "1".equals(PolicyCatalog.get("pluginguard.tier").defaultValue()));
 

@@ -34,15 +34,15 @@ public final class AttachGuardSimTest {
         String key = "0123456789abcdef0123456789abcdef";
 
         // ---------------- 1) 档位解析 ----------------
-        expect("默认档位是 audit（不是 block）", AttachGuard.parseMode(null) == AttachGuard.Mode.AUDIT);
-        expect("空白串也是 audit", AttachGuard.parseMode("   ") == AttachGuard.Mode.AUDIT);
+        expect("默认档位是 block（独立拦截基线）", AttachGuard.parseMode(null) == AttachGuard.Mode.BLOCK);
+        expect("空白串也是 block", AttachGuard.parseMode("   ") == AttachGuard.Mode.BLOCK);
         expect("off 解析", AttachGuard.parseMode("off") == AttachGuard.Mode.OFF);
-        expect("scan 不是 attachguard 的合法档（回落 audit）",
-                AttachGuard.parseMode("scan") == AttachGuard.Mode.AUDIT);
+        expect("scan 不是合法档（回落 block）",
+                AttachGuard.parseMode("scan") == AttachGuard.Mode.BLOCK);
         expect("log 解析", AttachGuard.parseMode("LOG") == AttachGuard.Mode.LOG);
         expect("block 解析", AttachGuard.parseMode("block") == AttachGuard.Mode.BLOCK);
-        expect("未知档位回落 audit（不猜成 block）",
-                AttachGuard.parseMode("enforce-all") == AttachGuard.Mode.AUDIT);
+        expect("未知档位回落 block（默认基线）",
+                AttachGuard.parseMode("enforce-all") == AttachGuard.Mode.BLOCK);
         expect("Phase B：log 不再降级（effective=log）",
                 AttachGuard.effectiveMode(AttachGuard.Mode.LOG) == AttachGuard.Mode.LOG);
         expect("Phase B：block 不再降级（effective=block）",

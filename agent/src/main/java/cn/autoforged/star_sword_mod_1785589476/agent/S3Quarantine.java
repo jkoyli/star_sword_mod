@@ -174,6 +174,29 @@ public final class S3Quarantine {
         return policy;
     }
 
+    /** policy.state 热更新 s3 档位；其余窗口/限流参数仍由启动参数决定。 */
+    private void reloadModeFromPolicy() {
+        try {
+            String raw = PolicyStateView.value("s3");
+            if (raw == null || raw.isBlank()) {
+                return;
+            }
+            S3QuarantinePolicy.Mode next = S3QuarantinePolicy.parseMode(raw);
+            if (next == policy.config().mode()) {
+                return;
+            }
+            S3QuarantinePolicy.Mode previous = policy.config().mode();
+            policy.updateMode(next);
+            AgentLog.infoAlways("s3.config.reload old="
+                    + previous.name().toLowerCase(java.util.Locale.ROOT)
+                    + " new=" + next.name().toLowerCase(java.util.Locale.ROOT)
+                    + " source=policy.state");
+            publishState();
+        } catch (Throwable ignored) {
+            // 热读失败保持当前档位。
+        }
+    }
+
     public S3QuarantinePolicy.Mode mode() {
         return policy.config().mode();
     }
@@ -196,6 +219,7 @@ public final class S3Quarantine {
      */
     public TickResult tick(long nowMs, int l0Replaced, boolean tampered, boolean gateAllowed) {
         tickCount++;
+        reloadModeFromPolicy();
         S3QuarantinePolicy.Trigger trigger =
                 S3QuarantinePolicy.Trigger.of(l0Replaced > 0, tampered);
         boolean panic = S3QuarantinePolicy.panicFromProperty()
@@ -688,7 +712,10 @@ public final class S3Quarantine {
     /** 从 agent option / 系统属性拼配置。 */
     public static S3QuarantinePolicy.Config parseConfig(Map<String, String> options) {
         Map<String, String> opts = options == null ? Map.of() : options;
-        String modeRaw = opts.get("s3");
+        String modeRaw = PolicyStateView.value("s3");
+        if (modeRaw == null || modeRaw.isBlank()) {
+            modeRaw = opts.get("s3");
+        }
         if (modeRaw == null || modeRaw.isBlank()) {
             modeRaw = System.getProperty(PROP_MODE, "dryrun");
         }

@@ -89,8 +89,20 @@ public final class ContractL2Policy {
         };
     }
 
-    /** 从系统属性读档位（初始化时读一次；运行期改属性不生效，与其它开关一致）。 */
+    /** 当前档位：策略运行时快照优先，未启动时回退系统属性。 */
     public static Mode configuredMode() {
+        try {
+            cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime runtime =
+                    cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get();
+            if (runtime != null && runtime.snapshot() != null) {
+                String value = runtime.snapshot().value("contractl2");
+                if (value != null && !value.isBlank()) {
+                    return parseMode(value);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 回退系统属性。
+        }
         return parseMode(System.getProperty(PROP_MODE));
     }
 

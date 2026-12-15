@@ -145,11 +145,14 @@ final class EditorFrame extends JFrame {
     private void applyInstance(Instance instance) {
         this.selectedInstance = instance;
         if (instance != null) {
-            // 关键：写进实例自己的 config/，mod 默认就在那儿找。
-            SettingsFile.GameDirCheck check = SettingsFile.checkGameDir(instance.dir);
-            this.settingsFile = SettingsFile.forGameDir(instance.dir);
+            // 关键：写进 Minecraft 实际 gameDir 的 config/（非隔离实例是 HMCL 根目录）。
+            SettingsFile.GameDirCheck check = SettingsFile.checkGameDir(instance.launchGameDir);
+            this.settingsFile = SettingsFile.forGameDir(instance.launchGameDir);
             if (check.ok()) {
-                this.instanceInfo.setText("配置：" + instance.name + " \\ config\\" + SettingsFile.FILE_NAME);
+                String via = instance.isolated ? "" : "（未隔离，实际 gameDir="
+                        + instance.launchGameDir + "）";
+                this.instanceInfo.setText("配置：" + instance.name + via + " \\ config\\"
+                        + SettingsFile.FILE_NAME);
             } else {
                 this.instanceInfo.setText("目录无效（" + check.reason() + "），保存将被拒绝："
                         + shorten(check.file().toString()));
@@ -160,8 +163,8 @@ final class EditorFrame extends JFrame {
             this.instanceInfo.setText("未选实例；配置将写到工程根：" + shorten(this.settingsFile.toString()));
             this.instanceInfo.setToolTipText(this.settingsFile.toString());
         }
-        this.instanceInfo.setForeground(instance != null && SettingsFile.checkGameDir(instance.dir).ok()
-                ? MUTED : WARN);
+        this.instanceInfo.setForeground(instance != null
+                && SettingsFile.checkGameDir(instance.launchGameDir).ok() ? MUTED : WARN);
         reloadValues();
         refreshGameState();
     }
@@ -476,7 +479,8 @@ final class EditorFrame extends JFrame {
     }
 
     private boolean saveQuietly() {
-        Path gameDir = this.selectedInstance != null ? this.selectedInstance.dir : this.root;
+        Path gameDir = this.selectedInstance != null
+                ? this.selectedInstance.launchGameDir : this.root;
         SettingsFile.GameDirCheck check = SettingsFile.checkGameDir(gameDir);
         Path target = this.settingsFile.toAbsolutePath().normalize();
         if (!check.ok()) {

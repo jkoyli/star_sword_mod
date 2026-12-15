@@ -89,8 +89,8 @@ public final class AttachGuard {
     /** 与 NativeChannel 同名的 native options 属性（只读，用来推导默认状态文件路径）。 */
     public static final String PROP_NATIVE_OPTIONS = "star_sword.native.options";
 
-    /** 默认档位：audit（最小干预的可观测档；绝不默认 block）。 */
-    public static final Mode DEFAULT_MODE = Mode.AUDIT;
+    /** 默认档位：block（独立拦截基线；只有显式 override 或自检失败才降级）。 */
+    public static final Mode DEFAULT_MODE = Mode.BLOCK;
 
     /**
      * 用户可见的覆盖边界：本守卫只 hook {@code instrument.dll!Agent_OnAttach}（Java agent jar
@@ -132,7 +132,7 @@ public final class AttachGuard {
 
     // ---------------------------------------------------------------- 档位
 
-    /** 解析档位；空/非法 = {@link #DEFAULT_MODE}（audit，不猜成 block）。 */
+    /** 解析档位；空/非法 = {@link #DEFAULT_MODE}（block 基线）。 */
     public static Mode parseMode(String raw) {
         if (raw == null || raw.isBlank()) {
             return DEFAULT_MODE;

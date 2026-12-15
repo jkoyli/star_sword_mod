@@ -244,7 +244,7 @@ public final class InjectGuard {
 
     /** 用策略开关 {@code injectguard} 的当前档位决策。 */
     public static Decision evaluate(Caller caller, Point point) {
-        return evaluate(caller, point, GuardSupport.policyMode("injectguard", GuardSupport.Mode.REPORT));
+        return evaluate(caller, point, GuardSupport.policyMode("injectguard", GuardSupport.Mode.ENFORCE));
     }
 
     /**
@@ -255,7 +255,7 @@ public final class InjectGuard {
      */
     public static Decision evaluate(Caller caller, Point point, GuardSupport.Mode mode) {
         Point target = point == null ? Point.UNKNOWN : point;
-        GuardSupport.Mode effective = mode == null ? GuardSupport.Mode.REPORT : mode;
+        GuardSupport.Mode effective = mode == null ? GuardSupport.Mode.ENFORCE : mode;
         try {
             COUNTERS.inc("evaluated");
 
@@ -474,7 +474,7 @@ public final class InjectGuard {
      * {@code native=installed} 时，计数取自 native（真实拦截面），否则退回 Java 决策层计数。
      */
     public static String status() {
-        GuardSupport.Mode mode = GuardSupport.policyMode("injectguard", GuardSupport.Mode.REPORT);
+        GuardSupport.Mode mode = GuardSupport.policyMode("injectguard", GuardSupport.Mode.ENFORCE);
         boolean nativeInstalled = "installed".equals(
                 NativeGuardStatus.value("injectguard", "native", "not-installed"));
         long shownReport = nativeInstalled

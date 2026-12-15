@@ -618,16 +618,31 @@ public final class ContractProbe {
      */
     private static void runL2Plan(List<String> abnormal, Map<String, String> details) {
         ContractL2Policy.Mode mode;
+        String modeSource;
         try {
-            // 系统属性优先（可运行期 panic），否则读 config 文件（重启生效）。
-            String raw = System.getProperty(ContractL2Policy.PROP_MODE);
+            // policy.state 优先；运行时未启动时才用系统属性/agent 配置回退。
+            String raw = null;
+            modeSource = "policy.state";
+            cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime runtime =
+                    cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get();
+            if (runtime != null && runtime.snapshot() != null) {
+                raw = runtime.snapshot().value("contractl2");
+            }
             if (raw == null || raw.isBlank()) {
+                modeSource = "property";
+                raw = System.getProperty(ContractL2Policy.PROP_MODE);
+            }
+            if (raw == null || raw.isBlank()) {
+                modeSource = "agent-config";
                 raw = AgentConfig.get(ContractL2Policy.PROP_MODE);
             }
             mode = ContractL2Policy.parseMode(raw);
         } catch (Throwable t) {
             mode = ContractL2Policy.DEFAULT_MODE;
+            modeSource = "default";
         }
+        ModLog.log(ModLog.DEFENSE, "contract.l2 mode=" + mode.name().toLowerCase(java.util.Locale.ROOT)
+                + " source=" + modeSource);
         boolean panic = mode == ContractL2Policy.Mode.OFF;
         for (String itemId : abnormal) {
             ContractProbePolicy.Item item = ContractProbePolicy.item(itemId);

@@ -31,6 +31,13 @@ public final class PolicyCatalog {
     /** 默认姿态：只记录，不主动清除。 */
     public static final String DEFAULT_MODE = "coexist";
 
+    /**
+     * 独立拦截基线：这三项默认必须拦截，且不属于任何 mode 映射。
+     * 模式预设不得把它们降回 audit/report；只有显式 override 才能降低。
+     */
+    public static final Set<String> BASELINE_IDS =
+            Set.of("attachguard", "jvmtilock.mode", "injectguard");
+
     /** 分组标题（顺序即 UI 分组顺序）。 */
     private static final Map<String, String> GROUP_TITLES = new LinkedHashMap<>();
 
@@ -60,20 +67,21 @@ public final class PolicyCatalog {
 
         defs.add(new PolicySwitch("policy.mode", "policy", MODES, DEFAULT_MODE,
                 PolicySwitch.Apply.HOT,
-                "总档位：coexist 只记录；defend 武装拦截；purge 主动清除点名目标（只对本次进程生效）。",
+                "总档位：coexist 保守清除；defend 武装拦截；purge 主动清除点名目标（只对本次进程生效）。"
+                        + "独立基线 attachguard=block / jvmtilock.mode=error / injectguard=deny 不随 mode 降级。",
                 Set.of()));
 
         defs.add(new PolicySwitch("attachguard", "entry",
-                List.of("off", "audit", "log", "block"), "audit",
+                List.of("off", "audit", "log", "block"), "block",
                 PolicySwitch.Apply.RESTART,
-                "拦截运行期 java agent 附加（-javaagent/-agentpath 在启动期，不受此开关管理）。",
-                Set.of("block")));
+                "拦截运行期 java agent 附加（独立基线，不随 mode 降级；启动期 -javaagent/-agentpath 不受此开关管理）。",
+                Set.of()));
 
         defs.add(new PolicySwitch("exitblock", "entry",
-                List.of("off", "scan", "log", "block"), "log",
+                List.of("off", "log", "block"), "log",
                 PolicySwitch.Apply.RESTART,
-                "改写 System.exit/Runtime.halt 调用点；transformer 只在启动期注册，改档需重启。",
-                Set.of("block")));
+                "改写 System.exit/Runtime.halt 调用点；transformer 只在启动期注册，改档需重启；默认 log，旧 scan 兼容为 log；block 仅显式 override。",
+                Set.of()));
 
         defs.add(new PolicySwitch("pluginguard", "entry",
                 List.of("off", "report", "neutralize"), "report",
@@ -102,9 +110,9 @@ public final class PolicyCatalog {
                 Set.of("hollow")));
 
         defs.add(new PolicySwitch("deathtrap.yield", "deathtrap",
-                List.of("on", "off"), "on",
+                List.of("on", "off"), "off",
                 PolicySwitch.Apply.HOT,
-                "是否礼让原生死亡屏（on=只在判定命中时接管）。",
+                "礼让死亡屏（on=关闭满 N 次后改提示屏；off=永不停止关闭，默认）。",
                 Set.of()));
 
         defs.add(new PolicySwitch("contractl2", "contract",
@@ -151,10 +159,10 @@ public final class PolicyCatalog {
                         + "off 只关闭键盘入口，已显示的屏仍可用 closeall 清理。",
                 Set.of()));
         defs.add(new PolicySwitch("jvmtilock.mode", "selfguard",
-                List.of("off", "report", "silent", "error"), "report",
+                List.of("off", "report", "silent", "error"), "error",
                 PolicySwitch.Apply.RESTART,
-                "JVMTI 全锁：未豁免调用方对会改变“类→字节”语义的槽位调用被记录/拒绝；"
-                        + "report 只记录，silent/error 返回错误；需要重启装载锁。",
+                "JVMTI 全锁：独立基线，不随 mode 降级；默认 error 拒绝未豁免调用并记录，"
+                        + "report 只记录，silent 静默拒绝，off 不装锁；需要重启装载锁。",
                 Set.of()));
         defs.add(new PolicySwitch("serviceGuard", "seats",
                 List.of("report", "enforce"), "report",
@@ -174,10 +182,10 @@ public final class PolicyCatalog {
                         + "平台原方法逐字节不动。",
                 Set.of("enforce")));
         defs.add(new PolicySwitch("injectguard", "isolation",
-                List.of("report", "deny"), "report",
+                List.of("report", "deny"), "deny",
                 PolicySwitch.Apply.HOT,
-                "注入 API 守卫：覆盖 Instrumentation/attach/GetEnv 等入口；未知模块 fail-open。",
-                Set.of("deny")));
+                "注入 API 守卫：独立基线，不随 mode 降级；默认 deny 拒绝已识别外来模块，未知模块 fail-open。",
+                Set.of()));
         defs.add(new PolicySwitch("fieldguard", "isolation",
                 List.of("report", "enforce"), "report",
                 PolicySwitch.Apply.HOT,
@@ -222,16 +230,14 @@ public final class PolicyCatalog {
             // 每个档位都显式覆盖所有非 mode 开关：新增开关不会在档位映射里“漏项”。
             Map<String, String> values = new LinkedHashMap<>();
             for (PolicySwitch item : SWITCHES) {
-                if ("policy.mode".equals(item.id())) {
+                if ("policy.mode".equals(item.id()) || BASELINE_IDS.contains(item.id())) {
                     continue;
                 }
                 values.put(item.id(), item.defaultValue());
             }
             if ("defend".equals(mode)) {
-                values.put("attachguard", "block");
                 values.put("exitblock", "block");
             } else if ("purge".equals(mode)) {
-                values.put("attachguard", "block");
                 values.put("exitblock", "block");
                 values.put("pluginguard", "neutralize");
                 values.put("seatguard", "strip-foreign");
@@ -260,25 +266,22 @@ public final class PolicyCatalog {
                 "off", "做什么：不装 hook，完全不管运行期 agent。"
                         + "什么时候用：与其它 agent 冲突、或明确放弃这层防护。"
                         + "代价：运行期 attach 完全不可见，等于放弃这层防护。",
-                "audit", "做什么：装 hook，只记录谁在 attach，全部放行（默认）。"
-                        + "什么时候用：先观察再决定是否升级。"
+                "audit", "做什么：装 hook，只记录谁在 attach，全部放行（显式 override 才用）。"
+                        + "什么时候用：排查合法 agent 或临时降级。"
                         + "代价：没有拦截能力，只多一份日志。",
-                "log", "做什么：识别外来来源并记录，但仍然放行；比 audit 多一个“会不会拦”的判断结果。"
+                "log", "做什么：识别外来来源并记录，但仍然放行；显式 override 才用。"
                         + "什么时候用：准备升级 block 前，先确认误伤范围。"
                         + "代价：仍然不阻止注入，日志量更大。",
-                "block", "做什么：未登记来源直接拒绝（需要重启生效）。"
-                        + "什么时候用：已建立 trust.jsonl 白名单、确认合法 agent 后。"
-                        + "代价：误伤时该 agent 会被拒；把它的 jar 写进 trust.jsonl 才能放行。"));
+                "block", "做什么：未登记来源直接拒绝（默认基线，不随 mode 降级，需要重启生效）。"
+                        + "什么时候用：默认姿态；合法 agent 写进 trust.jsonl 或携带 sskey。"
+                        + "代价：误伤时该 agent 会被拒；自检真正失败才降级 audit 并记日志。"));
         valueDocs.put("exitblock", Map.of(
                 "off", "做什么：不扫描、不改写任何退出调用点。"
                         + "什么时候用：排查兼容性问题、或明确不需要这层防护。"
                         + "代价：对手可随时用 System.exit/Runtime.halt 结束进程。",
-                "scan", "做什么：只读扫描，记录谁含 exit/halt 调用点，一个字节都不改。"
-                        + "什么时候用：首次部署、先确认影响面。"
-                        + "代价：不提供任何实际拦截。",
-                "log", "做什么：把调用点改写到桥接，记录后照常执行原退出。"
+                "log", "做什么：把调用点改写到桥接，记录后照常执行原退出（默认）。"
                         + "什么时候用：需要证据、又不想改变退出行为。"
-                        + "代价：字节已被改写，可能与其它 transformer 冲突。",
+                        + "代价：字节已被改写，可能与其它 transformer 冲突。旧值 scan 兼容为 log。",
                 "block", "做什么：改写调用点；关窗/退出路径接管关停，其它路径记录 WARN 后不执行。"
                         + "什么时候用：确认对手用退出调用打你、且接受接管关停。"
                         + "代价：可能阻止合法模组的退出流程；需要重启生效。"));
@@ -323,12 +326,12 @@ public final class PolicyCatalog {
                         + "什么时候用：确认是恶意死亡陷阱、且接受方法被掏空。"
                         + "代价：会连带废掉该类所属模组的全部功能，只对本次进程生效。"));
         valueDocs.put("deathtrap.yield", Map.of(
-                "on", "做什么：只在判定命中时接管，否则礼让原生死亡屏（默认）。"
-                        + "什么时候用：绝大多数情况，保留原版体验。"
-                        + "代价：判定不命中时不会接管。",
-                "off", "做什么：不礼让原生死亡屏，按我方策略处理。"
-                        + "什么时候用：原生死亡屏被对手劫持、需要强制接管。"
-                        + "代价：可能改变正常死亡体验。"));
+                "on", "做什么：关闭满 N 次后改显示我方提示屏（旧礼让语义，显式 override 才用）。"
+                        + "什么时候用：需要回滚到旧提示屏行为。"
+                        + "代价：可能停止与对方抢屏。",
+                "off", "做什么：永不停止关闭假死亡屏，只保留 ≤1 次/秒限频（默认）。"
+                        + "什么时候用：默认姿态。"
+                        + "代价：持续消耗，不过度改变正常死亡体验。"));
         valueDocs.put("contractl2", Map.of(
                 "off", "做什么：不做共享契约 L2 写回。"
                         + "什么时候用：排查契约冲突。"
@@ -398,14 +401,14 @@ public final class PolicyCatalog {
                 "off", "做什么：不锁 JVMTI 槽位。"
                         + "什么时候用：与其它 JVMTI agent 联调、确认冲突时。"
                         + "代价：对手可直接改类字节，完全不可见。",
-                "report", "做什么：锁全表但只记录未豁免调用，仍返回成功（默认）。"
+                "report", "做什么：锁全表但只记录未豁免调用，仍返回成功（显式 override 才用）。"
                         + "什么时候用：先观察谁在用 JVMTI。"
                         + "代价：只留证据，不阻止。",
-                "silent", "做什么：未豁免调用返回错误但不记日志。"
+                "silent", "做什么：未豁免调用返回错误但不记日志（显式 override 才用）。"
                         + "什么时候用：日志噪声不可接受、且已确认误伤范围。"
                         + "代价：排障时缺少证据。",
-                "error", "做什么：未豁免调用返回错误并记 jvmtilock.deny。"
-                        + "什么时候用：确认要阻止其它 JVMTI 使用者。"
+                "error", "做什么：未豁免调用返回错误并记 jvmtilock.deny（默认基线，不随 mode 降级）。"
+                        + "什么时候用：默认姿态。"
                         + "代价：会影响其它合法 agent；豁免只保我们自己。"));
         valueDocs.put("serviceGuard", Map.of(
                 "report", "做什么：每 5s 检查 ITS/LPS 服务表，只报告未授权条目（默认）。"
@@ -430,11 +433,11 @@ public final class PolicyCatalog {
                         + "什么时候用：确认对手用 Mixin。"
                         + "代价：只对本次进程生效；对手可重注入。"));
         valueDocs.put("injectguard", Map.of(
-                "report", "做什么：记录对 Instrumentation/attach/GetEnv 等注入入口的调用（默认）。"
+                "report", "做什么：记录对 Instrumentation/attach/GetEnv 等注入入口的调用（显式 override 才用）。"
                         + "什么时候用：先建立调用者清单。"
-                + "代价：不阻止注入。",
-                "deny", "做什么：拒绝未授权模块的注入调用；未知模块 fail-open 并记 injectguard.unknown。"
-                        + "什么时候用：确认注入面。"
+                        + "代价：不阻止注入。",
+                "deny", "做什么：拒绝已识别外来模块的注入调用；未知模块 fail-open 并记 injectguard.unknown（默认基线，不随 mode 降级）。"
+                        + "什么时候用：默认姿态。"
                         + "代价：可能拒绝合法工具。"));
         valueDocs.put("fieldguard", Map.of(
                 "report", "做什么：统计未授权 jar 对 IEventBus/RemovalReason 等字段的写入（默认）。"
@@ -520,22 +523,23 @@ public final class PolicyCatalog {
 
         Map<String, List<String>> modeDocs = new LinkedHashMap<>();
         modeDocs.put("coexist", List.of(
-                "做什么：只记录，不主动清除；主动清除档会被强制回落。",
-                "会改哪些开关：全部走代码默认——attachguard=audit、exitblock=log、"
-                        + "pluginguard=report、seatguard=readd-own、selfguard=report。",
-                "适用场景：首次部署、还没确认对手、或只想先看日志。",
+                "做什么：不做主动清除；主动清除档会被强制回落。",
+                "会改哪些开关：exitblock=log、pluginguard=report、seatguard=readd-own、selfguard=report；"
+                        + "独立基线 attachguard=block、jvmtilock.mode=error、injectguard=deny 不随 mode 变化。",
+                "适用场景：首次部署、尚未点名清除目标。",
                 "代价：被摘席位/被改写字节时不会自动抢回，只留证据。"));
         modeDocs.put("defend", List.of(
-                "做什么：武装拦截，不主动清除目标。",
-                "会改哪些开关：attachguard=block、exitblock=block；"
-                        + "pluginguard 仍 report、selfguard 仍 report、seatguard 仍 readd-own。",
-                "适用场景：确认存在运行期注入/退出调用，但还不想清除目标。",
-                "代价：可能误伤合法的 java agent 或模组退出路径；restart 项需重启。"));
+                "做什么：武装拦截退出调用，不主动清除目标。",
+                "会改哪些开关：exitblock=block；pluginguard 仍 report、selfguard 仍 report、seatguard 仍 readd-own；"
+                        + "独立基线保持 attachguard=block、jvmtilock.mode=error、injectguard=deny。",
+                "适用场景：确认存在退出调用、但还不想清除目标。",
+                "代价：可能误伤合法的模组退出路径；restart 项需重启。"));
         modeDocs.put("purge", List.of(
                 "做什么：按 pluginguardTargets 点名清除，并武装拦截。",
                 "会改哪些开关：pluginguard=neutralize、seatguard=strip-foreign、"
                         + "deathtrap.counter=hollow、contractl2=block、s3=enforce、"
-                        + "attachguard/exitblock=block；selfguard 仍 report。",
+                        + "exitblock=block；selfguard 仍 report；独立基线保持 attachguard=block、"
+                        + "jvmtilock.mode=error、injectguard=deny。",
                 "适用场景：已定位对手 jar/SHA，并接受消耗战。",
                 "代价：会顶掉目标全部功能；只对本次进程生效；targets 为空时拒绝保存。"));
         MODE_DOCS = Collections.unmodifiableMap(modeDocs);
@@ -551,6 +555,11 @@ public final class PolicyCatalog {
 
     public static PolicySwitch get(String id) {
         return id == null ? null : BY_ID.get(id);
+    }
+
+    /** 是否为独立拦截基线（不参与 mode 映射，默认不可被模式降级）。 */
+    public static boolean isBaseline(String id) {
+        return id != null && BASELINE_IDS.contains(id);
     }
 
     public static Set<String> ids() {
@@ -646,23 +655,24 @@ public final class PolicyCatalog {
     public static List<String> assertDefaults() {
         Map<String, String> expected = new LinkedHashMap<>();
         expected.put("policy.mode", "coexist");
-        expected.put("attachguard", "audit");
+        expected.put("attachguard", "block");
         expected.put("exitblock", "log");
         expected.put("pluginguard", "report");
         expected.put("pluginguard.tier", "1");
         expected.put("seatguard", "readd-own");
         expected.put("selfguard", "report");
         expected.put("deathtrap.counter", "report");
+        expected.put("deathtrap.yield", "off");
         expected.put("deathtrap.closeall", "off");
         expected.put("contractl2", "dryrun");
         expected.put("s3", "dryrun");
         expected.put("dispatch", "off");
         expected.put("learn", "auto");
-        expected.put("jvmtilock.mode", "report");
+        expected.put("jvmtilock.mode", "error");
         expected.put("serviceGuard", "report");
         expected.put("eventgate", "report");
         expected.put("mixinguard", "report");
-        expected.put("injectguard", "report");
+        expected.put("injectguard", "deny");
         expected.put("fieldguard", "report");
         expected.put("libguard", "report");
         expected.put("threadguard", "off");
@@ -676,6 +686,15 @@ public final class PolicyCatalog {
             } else if (!entry.getValue().equals(item.defaultValue())) {
                 problems.add(entry.getKey() + ": expected=" + entry.getValue()
                         + " actual=" + item.defaultValue());
+            }
+        }
+        // 独立基线不得出现在任何 mode 映射中，也不得被 mode 预设降级。
+        for (String mode : MODES) {
+            Map<String, String> map = modeMap(mode);
+            for (String id : BASELINE_IDS) {
+                if (map.containsKey(id)) {
+                    problems.add(id + ": baseline-in-mode:" + mode);
+                }
             }
         }
         return List.copyOf(problems);

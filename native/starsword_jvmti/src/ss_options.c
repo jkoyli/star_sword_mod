@@ -7,6 +7,7 @@
  *  - 不在这里打日志：此时日志还没初始化，解析结果（unknown/duplicate）留给 ss_agent.c 统一输出。
  */
 #include "ss_options.h"
+#include "ss_policy.h"
 #include "ss_util.h"
 
 #include <string.h>
@@ -96,6 +97,7 @@ enum ss_opt_key {
     SS_KEY_CTRL,
     SS_KEY_CTRLMS,
     SS_KEY_CTRLBUDGET,
+    SS_KEY_JVMTILOCK,
     SS_KEY_COUNT
 };
 
@@ -122,7 +124,7 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "deathtrapremoved", "deathtrapmousefield", "deathtrapmousedesc", "deathtrapgrab",
     "deathtrapthread",
     "deathtrapstatus", "deathtrapcallback",
-    "ctrl", "ctrlms", "ctrlbudget"
+    "ctrl", "ctrlms", "ctrlbudget", "jvmtilock"
 };
 
 /* 把 raw 值两侧的成对双引号去掉（agent options 不是 shell 命令行，但 attach 器可能带引号） */
@@ -281,7 +283,7 @@ void ss_options_defaults(ss_options *opts)
      * 绝不默认 block——"默认拒绝"会在用户不知情时锁死自己的 reclaim 路径。
      * sskey/sskeyfile 是豁免凭据（与 attachguard.trust 路径 OR）；解析后由 native 判定。
      */
-    opts->attachguard = SS_ATTACHGUARD_AUDIT;
+    opts->attachguard = SS_ATTACHGUARD_BLOCK;
     opts->attachguard_wait_ms = SS_ATTACHGUARD_WAIT_DEFAULT_MS;
     opts->attachguard_key[0] = '\0';
     opts->attachguard_key_file[0] = '\0';
@@ -815,6 +817,10 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
                                    SS_FIELDWATCH_MIN_MS, SS_FIELDWATCH_MAX_MS);
             opts->fieldwatch_ms = fwm;
         }
+        break;
+    case SS_KEY_JVMTILOCK:
+        /* premain 启动参数显式给出的 restart 档位；policy.state 写出后覆盖它。 */
+        ss_policy_seed("jvmtilock.mode", value);
         break;
     case SS_KEY_ATTACHGUARD:
         /* off|audit|log|block（大小写不敏感）；未知值保持默认 audit 并计入 truncated（不猜） */

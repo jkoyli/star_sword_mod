@@ -36,6 +36,9 @@ public final class FakeDeathScreenGuard {
 
     private static volatile DeathTrapPolicy.FakeScreenGate GATE = new DeathTrapPolicy.FakeScreenGate();
     private static volatile DeathTrapCounter.Budget BUDGET = new DeathTrapCounter.Budget();
+    private static volatile int gateYield = -1;
+    private static volatile int gateNotice = -1;
+    private static volatile int gateInterval = -1;
 
     private static long lastReportMs;
     private static int lastReportedFake = -1;
@@ -55,6 +58,23 @@ public final class FakeDeathScreenGuard {
     private static long lastCloseAllLogMs;
     private static String closeAllLastClass = "";
 
+    /** policy.state 热更新 yield/notice/interval 后重建门，避免静态 GATE 沿用旧参数。 */
+    private static void syncGateFromPolicy() {
+        int yield = DeathTrapPolicy.yieldEnabled() ? 1 : 0;
+        int notice = DeathTrapPolicy.noticeAfter();
+        int interval = DeathTrapPolicy.closeIntervalMs();
+        if (yield == gateYield && notice == gateNotice && interval == gateInterval) {
+            return;
+        }
+        gateYield = yield;
+        gateNotice = notice;
+        gateInterval = interval;
+        GATE = new DeathTrapPolicy.FakeScreenGate(interval, notice);
+        ModLog.defense("deathtrap.yield.reload yield=" + (yield == 1 ? "on" : "off")
+                + " noticeAfter=" + notice + " intervalMs=" + interval
+                + " source=policy.state", null, "");
+    }
+
     /** 客户端 tick END 调用：负责“关屏”（永不因次数停手）。 */
     public static void tick(Minecraft mc) {
         if (mc == null) {
@@ -69,6 +89,7 @@ public final class FakeDeathScreenGuard {
         if (!DeathTrapPolicy.enabled()) {
             return;
         }
+        syncGateFromPolicy();
         ClientTitleMemory.remember(mc);
         LocalPlayer player = mc.player;
         if (player == null) {

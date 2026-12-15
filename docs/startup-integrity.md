@@ -59,7 +59,7 @@
 启动完整性: 洁净（unknownAtSnapshot=0, manifest=done jars=13）
 s3: mode=dryrun dryrun windows=0 max=2/h window=60s（默认 dryrun：只记录"将会隔离谁"，零补丁；enforce 需显式开启）
 闭环指标: s3.isolation=0 s3.readd=0 s3.restore=0 s3.flapping=0 s3.effective=0 l2.rollback=0 l2.effective=0 reclaim.call=0（进程内计数器；不解析日志文件）
-attachguard: audit（...）; covers=java-agent + native getprocaddr(Agent_OnAttach); native-direct-call-not-covered; trusted=0
+attachguard: block（...）; covers=java-agent + native getprocaddr(Agent_OnAttach); native-direct-call-not-covered; trusted=0
 ```
 
 不洁净时：

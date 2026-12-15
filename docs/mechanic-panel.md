@@ -57,7 +57,7 @@
 | ① 自动探测 | 找「有 `HMCL*.exe` 且有 `.hmcl\`」的目录作 HMCL 根；再读 `.hmcl\config\game-directories.json` 得到它管理的游戏目录（相对路径按 HMCL 根展开） | 只读 |
 | ② 列实例 | 扫每个游戏目录的 `versions\*`，按「有 `mods\` / `.hmcl\` / `<名字>.json`」识别实例，并显示 MC 版本、mod 数、已装的星辉剑版本 | 只读 |
 | ③ 选实例 | 默认选**已装星辉剑**的那个（本机是 `1.20.1-Forge`，27 个 mod） | — |
-| ④ 保存配置 | 写 `<实例目录>\config\star_sword_mod_1785589476_mechanics.json` | 与 mod 默认读取路径**完全一致**，所以不需要任何 `-D` |
+| ④ 保存配置 | 写 `<实际 gameDir>\config\star_sword_mod_1785589476_mechanics.json`；HMCL 版本隔离开启时 gameDir=实例目录，未隔离时 gameDir=HMCL 游戏根目录 | 与 mod 默认读取路径**完全一致**，所以不需要任何 `-D`；编辑器界面同时显示实例目录与实际 gameDir |
 | ⑤ 装到实例 | 把 `build/libs/star_sword_mod-*.jar` 复制进 `<实例>\mods\`，旧 jar 移到 `mods\.star-sword-backup\` | 实例 mods |
 | ⑥ 保存并启动 | 打开 HMCL（不传参数） | 由你在 HMCL 里点一次启动 |
 

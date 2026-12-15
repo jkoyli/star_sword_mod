@@ -97,18 +97,7 @@ public final class ExitBlockTransformer implements ClassFileTransformer {
             if (!scope.shouldTransform(binaryName, loader, module, protectionDomain)) {
                 return null;
             }
-            // scan 档：只读。记录"含 exit/halt 调用点"的类名与位置，**不写任何字节**，
-            // 连桥接都不需要（所以放在 bridgeVisible 之前）。
-            if (mode == ExitBlock.Mode.SCAN) {
-                List<String> found = scanSites(classfileBuffer, loader);
-                if (!found.isEmpty()) {
-                    ExitBlock.noteScan(binaryName, found.size());
-                    AgentLog.infoAlways("exitblock.scan class=" + binaryName
-                            + " sites=" + found.size() + " detail=" + String.join(",", found)
-                            + " (只读档：未写任何字节)");
-                }
-                return null;
-            }
+            // scan 档已删除；log/block 都走下面的改写路径。
             if (!bridgeVisible(loader)) {
                 AgentLog.warn("exitblock skip " + binaryName
                         + ": bridge " + ExitBlock.BRIDGE_CLASS + " not visible from this loader");

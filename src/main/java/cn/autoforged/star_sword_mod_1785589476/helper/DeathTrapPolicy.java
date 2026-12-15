@@ -78,7 +78,10 @@ public final class DeathTrapPolicy {
      * <p>保留 {@code on} 只用于回滚到旧行为（运维显式设置时）。
      */
     public static boolean yieldEnabled() {
-        String raw = System.getProperty(PROP_YIELD, "off");
+        String raw = policyValue("deathtrap.yield");
+        if (raw == null) {
+            raw = System.getProperty(PROP_YIELD, "off");
+        }
         if (raw == null) {
             return false;
         }
@@ -88,9 +91,30 @@ public final class DeathTrapPolicy {
         };
     }
 
-    /** 反击档位，默认 {@code report}（只归因上报，不打空）。 */
+    /** 反击档位，默认 {@code report}（只归因上报，不打空）；policy.state 优先。 */
     public static DeathTrapCounter.Mode counterMode() {
-        return DeathTrapCounter.Mode.parse(System.getProperty(PROP_COUNTER, "report"));
+        String raw = policyValue("deathtrap.counter");
+        if (raw == null) {
+            raw = System.getProperty(PROP_COUNTER, "report");
+        }
+        return DeathTrapCounter.Mode.parse(raw);
+    }
+
+    /**
+     * 策略运行时可用时读当前有效值；运行时未启动/不可用返回 null，让调用方回退 -D。
+     */
+    private static String policyValue(String id) {
+        try {
+            cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime runtime =
+                    cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get();
+            if (runtime == null || runtime.snapshot() == null) {
+                return null;
+            }
+            String value = runtime.snapshot().value(id);
+            return value == null || value.isBlank() ? null : value;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     public static int closeIntervalMs() {

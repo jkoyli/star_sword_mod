@@ -29,7 +29,7 @@
   Redefine/Retransform/SetEventCallbacks/AddCapabilities/SetEventNotificationMode/
   GetBytecodes/GetConstantPool/GetClassMethods/GetClassFields/GetLoadedClasses/
   SetNativeMethodPrefix(es)/AddToBootstrapClassLoaderSearch/AddToSystemClassLoaderSearch 等。
-- 默认 `jvmtilock.mode=report`：只记 `jvmtilock.deny slot=… caller=… target=…`，不拒绝。
+- 默认 `jvmtilock.mode=error`（独立拦截基线，不随 mode 降级）：未豁免调用返回错误并记 `jvmtilock.deny slot=… caller=… target=…`；显式 override 可降为 report。
 - `silent|error` 才拒绝；我方 native env/模块/线程与平台/未知调用转发（E1–E7，未知 fail-open）。
 - **native 真实锁**：`ss_guardhooks.c` 把 47 槽函数表原子替换为 wrapper（`ss_hook.c` 负责写表与失败回滚）；`off` 不装锁，已有锁立即停用。
 - `silent|error` 才拒绝；我方 native env/模块/线程与平台/未知调用转发（E1–E7，未知 fail-open）。：`ss_guardhooks.c` 把 47 槽函数表原子替换为 wrapper（`ss_hook.c` 负责写表与失败回滚）；`off` 不装锁，已有锁立即停用。
@@ -66,7 +66,7 @@
 - 覆盖 08 文档的 10 条注入 API（QueueUserAPC/NtQueueApcThread/SetThreadContext/NtWriteVirtualMemory/NtProtectVirtualMemory/NtMapViewOfSection/RtlCreateUserThread/NtCreateThread/CreateRemoteThread/SetWinEventHook）+ `instrument.dll!Agent_OnAttach` + `jvm.dll!GetEnv`。
 - **native 真实 hook**：`ss_guardhooks.c` 为 10 条 API + `JavaVM!GetEnv` 安装 detour；Agent_OnAttach 由 attachguard 的同一钩子调用 F5 判定；`injectguard` 是 hot（200ms policy 轮询）。
 - 调用方 ∈ E1–E7 豁免；识别到的外来模块按 `report` 记录后放行 / `deny` 拒绝；未知调用方 fail-open + `injectguard.unknown`；E7 只对 mods/ 外来 Java 类/agent jar 生效。
-- 默认 `injectguard=report`（不变）。状态输出 `injectguard mode=... native=installed|not-installed`。
+- 默认 `injectguard=deny`（独立拦截基线，不随 mode 降级）；显式 override 可降为 report。状态输出 `injectguard mode=... native=installed|not-installed`。
 - 代码：`guard/InjectGuard.java` + `native/starsword_jvmti/src/ss_guardhooks.c`；离线夹具 `selftest/run-injectguard-selftest.ps1`。
 - **native 附加覆盖边界**：attachguard 通过 `GetProcAddress(...,"Agent_OnAttach")` 覆盖 native loadAgentPath/loadAgentLibrary 与 JNA 经该解析的第三方 DLL；不经过 GetProcAddress 的直接调用、启动期 `-agentpath` 不在覆盖内，状态 `covers=`/日志如实写明。
 

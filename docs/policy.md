@@ -1,6 +1,6 @@
 # 策略与开关总表（2.6.3）
 
-> 适用版本：**2.6.3**（2.6.0 引入） · 默认姿态：**coexist（只记录，不主动清除）** · 最后核对：2026-12-14
+> 适用版本：**2.6.3**（2.6.0 引入） · 默认姿态：**coexist（不做主动清除）**；独立基线固定为 `attachguard=block`、`jvmtilock.mode=error`、`injectguard=deny` · 最后核对：2026-12-15
 >
 > 本文的开关表由 `PolicyCatalog.markdownTable()` 生成；**代码里的唯一映射源**是
 > `src/main/java/cn/autoforged/star_sword_mod_1785589476/policy/PolicyCatalog.java`。
@@ -84,29 +84,33 @@ coexist 的映射值本身给的是保守的 `report`；显式 override 视为�
 
 | id | 档位取值 | 代码默认 | 生效方式 | 风险 / 说明 |
 |---|---|---|---|---|
-| `policy.mode` | coexist / defend / purge | `coexist` | hot | 总档位：coexist 只记录；defend 武装拦截；purge 主动清除点名目标（只对本次进程生效）。 |
-| `attachguard` | off / audit / log / block | `audit` | restart | 拦截运行期 java agent 附加；并覆盖 native loadAgentPath/loadAgentLibrary/JNA 对 `Agent_OnAttach` 的 `GetProcAddress` 解析（audit 记录 / block 拒绝）。启动期 -javaagent/-agentpath、以及不经过 GetProcAddress 的直接调用不在覆盖内。 |
-| `exitblock` | off / scan / log / block | `log` | restart | 改写 System.exit/Runtime.halt 调用点；transformer 只在启动期注册，改档需重启。 |
+| `policy.mode` | coexist / defend / purge | `coexist` | hot | 总档位：coexist 不做主动清除；defend 武装拦截；purge 主动清除点名目标（只对本次进程生效）。独立基线不随 mode 降级。 |
+| `attachguard` | off / audit / log / block | `block` | restart | 拦截运行期 java agent 附加；并覆盖 native loadAgentPath/loadAgentLibrary/JNA 对 `Agent_OnAttach` 的 `GetProcAddress` 解析（audit 记录 / block 拒绝）。**独立基线，默认 block，coexist/defend/purge 都不得降级**；仅显式 override 或自检真正失败才降级，后者逐条日志。启动期 -javaagent/-agentpath、以及不经过 GetProcAddress 的直接调用不在覆盖内。 |
+| `exitblock` | off / log / block | `log` | restart | 改写 System.exit/Runtime.halt 调用点；transformer 只在启动期注册，改档需重启。默认 log（开启但不 block）；block 仅显式 override；旧 `scan` 兼容为 `log` 并写 `policy.diff reason=deprecated-scan`。 |
 | `pluginguard` | off / report / neutralize | `report` | restart | 关闭 mods/*.jar 里的抢跑者服务；neutralize 必须先在 targets 点名 SHA-256。 |
 | `seatguard` | off / readd-own / strip-foreign | `readd-own` | hot | 服务席位策略：readd-own 只加回我方席位（默认，不动别人）；strip-foreign 摘外来（白名单 FML/Mixin/AT/自己），需显式 targets，是消耗战。 |
 | `selfguard` | off / report / restore | `report` | hot | 关键类被改写时只记录（report）或写回标准字节（restore）；restore 可能顶掉其他模组的合法注入。 |
 | `deathtrap.counter` | off / report / hollow | `report` | hot | 死亡陷阱计数与关屏：hollow 会把命中方法改成默认返回。 |
-| `deathtrap.yield` | on / off | `on` | hot | 是否礼让原生死亡屏（on=只在判定命中时接管）。 |
+| `deathtrap.yield` | on / off | `off` | hot | 礼让死亡屏（on=关闭满 N 次后改提示屏；off=永不停止关闭，默认）。 |
 | `contractl2` | off / dryrun / block | `dryrun` | hot | 共享契约 L2：dryrun 只写计划；block 才写回标准字节。 |
 | `s3` | off / dryrun / audit / enforce | `dryrun` | hot | S3′ 可逆隔离：enforce 会改写/隔离被判定来源的类。 |
 | `dispatch` | off / on | `off` | hot | 管理员定向处置命令面（默认关；只展示，不进普通开关 UI 的可编辑区）。 |
+| `jvmtilock.mode` | off / report / silent / error | `error` | restart | JVMTI 47 槽全锁。**独立基线，默认 error，不随 mode 降级**；仅显式 override 可降为 report/silent/off。 |
+| `injectguard` | report / deny | `deny` | hot | 注入 API 守卫。**独立基线，默认 deny，不随 mode 降级**；仅显式 override 可降为 report。未知模块 fail-open。 |
 
 ### 3.1 档位映射
 
 | 开关 | coexist | defend | purge |
 |---|---|---|---|
-| `attachguard` | audit | block | block |
+| `attachguard`（独立基线，不入映射） | block | block | block |
+| `jvmtilock.mode`（独立基线，不入映射） | error | error | error |
+| `injectguard`（独立基线，不入映射） | deny | deny | deny |
 | `exitblock` | log | block | block |
 | `pluginguard` | report | report | neutralize |
 | `seatguard` | readd-own | readd-own | strip-foreign |
 | `selfguard` | report | report | report |
 | `deathtrap.counter` | report | report | hollow |
-| `deathtrap.yield` | on | on | on |
+| `deathtrap.yield` | off | off | off |
 | `contractl2` | dryrun | dryrun | block |
 | `s3` | dryrun | dryrun | enforce |
 | `dispatch` | off | off | off |
@@ -119,22 +123,22 @@ transformer 注册时机，改文件只写盘，不改变本进程；编辑器�
 
 **coexist**
 
-- 做什么：只记录，不主动清除；主动清除档会被强制回落。
-- 会改哪些开关：全部走代码默认——attachguard=audit、exitblock=log、pluginguard=report、seatguard=readd-own、selfguard=report。
-- 适用场景：首次部署、还没确认对手、或只想先看日志。
+- 做什么：不做主动清除；主动清除档会被强制回落。
+- 会改哪些开关：exitblock=log、pluginguard=report、seatguard=readd-own、selfguard=report；独立基线 attachguard=block、jvmtilock.mode=error、injectguard=deny 不随 mode 变化。
+- 适用场景：首次部署、尚未点名清除目标。
 - 代价：被摘席位/被改写字节时不会自动抢回，只留证据。
 
 **defend**
 
-- 做什么：武装拦截，不主动清除目标。
-- 会改哪些开关：attachguard=block、exitblock=block；pluginguard 仍 report、selfguard 仍 report、seatguard 仍 readd-own。
-- 适用场景：确认存在运行期注入/退出调用，但还不想清除目标。
-- 代价：可能误伤合法的 java agent 或模组退出路径；restart 项需重启。
+- 做什么：武装拦截退出调用，不主动清除目标。
+- 会改哪些开关：exitblock=block；pluginguard 仍 report、selfguard 仍 report、seatguard 仍 readd-own；独立基线保持 attachguard=block、jvmtilock.mode=error、injectguard=deny。
+- 适用场景：确认存在退出调用、但还不想清除目标。
+- 代价：可能误伤合法的模组退出路径；restart 项需重启。
 
 **purge**
 
 - 做什么：按 pluginguardTargets 点名清除，并武装拦截。
-- 会改哪些开关：pluginguard=neutralize、seatguard=strip-foreign、deathtrap.counter=hollow、contractl2=block、s3=enforce、attachguard/exitblock=block；selfguard 仍 report。
+- 会改哪些开关：pluginguard=neutralize、seatguard=strip-foreign、deathtrap.counter=hollow、contractl2=block、s3=enforce、exitblock=block；selfguard 仍 report；独立基线保持 attachguard=block、jvmtilock.mode=error、injectguard=deny。
 - 适用场景：已定位对手 jar/SHA，并接受消耗战。
 - 代价：会顶掉目标全部功能；只对本次进程生效；targets 为空时拒绝保存。
 
@@ -146,7 +150,7 @@ transformer 注册时机，改文件只写盘，不改变本进程；编辑器�
 
 | 档位 | 说明 |
 |---|---|
-| `coexist` | 做什么：只记录，不主动清除；任何主动清除档都会被强制回落。什么时候用：首次部署、还没确认对手、或只想先看日志。代价：被摘席位/被改写字节时不会自动抢回，只留证据。 |
+| `coexist` | 做什么：不做主动清除；主动清除档会被强制回落；独立基线仍保持 attachguard=block / jvmtilock.mode=error / injectguard=deny。什么时候用：首次部署、尚未点名清除目标。代价：被摘席位/被改写字节时不会自动抢回，只留证据。 |
 | `defend` | 做什么：武装拦截（attachguard/exitblock=block），只挡不删。什么时候用：确认存在运行期注入/退出调用，但还不想清除目标。代价：可能误伤合法的 java agent 或模组退出路径。 |
 | `purge` | 做什么：按 pluginguardTargets 点名清除，主动改写/隔离目标。什么时候用：已定位对手 jar/SHA，并接受消耗战。代价：会顶掉目标全部功能；只对本次进程生效；targets 为空时拒绝保存。 |
 
@@ -157,9 +161,9 @@ transformer 注册时机，改文件只写盘，不改变本进程；编辑器�
 | 档位 | 说明 |
 |---|---|
 | `off` | 做什么：不装 hook，完全不管运行期 agent。什么时候用：与其它 agent 冲突、或明确放弃这层防护。代价：运行期 attach 完全不可见，等于放弃这层防护。 |
-| `audit` | 做什么：装 hook，只记录谁在 attach，全部放行（默认）。什么时候用：先观察再决定是否升级。代价：没有拦截能力，只多一份日志。 |
-| `log` | 做什么：识别外来来源并记录，但仍然放行；比 audit 多一个“会不会拦”的判断结果。什么时候用：准备升级 block 前，先确认误伤范围。代价：仍然不阻止注入，日志量更大。 |
-| `block` | 做什么：未登记来源直接拒绝（需要重启生效）。什么时候用：已建立 trust.jsonl 白名单、确认合法 agent 后。代价：误伤时该 agent 会被拒；把它的 jar 写进 trust.jsonl 才能放行。 |
+| `audit` | 做什么：装 hook，只记录谁在 attach，全部放行（显式 override 才用）。什么时候用：排查合法 agent 或临时降级。代价：没有拦截能力，只多一份日志。 |
+| `log` | 做什么：识别外来来源并记录，但仍然放行；显式 override 才用。什么时候用：准备升级 block 前，先确认误伤范围。代价：仍然不阻止注入，日志量更大。 |
+| `block` | 做什么：未登记来源直接拒绝（默认基线，不随 mode 降级，需要重启生效）。什么时候用：默认姿态；合法 agent 写进 trust.jsonl 或携带 sskey。代价：误伤时该 agent 会被拒；自检真正失败才降级 audit 并记日志。 |
 
 #### `exitblock`
 
@@ -168,9 +172,8 @@ transformer 注册时机，改文件只写盘，不改变本进程；编辑器�
 | 档位 | 说明 |
 |---|---|
 | `off` | 做什么：不扫描、不改写任何退出调用点。什么时候用：排查兼容性问题、或明确不需要这层防护。代价：对手可随时用 System.exit/Runtime.halt 结束进程。 |
-| `scan` | 做什么：只读扫描，记录谁含 exit/halt 调用点，一个字节都不改。什么时候用：首次部署、先确认影响面。代价：不提供任何实际拦截。 |
-| `log` | 做什么：把调用点改写到桥接，记录后照常执行原退出。什么时候用：需要证据、又不想改变退出行为。代价：字节已被改写，可能与其它 transformer 冲突。 |
-| `block` | 做什么：改写调用点；关窗/退出路径接管关停，其它路径记录 WARN 后不执行。什么时候用：确认对手用退出调用打你、且接受接管关停。代价：可能阻止合法模组的退出流程；需要重启生效。 |
+| `log` | 做什么：把调用点改写到桥接，记录后照常执行原退出（默认）。什么时候用：需要证据、又不想改变退出行为。代价：字节已被改写，可能与其它 transformer 冲突。旧值 `scan` 兼容为 `log`。 |
+| `block` | 做什么：改写调用点；关窗/退出路径接管关停，其它路径记录 WARN 后不执行（仅显式 override）。什么时候用：确认对手用退出调用打你、且接受接管关停。代价：可能阻止合法模组的退出流程；需要重启生效。 |
 
 #### `pluginguard`
 
@@ -218,8 +221,8 @@ transformer 注册时机，改文件只写盘，不改变本进程；编辑器�
 
 | 档位 | 说明 |
 |---|---|
-| `on` | 做什么：只在判定命中时接管，否则礼让原生死亡屏（默认）。什么时候用：绝大多数情况，保留原版体验。代价：判定不命中时不会接管。 |
-| `off` | 做什么：不礼让原生死亡屏，按我方策略处理。什么时候用：原生死亡屏被对手劫持、需要强制接管。代价：可能改变正常死亡体验。 |
+| `on` | 做什么：关闭满 N 次后改显示我方提示屏（旧礼让语义，显式 override 才用）。什么时候用：需要回滚到旧提示屏行为。代价：可能停止与对方抢屏。 |
+| `off` | 做什么：永不停止关闭假死亡屏，只保留 ≤1 次/秒限频（默认）。什么时候用：默认姿态。代价：持续消耗。 |
 
 #### `contractl2`
 
@@ -264,7 +267,7 @@ transformer 注册时机，改文件只写盘，不改变本进程；编辑器�
 ```
 version<TAB>1
 mode<TAB>coexist
-attachguard<TAB>audit
+attachguard<TAB>block
 ...
 order.premain<TAB>first|later
 pluginsSeen<TAB>N
@@ -279,10 +282,25 @@ source.mtime<TAB><文件的 mtime 毫秒；缺失为 0>
 若文件被误放到 `mods/config/star_sword/policy.json`，另写 `policy.source misplaced found=<误放路径>
 expected=<读取路径> action=not-read`，不会自动改读。字段回落/强制回落写
 `policy.diff id=<id> declared=<声明值> effective=<实际值> reason=<原因>`。
+旧 `exitblock=scan` 在加载时兼容为 `log`，并写
+`policy.diff id=exitblock declared=scan effective=log reason=deprecated-scan`。
+游戏目录解析顺序：`-Dstar_sword.policy.dir` → `sun.java.command` 的 `--gameDir` →
+`-Dforge.gameDir` → `user.dir`；日志 `policy.path.resolve chosen=... gameDir=... gameDir.source=...`
+用于排查编辑器写入目录与游戏读取目录不一致。
 
 `order.premain=first` 的判据：本进程有 `-agentpath`（或 agent 属性
 `star_sword.agent.entry=STARTUP_AGENTPATH`），且 native 在 `Agent_OnLoad` 而非
 `Agent_OnAttach` 里初始化。`agent status` 会显示这一行。
+
+### 4.1 restart 项与启动参数重建
+
+restart 项：`attachguard`、`exitblock`、`pluginguard`、`jvmtilock.mode`、`daemon`。
+编辑器「启动参数」页以**正确 gameDir** 生成：`-Dstar_sword.policy.dir=<gameDir>/config/star_sword`，
+并为 restart 项重建对应 `-D`；`-agentpath` 选项带 `attachguard=<mode>`、`jvmtilock=<mode>`，
+`-javaagent` 选项带 `attachguard=<mode>`、`exitblock=<mode>`。运行期 attach 场景下
+这些 restart 项改动必须重启（或重新生成参数并重启）才进入 native/agent；hot 项仍 200ms 生效。
+优先级固定为 `policy.state > -D/agent option > 代码默认`：`-D` 只在策略运行时尚未写出 state
+的早期阶段作为回退，state 写出后以 state 为准。
 
 ## 5. targets 与 trust
 
@@ -372,13 +390,14 @@ coexist 强制回落（同意模型），但恢复效果属真机未验证。
 | id | 默认 | id | 默认 |
 |---|---|---|---|
 | `policy.mode` | `coexist` | `pluginguard.tier` | `1` |
-| `learn` | `auto` | `attachguard` | `audit` |
+| `learn` | `auto` | `attachguard` | `block`（独立基线） |
 | `exitblock` | `log` | `pluginguard` | `report` |
 | `selfguard` | `report` | `seatguard` | `readd-own` |
 | `deathtrap.counter` | `report` | `deathtrap.closeall` | **`off`** |
-| `deathtrap.panic` | `on` | `jvmtilock.mode` | `report` |
+| `deathtrap.yield` | `off` | `deathtrap.panic` | `on` |
+| `deathtrap.panic` | `on` | `jvmtilock.mode` | `error`（独立基线） |
 | `serviceGuard` | `report` | `eventgate` | `report` |
-| `mixinguard` | `report` | `injectguard` | `report` |
+| `mixinguard` | `report` | `injectguard` | `deny`（独立基线） |
 | `fieldguard` | `report` | `libguard` | `report` |
 | `threadguard` | **`off`** | `daemon` | `on` |
 | `renderguard` | `report` | `contractl2` | `dryrun` |
@@ -389,8 +408,9 @@ coexist 强制回落（同意模型），但恢复效果属真机未验证。
 
 > **P4 Native Hook v1（F1/F5）**：F1 的 47 个 JVMTI 敏感槽、F5 的 10 条注入 API +
 > `jvm.dll!GetEnv` + `instrument.dll!Agent_OnAttach` 已由 native 真实 hook（`ss_guardhooks.c` +
-> `ss_hook.c` 的原子落补丁）。默认档位**不变**：`jvmtilock.mode=report`、`injectguard=report`、
-> `attachguard=audit`、`libguard=report`；没有把 block/deny 设为默认，也没有改 coexist/defend/purge 映射。
+> `ss_hook.c` 的原子落补丁）。**2026-12-15 口径**：独立基线 `jvmtilock.mode=error`、`injectguard=deny`、
+> `attachguard=block`，不随 coexist/defend/purge 降级；`libguard=report` 等全量拦截仍保持保守默认。
+> 只有显式 override 才能降低这三项，模式预设不得降级。
 > F1/F5 的豁免只认 E1–E7 与自身策略档位；**第三档白名单（`pluginguard.tier` / W1–W3 / trust）不参与
 > F1/F5 判定**，切 tier 或增删 W3 trust 不会改变 F1/F5 的安装状态、status、计数与判定结果。
 > 状态行分别写 `jvmtilock: ... native=installed|not-installed`、`injectguard ... native=installed|not-installed`，

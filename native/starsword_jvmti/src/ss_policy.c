@@ -28,6 +28,9 @@ typedef struct {
 
 static ss_policy_slot s_slots[SS_POLICY_SLOTS];
 static int s_slot_count;
+#define SS_POLICY_SEED_SLOTS 8
+static ss_policy_slot s_seeds[SS_POLICY_SEED_SLOTS];
+static int s_seed_count;
 static char s_last_raw[SS_POLICY_MAX_BYTES];
 static int s_started;
 static int s_thread_started;
@@ -81,17 +84,38 @@ static void ss_policy_put(const char *id, const char *value)
     s_slot_count++;
 }
 
+void ss_policy_seed(const char *id, const char *value)
+{
+    int i;
+
+    if (id == NULL || id[0] == '\0' || value == NULL || value[0] == '\0') {
+        return;
+    }
+    for (i = 0; i < s_seed_count; i++) {
+        if (strcmp(s_seeds[i].id, id) == 0) {
+            ss_strlcpy(s_seeds[i].value, value, sizeof(s_seeds[i].value));
+            return;
+        }
+    }
+    if (s_seed_count >= SS_POLICY_SEED_SLOTS) {
+        return;
+    }
+    ss_strlcpy(s_seeds[s_seed_count].id, id, sizeof(s_seeds[s_seed_count].id));
+    ss_strlcpy(s_seeds[s_seed_count].value, value, sizeof(s_seeds[s_seed_count].value));
+    s_seed_count++;
+}
+
 static void ss_policy_reset(void)
 {
     s_slot_count = 0;
     ss_policy_put("version", "1");
     ss_policy_put("mode", "coexist");
-    ss_policy_put("attachguard", "audit");
+    ss_policy_put("attachguard", "block");
     ss_policy_put("exitblock", "log");
     ss_policy_put("pluginguard", "report");
-    ss_policy_put("seatguard", "off");
+    ss_policy_put("seatguard", "readd-own");
     ss_policy_put("deathtrap.counter", "report");
-    ss_policy_put("deathtrap.yield", "on");
+    ss_policy_put("deathtrap.yield", "off");
     ss_policy_put("contractl2", "dryrun");
     ss_policy_put("s3", "dryrun");
     ss_policy_put("dispatch", "off");
@@ -99,11 +123,11 @@ static void ss_policy_reset(void)
     ss_policy_put("learn", "auto");
     ss_policy_put("deathtrap.closeall", "off");
     ss_policy_put("deathtrap.panic", "on");
-    ss_policy_put("jvmtilock.mode", "report");
+    ss_policy_put("jvmtilock.mode", "error");
     ss_policy_put("serviceGuard", "report");
     ss_policy_put("eventgate", "report");
     ss_policy_put("mixinguard", "report");
-    ss_policy_put("injectguard", "report");
+    ss_policy_put("injectguard", "deny");
     ss_policy_put("fieldguard", "report");
     ss_policy_put("libguard", "report");
     ss_policy_put("threadguard", "off");
@@ -112,6 +136,10 @@ static void ss_policy_reset(void)
     ss_policy_put("forced", "");
     ss_policy_put("pluginsSeen", "0");
     ss_policy_put("order.premain", s_premain_first ? "first" : "later");
+    /* 启动参数种子只填“state 尚未覆盖”的默认值；state 文件中的同键随后覆盖。 */
+    for (int i = 0; i < s_seed_count; i++) {
+        ss_policy_put(s_seeds[i].id, s_seeds[i].value);
+    }
 }
 
 /* 解析一行 key<TAB>value；返回 1=已处理，0=忽略。 */

@@ -40,7 +40,7 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 
 ## 2.6.3：假死屏闭环 / 第三档 / 拦截面 / 控制面
 
-> 默认姿态仍是 **coexist**：只记录、不主动清除。以下能力全部有开关、有计数、失败 fail-open；
+> 默认姿态仍是 **coexist**：不做主动清除；独立拦截基线 `attachguard=block`、`jvmtilock.mode=error`、`injectguard=deny` 不随 mode 降级。以下能力全部有开关、有计数、失败 fail-open；
 > 唯一不可逆是 **V1 已 hollow 的类**（只对本次进程，重启完全恢复）。
 
 - **P1 假死屏闭环**：`DeathTrapJudge` 同时支持“快速命中（DeathScreen + 权威血量>0）”与
@@ -52,7 +52,7 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
   **立即全向量拦截**（V9→V8→V4→V5→V1→V2→V3→V6→V7→V11→V10）。完整后果见
   [`docs/learn.md`](docs/learn.md) 与编辑器“第三档”页；**包括你没有主动怀疑过的模组**。
 - **P4 拦截面**：F1 JVMTI 47 槽 native 锁、F5 注入 API / Agent_OnAttach / GetEnv native hook
-  已实装（默认 `report`/`audit`，可配置）；F2 服务表、F3 事件闸门、F4 Mixin handler 抹除、
+  已实装（独立基线 `attachguard=block` / `jvmtilock.mode=error` / `injectguard=deny`，可显式 override 降级）；F2 服务表、F3 事件闸门、F4 Mixin handler 抹除、
   F6 字段/原生库/线程、F7 渲染层（不白屏）、F8 nativecmd 仍按各自文档标注的判定层/API 状态。
   三态对照见 [`docs/echoes-adopted.md`](docs/echoes-adopted.md)。
 - **P5 控制面**：native 持有 `config/star_sword/mechanic.state.tsv` 权威状态；Java 面板只做薄视图，
@@ -150,7 +150,7 @@ JVMTI 链序 = env 创建顺序，**最后说话**；`redefineClasses` 走 CFLH 
 
 ### 默认共存（coexist）
 
-默认 `mode=coexist`：**只记录，不主动清除**。coexist 下若出现主动清除档
+默认 `mode=coexist`：**不做主动清除**；独立基线仍拦截（`attachguard=block` / `jvmtilock.mode=error` / `injectguard=deny`），仅显式 override 可降级。coexist 下若出现主动清除档
 （`pluginguard=neutralize` / `seatguard=strip-foreign` / `deathtrap.counter=hollow` /
 `contractl2=block` / `s3=enforce`），运行时会强制回落到安全值并记 `policy.forced coexist`。
 要真正处置，必须显式切 `defend`/`purge` 并（对 pluginguard）点名 jar SHA-256。
@@ -357,20 +357,17 @@ powershell -ExecutionPolicy Bypass -File tools\mc-watchdog-verify.ps1 -Scenario 
 ## 关于 JVM 退出调用（exitblock）
 
 **默认档是 `log`：调用点改写成我方桥接，桥接记录后照常执行原退出**（行为不变，但字节会变）。
-`scan` 是只读档：类加载时把"含 `exit`/`halt` 调用点"的类名与位置记进日志
-（`exitblock.scan class=…`），**一个字节都不改写**，状态行显示
-`scan（只读：命中 N 类/M 个调用点，改写 0 类）`。
+`scan` 已删除，旧值兼容为 `log` 并写 `policy.diff reason=deprecated-scan`；`block` 仅显式 override。
 
-四档的区别（默认 `log`）：
+三档的区别（默认 `log`）：
 
 | 档位 | 写字节？ | 行为 |
 | --- | --- | --- |
-| `scan` | **否** | 只记录"谁含退出调用点、在哪个方法/偏移" |
 | `log`（默认） | 是 | 改写调用点到我方桥接；桥接记录后**照常执行**原退出（行为不变，但字节变了） |
-| `block` | 是 | 改写调用点；关窗/退出路径**接管关停**（保存世界→停服务器→正常退出），其它路径记录 WARN 后**不执行**原退出 |
+| `block`（显式 override） | 是 | 改写调用点；关窗/退出路径**接管关停**（保存世界→停服务器→正常退出），其它路径记录 WARN 后**不执行**原退出 |
 | `off` | 否 | panic：不注册变换器 |
 
-只有 `log` / `block` 才改字节；`scan` / `off` 不改字节。MC/Forge/JDK 自己的退出路径一个字节都不改。
+只有 `log` / `block` 才改字节；`off` 不改字节。MC/Forge/JDK 自己的退出路径一个字节都不改。
 被处理的是**启动 classpath 之外**的模组类；我方包与 `exitblock.allow=` 显式列出的测试夹具豁免。
 
 发现误伤怎么办（三步）：
@@ -378,8 +375,8 @@ powershell -ExecutionPolicy Bypass -File tools\mc-watchdog-verify.ps1 -Scenario 
 1. 先看现场：`grep exitblock logs/starsword-agent.log`（或服务器日志里的
    `[ss-agent] exitblock.*`）与 `/starsword agent status` 的 `exitblock:` 行，
    确认是哪个类/方法触发的。
-2. 把档位降回 `scan`（只读、零改写）或 `off`（完全不动）：
-   `-javaagent:<agent.jar>=...,exitblock=scan`，或 panic 一行
+2. 把档位降回 `off`（完全不动）或显式 `log`：
+   `-javaagent:<agent.jar>=...,exitblock=log`，或 panic 一行
    `-Dstar_sword.exitblock=off`；已改写的类会在下一次命中时立即放行，不需要重启也可以恢复行为
    （若走 `policy.json` 切档，`exitblock` 是 restart 项，需重启生效）。
 3. 记录模组名 + 日志行反馈；需要长期豁免时把它的包前缀加进 `exitblock.allow=`。
@@ -403,8 +400,8 @@ powershell -ExecutionPolicy Bypass -File tools\mc-watchdog-verify.ps1 -Scenario 
 
 ## 关于运行期附加守卫（attachguard）
 
-**默认档是 `audit`：只审计，不拒绝。** native 在 `instrument.dll!Agent_OnAttach` 和
-`GetProcAddress(..., "Agent_OnAttach")` 两个入口做 inline hook；`block` 必须显式开启，绝不能默认拒绝。
+**默认档是 `block`（独立拦截基线，不随 mode 降级）：未登记来源拒绝。** native 在 `instrument.dll!Agent_OnAttach` 和
+`GetProcAddress(..., "Agent_OnAttach")` 两个入口做 inline hook；只有显式 override 或自检真正失败才降级 audit（降级逐条日志）。
 
 状态行（`/starsword agent status`）原样输出：
 
@@ -422,7 +419,8 @@ attachguard: block requested -> audit degraded(ready-timeout); covers=java-agent
 
 | 档位 | 行为 |
 | --- | --- |
-| `audit`（默认） | 装 hook、记录每次 attach，**永远放行** |
+| `block`（默认基线） | 未登记来源拒绝；自检失败才降级 audit 并记日志 |
+| `audit`（显式 override） | 装 hook、记录每次 attach，**永远放行** |
 | `log` | 识别并记录，未豁免的也放行（`attachguard.pass reason=untrusted(dryrun)`） |
 | `block` | 未豁免（`sskey` 与 trust 路径都未命中）→ 返回非 0，attach 侧看到真实失败；`attachguard.blocked` |
 | `off` | panic：不装 hook（`-Dstar_sword.attachguard=off` 一行生效） |
@@ -462,7 +460,7 @@ TSV 缺失/为空/读失败 ⇒ trust 不可用，只剩 `sskey`；**绝不因�
 2. **粘贴**：把候选行原样追加到 `config/star_sword/trust.jsonl`（人工复核；工具**不自动信任**）。
 3. **重启**：trust TSV 在武装时读一次。
 
-> 我们不会因为误伤而放宽默认：默认仍是 `audit`；要严格就显式开 `block`，代价就是上面三步。
+> 默认就是 `block`（独立拦截基线）；只有显式 override 才能降为 `audit`/`log`，代价就是上面三步。
 > **不引入 `attachguard.blockack`**（已否决）：不做"先拒绝、再二次确认转正"的门；`block`
 > 就是拒绝，豁免只有 `sskey` 与 `trust.jsonl` 两个来源。
 
@@ -494,7 +492,7 @@ TSV 缺失/为空/读失败 ⇒ trust 不可用，只剩 `sskey`；**绝不因�
   **Java agent jar**（`loadAgent` / 运行期 `-javaagent`），以及经 `GetProcAddress` 解析的
   native `Agent_OnAttach`。
 - **attachguard 本身挡不了进程注入**：`WriteProcessMemory` + `CreateRemoteThread` / APC / 映射注入
-  完全不经过这个入口。注入 API 是另一层能力（P4 F5，native hook 已实装，默认 report/audit 保守；
+  完全不经过这个入口。注入 API 是另一层能力（P4 F5，native hook 已实装，默认 `injectguard=deny` / `attachguard=block` 独立基线；
   10 条注入 API + GetEnv + Agent_OnAttach），不要把它算作 attachguard 的覆盖范围。
 - **运行期 native 库附加**：经 `GetProcAddress` 的路径已覆盖；直接调用目标 DLL 的
   `Agent_OnAttach` 或启动期 `-agentpath` 仍不在覆盖范围（`native-direct-call-not-covered`）。
@@ -502,7 +500,7 @@ TSV 缺失/为空/读失败 ⇒ trust 不可用，只剩 `sskey`；**绝不因�
   它只用来**防止我方自己的 helper / reclaim 被自己的守卫误伤**，不防人类 attacker。
 - **block 的兼容性代价**：其它模组如果在运行期 `loadAgent` 自己的 agent jar，会被 block
   拒绝（实测 third-party `fe_agent*.jar` 被拒会导致该模组 compat 初始化失败）。开 block
-  前必须把这些 jar 的路径加入 `trust.jsonl`，或保持 `audit`/`log`。
+  前必须把这些 jar 的路径加入 `trust.jsonl`，或显式 override 为 `audit`/`log`。
 
 发现误伤（比如某模组自己的 attach 被拒/被记）：先看 `attachguard.audit` 行的
 `options=`、`trust=` 与 `attachguard.blocked`；把 `attachguard=off` 写进配置或加

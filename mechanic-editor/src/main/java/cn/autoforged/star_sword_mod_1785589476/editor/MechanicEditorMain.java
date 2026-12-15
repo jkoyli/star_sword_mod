@@ -215,8 +215,10 @@ public final class MechanicEditorMain {
             return;
         }
         System.out.println("[selftest] 默认实例 = " + best.name + "  (" + best.dir + ")");
-        System.out.println("[selftest] 配置文件 = " + SettingsFile.forGameDir(best.dir));
-        System.out.println("[selftest] 状态文件 = " + GameStateReader.resolve(SettingsFile.forGameDir(best.dir)));
+        System.out.println("[selftest] 实例目录 = " + best.dir);
+        System.out.println("[selftest] 实际 gameDir = " + best.launchGameDir);
+        System.out.println("[selftest] 配置文件 = " + SettingsFile.forGameDir(best.launchGameDir));
+        System.out.println("[selftest] 状态文件 = " + GameStateReader.resolve(SettingsFile.forGameDir(best.launchGameDir)));
         System.out.println("[selftest] 已装 mod = " + best.installedStarSword);
         System.out.println("[selftest] 游戏目录候选 = " + bestDir);
     }

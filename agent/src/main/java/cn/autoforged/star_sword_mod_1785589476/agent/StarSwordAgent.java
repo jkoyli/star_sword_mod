@@ -52,7 +52,7 @@ import java.util.Set;
  *   reclaimmax=<n>            max number of tail-environment reclaim attempts per process
  *                             (default 3; 0 = never reclaim)
  *   exitblock=off|scan|log|block   JVM exit-call neutralisation for third-party mod classes
- *                             (default scan: read-only, records classes+sites, writes no bytes;
+ *                             (default log: records and rewrites; block neutralises;
  *                             log: rewrite + record then run the original exit; block: record
  *                             and suppress; off: panic, no transformer)
  *   exitblock.allow=<prefix>  extra exempt package prefixes (test fixtures only)
@@ -260,7 +260,7 @@ public final class StarSwordAgent {
             warnLegacyAttachGuardAllow(options);
             attachGuardTrust(trust);
             AttachGuard.Mode requested = AttachGuard.parseMode(options.getOrDefault(
-                    "attachguard", System.getProperty(AttachGuard.PROP_MODE, "audit")));
+                    "attachguard", System.getProperty(AttachGuard.PROP_MODE, "block")));
             System.setProperty(AttachGuard.PROP_MODE, AttachGuard.modeName(requested));
 
             // 1) 凭据：reclaim 环境不重新生成 key；但**总是**把 key 落到文件，native 用
@@ -549,15 +549,17 @@ public final class StarSwordAgent {
             return;
         }
 
-        // ⑩ attachguard：默认 audit（只审计不拒绝）。这里只发布档位 + 生成本进程的 sskey；
+        // ⑩ attachguard：默认 block（独立拦截基线）。这里只发布档位 + 生成本进程的 sskey；
         // 真正的 inline hook 在 native（instrument.dll!Agent_OnAttach）。Phase A 的 native
         // 会把 log/block 降级成 audit，并在日志/状态文件里明说，不假装已封堵。
         initAttachGuard(options, trust);
 
         // exitblock 与方法层模式正交：默认 scan（只读：记录含 exit/halt 的类与位置，零改写）；
         // log 才改写+记录不拦，block 拦截。只处理"启动 classpath 之外"的模组类。
-        ExitBlock.Mode exitMode = ExitBlock.parse(options.getOrDefault("exitblock",
-                System.getProperty(ExitBlock.PROP_MODE, "scan")));
+        String policyExit = PolicyStateView.value("exitblock");
+        ExitBlock.Mode exitMode = ExitBlock.parse(policyExit != null ? policyExit
+                : options.getOrDefault("exitblock",
+                System.getProperty(ExitBlock.PROP_MODE, "log")));
         ExitBlock.publish(exitMode);
         List<String> exitAllow = new ArrayList<>();
         String exitAllowRaw = options.get("exitblock.allow");
@@ -573,9 +575,7 @@ public final class StarSwordAgent {
                     new ExitBlockTransformer(new ExitBlockScope(exitAllow)), true);
             AgentLog.infoAlways("exitblock mode=" + exitMode.name().toLowerCase(java.util.Locale.ROOT)
                     + " allow=" + exitAllow
-                    + (exitMode == ExitBlock.Mode.SCAN
-                            ? " (scan=唯一零改写档：只记录含 exit/halt 的类与位置)"
-                            : " (只改写启动 classpath 之外的模组类；MC/Forge/JDK 不动)"));
+                    + " (只改写启动 classpath 之外的模组类；MC/Forge/JDK 不动)");
         } else {
             AgentLog.infoAlways("exitblock mode=off (panic：不注册变换器)");
         }

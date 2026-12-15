@@ -616,7 +616,7 @@ native 侧在 **`GetEnv` 成功后、注册任何回调之前** `memcpy` 整张�
 - 真机证据：[真机 native 通道](../_research/04-证据/logs/2026-12-08-真机-native通道验证.md)、
   [真机 M1/M2](../_research/04-证据/logs/2026-12-08-真机-M1-retransform与M2-补丁应用.md)
 - 现有 java agent 通道（降级路径）：[`agent/`](../agent/)（`Attacher.java` + `StarSwordAgent` + `build.gradle`）
-- ⑩ attachguard（运行期附加守卫，Phase B：`block` 可选、默认 `audit`）：
+- ⑩ attachguard（运行期附加守卫，Phase B：默认 `block`，独立拦截基线，不随 mode 降级；仅显式 override 或自检真正失败才降级并逐条日志）：
   [`native/starsword_jvmti/README.md`](../native/starsword_jvmti/README.md) 的
   "⑩ attachguard" 一节；设计口径见
   [`共享契约保护-设计.md`](../_research/01-调研/05-攻击层级/共享契约保护-设计.md) §6.1/§6.3。
@@ -642,9 +642,8 @@ native 侧在 **`GetEnv` 成功后、注册任何回调之前** `memcpy` 整张�
   `-agentpath/-javaagent` 仍不在覆盖内**；block 下 `tools/jvmti-attach --lib` 载入我方 DLL
   仍成功（我方豁免）。覆盖点失败时状态写 `covers=java-agent-only;...`，不假装成功。
 - **进程注入**（`WriteProcessMemory` + `CreateRemoteThread` / APC / 映射）：F5 已对 10 条注入 API
-  与 `jvm.dll!GetEnv` 安装真实 native hook（`ss_guardhooks.c`），默认 `injectguard=report` 只记录；
-  `deny` 只拒绝已识别的外来调用方，未知/平台/我方仍 fail-open。默认 report 不是完整阻断，
-  也没有把 block/deny 改为默认。
+  与 `jvm.dll!GetEnv` 安装真实 native hook（`ss_guardhooks.c`），默认 `injectguard=deny`（独立拦截基线，不随 mode 降级）；
+  `deny` 只拒绝已识别的外来调用方，未知/平台/我方仍 fail-open；显式 override 可降为 `report`。
 - `sskey` 与 native 的 trust 路径匹配都只是"防误伤自己"的凭据/判据，**不是安全边界**：
   同用户可以伪造 key，复制同名 jar 也可以命中路径。SHA 复核在 Java 侧异步做，只告警、
   不回滚放行决定。

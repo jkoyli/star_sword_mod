@@ -1102,11 +1102,17 @@ public final class AgentHooks {
 
     private static final long EXITBLOCK_LOG_INTERVAL_MILLIS = 60_000L;
 
-    /** 当前档位：off / log / block。系统属性是唯一事实来源，panic 立即生效。 */
+    /** 当前档位：off / log / block。policy.state 优先，运行时未启动时回退 -D。 */
     private static String exitBlockMode() {
         String raw;
         try {
-            raw = System.getProperty("star_sword.exitblock", "log");
+            cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime runtime =
+                    cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get();
+            if (runtime != null && runtime.snapshot() != null) {
+                raw = runtime.snapshot().value("exitblock");
+            } else {
+                raw = System.getProperty("star_sword.exitblock", "log");
+            }
         } catch (Throwable ignored) {
             return "log";
         }

@@ -90,7 +90,7 @@ value        := 两侧空白/成对双引号会被去掉
 | `tablewatch` | int | `0`（关） | `0` 或 `100..3600000` 毫秒；只在 `snapshot=1` 且快照生效时周期比对"当前表 vs 快照"；只读观测，绝不写表/改指针/自动重建快照 |
 | `applydump` | bool | `0`（关） | `0/off/false/no`，`1/on/true/yes`；`1` = 起独立 agent 线程轮询 `<dumpdir>/applied-request.tsv`，用 `GetBytecodes` 落**当前已应用**的方法字节（`mode=applied`，见 §4.13）；`0` = 不建线程，行为与旧版一致 |
 | `applydumppoll` | int | `250` | `50..5000` 毫秒；applied 请求文件轮询周期（只在 `applydump=1` 时生效；小于 50 钳到 50，避免忙等） |
-| `attachguard` | 枚举 | `audit` | `off` `audit` `log` `block`；只 hook `instrument.dll!Agent_OnAttach`（**只覆盖 Java agent jar 入口**）。`audit` = 记录后放行；`log` = 识别但放行并记 `reason=untrusted(dryrun)`；`block` = 未豁免（`sskey` 与 trust 路径都未命中）时返回非 0 让 attach 侧看到失败；`off` = panic，不装 hook（`-Dstar_sword.attachguard=off` 也会强制 off）。默认**绝不** block。**启动期 block 的时序门见 `attachguardready`** |
+| `attachguard` | 枚举 | `block` | `off` `audit` `log` `block`；只 hook `instrument.dll!Agent_OnAttach`（**只覆盖 Java agent jar 入口**）。`audit` = 记录后放行；`log` = 识别但放行并记 `reason=untrusted(dryrun)`；`block` = 未豁免（`sskey` 与 trust 路径都未命中）时返回非 0 让 attach 侧看到失败；`off` = panic，不装 hook（`-Dstar_sword.attachguard=off` 也会强制 off）。**默认 block 是独立拦截基线；仅显式 override 或自检真正失败才降级 audit**。**启动期 block 的时序门见 `attachguardready`** |
 | `attachguardwait` | int | `3000` | `0..30000` 毫秒；等 `instrument.dll` 被加载的上限。超时后只尝试一次显式 `LoadLibrary`，仍失败则记 `attachguard.unavailable reason=module-not-loaded` 并不武装（fail-open，绝不死等） |
 | `attachguardstatus` | 路径 | **空（不写状态文件）** | `< 1024` 字节；武装/摘除/自检失败时把一行状态写到这里，供 Java 侧 `/starsword agent status` 显示 `attachguard: ...`。空 = 用日志同目录的 `attachguard.status`。格式：`mode=<生效> request=<请求> armed=<0|1> reason=<ok|degraded(...)|selfcheck-fail:...> target=... patch=atomic8 module=... trust=<n> trustfile=... panic=<0|1> selfcheck=... ready=<pending|applied>` |
 | `attachguard.trust` | 路径 | **空（不读 TSV）** | `< 1024` 字节；Java 启动时把 `trust.jsonl` 归一化成的紧凑 TSV（每行 `<sha256>\t<规范化绝对路径>`）。native 只在武装时读一次并缓存；**只按路径匹配、不算 SHA**（防误伤，不是防伪造）。缺失/空/坏格式 = 0 条并记 `attachguard.trust.unavailable`，只剩 `sskey` |
@@ -1726,10 +1726,10 @@ policy.done threadStarted=<0|1> mode=<mode> pluginsSeen=<n>
 ## 4.20 P4 Native Hook v1（F1/F5，2026-12-15）
 
 - **F1 JVMTI 47 槽锁**：`ss_guardhooks.c` 把 47 个敏感槽替换为 wrapper；`ss_hook.c` 负责原子写表和失败回滚（不调用会暂停线程的 MinHook API）。模式来自 `policy.state.tsv` 的 `jvmtilock.mode`（restart 项）：`report` 只记录 `jvmtilock.deny ... action=report`；`silent` 返回 `JVMTI_ERROR_NOT_AVAILABLE` 不记录；`error` 返回错误并记录；`off` 不安装锁/已有锁转发停用。我方 native env、我方模块/线程、平台与未知调用 fail-open。
-- **F5 注入 API/Agent_OnAttach/GetEnv**：10 条注入 API 与 `JavaVM!GetEnv` 由 native detour 覆盖（`ss_guardhooks.c`）；`instrument.dll!Agent_OnAttach` 由 attachguard 钩子调用同一 F5 判定。`injectguard` 为 hot（200ms policy 轮询）；默认 `report`。事件：`injectguard.install`、`injectguard.summary`、`injectguard.report`、`injectguard.deny`、`injectguard.unknown`、`injectguard.outofscope`。
+- **F5 注入 API/Agent_OnAttach/GetEnv**：10 条注入 API 与 `JavaVM!GetEnv` 由 native detour 覆盖（`ss_guardhooks.c`）；`instrument.dll!Agent_OnAttach` 由 attachguard 钩子调用同一 F5 判定。`injectguard` 为 hot（200ms policy 轮询）；默认 `deny`（独立拦截基线，不随 mode 降级；显式 override 可降为 report）。事件：`injectguard.install`、`injectguard.summary`、`injectguard.report`、`injectguard.deny`、`injectguard.unknown`、`injectguard.outofscope`。
 - **attachguard native 覆盖**：新增 `GetProcAddress(...,"Agent_OnAttach")` 钩子；instrument.dll/我方/trust 路径放行，audit 记 `attachguard.native.detect`，block 返回 NULL 并记 `attachguard.native.blocked`；安装结果记 `attachguard.coverage`，状态行 `covers=...` 按实际能力写（不经过 GetProcAddress 的直接调用与启动期 -agentpath 不在覆盖内）。
 - **状态文件**：`<logdir>/guards-native.status`（无需新 option），两行：
   `jvmtilock: mode=<mode> native=installed|not-installed slots=47 calls=<n> recorded=<n> denied=<n> install=<ok|reason>`
   `injectguard: mode=<mode> native=installed|not-installed points=12 injectApis=10 hooks=<n>/12 report=<n> deny=<n> unknown=<n> exempt=<n> outofscope=<n> install=<ok|partial>`
   Java `agent status` 原样读取该文件；读不到就显示 `native=not-installed`。
-- **解耦**：F1/F5 判定与 status 不读取 `AdmissionWhitelist` / `pluginguard.tier` / W1–W3；默认档位不变（`jvmtilock.mode=report`、`injectguard=report`）。离线夹具：`selftest/run-jvmtilock-selftest.ps1`、`selftest/run-injectguard-selftest.ps1`。
+- **解耦**：F1/F5 判定与 status 不读取 `AdmissionWhitelist` / `pluginguard.tier` / W1–W3；默认基线（`jvmtilock.mode=error`、`injectguard=deny`、`attachguard=block`）独立于 mode。离线夹具：`selftest/run-jvmtilock-selftest.ps1`、`selftest/run-injectguard-selftest.ps1`。

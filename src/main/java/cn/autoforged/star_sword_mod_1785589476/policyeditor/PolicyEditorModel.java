@@ -64,6 +64,7 @@ public final class PolicyEditorModel {
             case MODE -> "mode";
             case DEFAULT -> "default";
             case FORCED -> "forced";
+            case BASELINE -> "baseline";
         };
     }
 

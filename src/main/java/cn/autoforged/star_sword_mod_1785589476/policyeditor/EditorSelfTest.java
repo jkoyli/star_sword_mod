@@ -473,7 +473,7 @@ public final class EditorSelfTest {
             check("包含 order.premain 判据",
                     StartupArgs.orderCriterion().contains("order.premain=first"));
             check("包含 attachguard 初始值",
-                    plan.text().contains("-Dstar_sword.attachguard=audit"));
+                    plan.text().contains("-Dstar_sword.attachguard=block"));
             check("包含 agent.entry=STARTUP_AGENTPATH",
                     plan.text().contains("-Dstar_sword.agent.entry=STARTUP_AGENTPATH"));
             Path spacedDir = gameDir.resolve("dir with space");

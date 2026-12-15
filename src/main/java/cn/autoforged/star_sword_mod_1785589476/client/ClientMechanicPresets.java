@@ -90,6 +90,9 @@ public final class ClientMechanicPresets {
                     VALUES.put(entry.getKey(), value);
                 }
             }
+            cn.autoforged.star_sword_mod_1785589476.helper.ModLog.defense(
+                    "presets.load path=" + path.toAbsolutePath().normalize()
+                            + " values=" + VALUES.size(), null, "");
         } catch (Exception ignored) {
             // 预设文件坏掉不应该影响开游戏：按空预设处理。
         }
@@ -144,6 +147,18 @@ public final class ClientMechanicPresets {
         ensureLoaded();
         VALUES.put(id, value);
         save();
+    }
+
+    /** 本次实际读取/将写入的预设路径（状态文件/诊断用）。 */
+    public static String sourcePathText() {
+        ensureLoaded();
+        return filePath().toAbsolutePath().normalize().toString();
+    }
+
+    /** 已读取的预设项数。 */
+    public static int loadedValueCount() {
+        ensureLoaded();
+        return VALUES.size();
     }
 
     /** 是否还有没下发过的预设。 */

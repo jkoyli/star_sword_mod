@@ -50,12 +50,12 @@ public final class ExitBlock {
 
     public enum Mode {
         OFF,
-        SCAN,
         LOG,
         BLOCK
     }
 
     private static final AtomicLong REWRITTEN_CLASSES = new AtomicLong();
+    private static volatile Mode lastObservedMode;
     private static final AtomicLong REWRITTEN_SITES = new AtomicLong();
     private static final AtomicLong SCANNED_SITES = new AtomicLong();
     private static final java.util.Set<String> SCANNED_CLASSES =
@@ -64,26 +64,52 @@ public final class ExitBlock {
     private ExitBlock() {
     }
 
-    /** 解析档位；空/非法 = {@link Mode#SCAN}（默认是"只看不动"，不是改写）。 */
+    /** 解析档位；空/非法 = {@link Mode#LOG}（默认开启、只记录；scan 已删除）。 */
     public static Mode parse(String raw) {
         if (raw == null || raw.isBlank()) {
-            return Mode.SCAN;
+            return Mode.LOG;
         }
         return switch (raw.trim().toLowerCase(Locale.ROOT)) {
             case "off", "0", "false", "no", "disable", "disabled", "panic" -> Mode.OFF;
-            case "scan", "readonly", "read-only", "audit" -> Mode.SCAN;
             case "block", "1", "true", "yes", "on", "enforce" -> Mode.BLOCK;
-            case "log", "record", "dryrun", "dry-run" -> Mode.LOG;
-            default -> Mode.SCAN;
+            case "scan", "readonly", "read-only", "audit", "log", "record", "dryrun", "dry-run" -> Mode.LOG;
+            default -> Mode.LOG;
         };
     }
 
     /** 当前档位（读系统属性；每次调用都读，panic 立即生效）。 */
     public static Mode current() {
         try {
-            return parse(System.getProperty(PROP_MODE));
+            // policy.state 优先；agent option/-D 只在策略运行时尚未写出 state 时回退。
+            String fromPolicy = PolicyStateView.value("exitblock");
+            Mode mode = parse(fromPolicy != null ? fromPolicy : System.getProperty(PROP_MODE));
+            Mode previous = lastObservedMode;
+            if (previous != mode) {
+                lastObservedMode = mode;
+                if (previous != null) {
+                    AgentLog.infoAlways("exitblock.mode.reload old="
+                            + previous.name().toLowerCase(Locale.ROOT)
+                            + " new=" + mode.name().toLowerCase(Locale.ROOT)
+                            + " source=" + currentSource()
+                            + " scope=new-classes");
+                }
+            }
+            return mode;
         } catch (Throwable ignored) {
-            return Mode.SCAN;
+            return Mode.LOG;
+        }
+    }
+
+    /** 当前档位来源（诊断日志）：policy.state / -D / default。 */
+    public static String currentSource() {
+        try {
+            if (PolicyStateView.value("exitblock") != null) {
+                return "policy.state";
+            }
+            String prop = System.getProperty(PROP_MODE);
+            return prop == null || prop.isBlank() ? "default" : "-D";
+        } catch (Throwable ignored) {
+            return "default";
         }
     }
 
@@ -94,7 +120,7 @@ public final class ExitBlock {
 
     /** 由 {@link StarSwordAgent} 在初始化时发布档位；桥接与状态行都读这个属性。 */
     public static void publish(Mode mode) {
-        Mode effective = mode == null ? Mode.SCAN : mode;
+        Mode effective = mode == null ? Mode.LOG : mode;
         try {
             System.setProperty(PROP_MODE, effective.name().toLowerCase(Locale.ROOT));
         } catch (Throwable ignored) {

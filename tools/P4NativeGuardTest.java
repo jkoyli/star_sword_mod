@@ -551,8 +551,8 @@ public final class P4NativeGuardTest {
 
     private static void policyWiring() {
         section("Policy wiring");
-        check("injectguard 默认 report",
-                "report".equals(PolicyCatalog.get("injectguard").defaultValue()));
+        check("injectguard 默认 deny",
+                "deny".equals(PolicyCatalog.get("injectguard").defaultValue()));
         check("libguard 默认 report",
                 "report".equals(PolicyCatalog.get("libguard").defaultValue()));
         check("threadguard 默认 off",

@@ -108,11 +108,27 @@ public final class StartupArgs {
         Path logs = dir.resolve("logs");
         Path config = dir.resolve(PolicyFiles.CONFIG_DIR);
         List<String> args = new ArrayList<>();
+        String attachguard = resolved == null ? null : resolved.value("attachguard");
+        String exitblock = resolved == null ? null : resolved.value("exitblock");
+        String jvmtilock = resolved == null ? null : resolved.value("jvmtilock.mode");
         if (nativeLibExists) {
-            args.add(quote("-agentpath:" + nativeLib + "=log=" + logs.resolve("starsword_jvmti.log")
-                    + ",selftest=1"));
+            String nativeOptions = "log=" + logs.resolve("starsword_jvmti.log") + ",selftest=1";
+            if (attachguard != null && !attachguard.isBlank()) {
+                nativeOptions += ",attachguard=" + attachguard;
+            }
+            if (jvmtilock != null && !jvmtilock.isBlank()) {
+                nativeOptions += ",jvmtilock=" + jvmtilock;
+            }
+            args.add(quote("-agentpath:" + nativeLib + "=" + nativeOptions));
         }
-        args.add(quote("-javaagent:" + agentJar + "=mode=probe"));
+        String javaOptions = "mode=probe";
+        if (attachguard != null && !attachguard.isBlank()) {
+            javaOptions += ",attachguard=" + attachguard;
+        }
+        if (exitblock != null && !exitblock.isBlank()) {
+            javaOptions += ",exitblock=" + exitblock;
+        }
+        args.add(quote("-javaagent:" + agentJar + "=" + javaOptions));
         args.add(quote("-Dstar_sword.policy.dir=" + config));
         args.add("-Dstar_sword.agent.entry="
                 + (nativeLibExists ? "STARTUP_AGENTPATH" : "STARTUP_JAVAAGENT"));
@@ -132,13 +148,16 @@ public final class StartupArgs {
         if (resolved == null) {
             return;
         }
-        Map<String, String> propertyFor = Map.of(
-                "attachguard", "star_sword.attachguard",
-                "exitblock", "star_sword.exitblock",
-                "deathtrap.counter", "star_sword.deathtrap.counter",
-                "deathtrap.yield", "star_sword.deathtrap.yield",
-                "contractl2", "star_sword.contractl2",
-                "s3", "star_sword.s3");
+        Map<String, String> propertyFor = Map.ofEntries(
+                Map.entry("attachguard", "star_sword.attachguard"),
+                Map.entry("exitblock", "star_sword.exitblock"),
+                Map.entry("pluginguard", "star_sword.pluginguard"),
+                Map.entry("jvmtilock.mode", "star_sword.jvmtilock.mode"),
+                Map.entry("daemon", "star_sword.daemon"),
+                Map.entry("deathtrap.counter", "star_sword.deathtrap.counter"),
+                Map.entry("deathtrap.yield", "star_sword.deathtrap.yield"),
+                Map.entry("contractl2", "star_sword.contractl2"),
+                Map.entry("s3", "star_sword.s3"));
         for (PolicySwitch item : PolicyCatalog.switches()) {
             String property = propertyFor.get(item.id());
             if (property == null) {
