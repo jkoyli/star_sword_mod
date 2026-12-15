@@ -4,7 +4,7 @@
 > 仅用于**定位入口**：先用关键词 grep 本文件，再按相对路径只读命中的源码片段；完整语义以源码为准。不要为了“了解全貌”整读本文件或整个 `src/`。
 > 重新生成（仓库根目录）：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\code-index.ps1`（PowerShell 7 可用 `pwsh -NoProfile -File tools\code-index.ps1`）。
 > 范围：`src/main/java`、`src/test/java`、`agent/src`、`mechanic-editor/src`、`attacker/src`、`tools/jvmti-attach/src` 的 Java 文件，以及 `native/` 的 C/C++/Java 文件；排除第三方 `native/minhook/`、构建产物与生成代码。
-> 共 462 个文件（无头部注释 7 个）；生成日期：2026-12-15。
+> 共 462 个文件（无头部注释 6 个）；生成日期：2026-12-15。
 
 ## 主模组 `src/main/java`（303 个文件）
 
@@ -69,7 +69,7 @@
 | `cn/autoforged/star_sword_mod_1785589476/client/render/LensField.java` | 黑洞背后的深空照片 + 伪引力透镜。 |
 | `cn/autoforged/star_sword_mod_1785589476/client/render/lightning/ColoredLightningRenderer.java` | 彩色闪电渲染器：几何完全沿用 LightningBoltRenderer，只给**本模组生成的**闪电换顶点色， 并按触发方式取不同色系。 |
 | `cn/autoforged/star_sword_mod_1785589476/client/render/lightning/LightningFx.java` | 把 EntityType.LIGHTNING_BOLT 的渲染器换成 ColoredLightningRenderer。 |
-| `cn/autoforged/star_sword_mod_1785589476/client/render/lightning/LightningTintBufferSource.java` | 鎶婂師鐗堥棯鐢电殑椤剁偣鑹叉崲鎴愬僵鑹诧紝鍏朵綑涓€寰嬪師鏍疯浆鍙戙€? * 涓轰粈涔堝寘涓€灞傝€屼笉鏄鍒?LightningBoltRenderer锛氶棯鐢电殑鍑犱綍鏄竴娈? * 甯﹂殢鏈哄亸绉荤殑閿娇鍥涜竟褰紝鍘熺増 render() 閲屾湁 4 灞備寒搴?脳 3 娈靛垎鍙夈€? * 鍗佸嚑涓瓟鏁般€傚鍒讳竴浠藉氨绛変簬鎶婅繖娈靛嚑... |
+| `cn/autoforged/star_sword_mod_1785589476/client/render/lightning/LightningTintBufferSource.java` | 把原版闪电的顶点色换成彩色，其余一律原样转发。 |
 | `cn/autoforged/star_sword_mod_1785589476/client/render/lightning/StarBoltProjectileRenderer.java` | 投射物的渲染器：什么都不画，并且关掉影子。 |
 | `cn/autoforged/star_sword_mod_1785589476/client/render/NebulaField.java` | 会流动的星云：一张在 CPU 上逐帧重算、再上传成动态纹理的贴图。 |
 | `cn/autoforged/star_sword_mod_1785589476/client/TrapScreenRegistry.java` | P1-B trap 集合：运行时类名 → 到期 tick 与计数。 |
@@ -249,7 +249,7 @@
 | `cn/autoforged/star_sword_mod_1785589476/networking/packet/CommandTreeRequestPacket.java` | 客户端 -> 服务端：请求完整指令树（含来源模组标记），用于“更多”二级界面。 |
 | `cn/autoforged/star_sword_mod_1785589476/networking/packet/CommandTreeSyncPacket.java` | 服务端 -> 客户端：完整指令树数据，填充“更多”二级界面。 |
 | `cn/autoforged/star_sword_mod_1785589476/networking/packet/DeathTrapReportPacket.java` | 客户端 -> 服务端：上报死亡页保证层的本地计数（屏检测/关闭/panic/反击）。 |
-| `cn/autoforged/star_sword_mod_1785589476/networking/packet/LightningStrikePacket.java` | （无头部注释） |
+| `cn/autoforged/star_sword_mod_1785589476/networking/packet/LightningStrikePacket.java` | 客户端射线命中后的闪电请求包：只携带目标方块位置与实体 ID。 |
 | `cn/autoforged/star_sword_mod_1785589476/networking/packet/LightningTintPacket.java` | 服务端 -> 客户端：这一批闪电实体是**本模组生成的**，以及它们属于哪种触发方式。 |
 | `cn/autoforged/star_sword_mod_1785589476/networking/packet/MechanicResetPacket.java` | 客户端 -> 服务端：删除某个机制的存档项（面板每行右侧的「删除存档项」按钮）。 |
 | `cn/autoforged/star_sword_mod_1785589476/networking/packet/MechanicSetPacket.java` | 客户端 -> 服务端：把某个机制项设成指定值。 |

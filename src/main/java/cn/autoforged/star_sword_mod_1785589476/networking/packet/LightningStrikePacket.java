@@ -15,6 +15,11 @@ import net.minecraftforge.network.NetworkEvent;
 import javax.annotation.Nullable;
 import java.util.function.Supplier;
 
+/**
+ * 客户端射线命中后的闪电请求包：只携带目标方块位置与实体 ID。
+ * <p>服务端在 {@link #handle} 中自行校验距离、视线与目标有效性（{@link RayValidation}），不信任客户端输入；
+ * 只有手持星辉剑且校验通过的左键命中才会触发闪电。
+ */
 public class LightningStrikePacket {
 
     private final BlockPos pos;

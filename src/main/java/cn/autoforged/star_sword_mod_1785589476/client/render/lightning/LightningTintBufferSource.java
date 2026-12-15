@@ -7,12 +7,22 @@ import net.minecraft.client.renderer.RenderType;
 import org.joml.Matrix4f;
 
 /**
- * 鎶婂師鐗堥棯鐢电殑椤剁偣鑹叉崲鎴愬僵鑹诧紝鍏朵綑涓€寰嬪師鏍疯浆鍙戙€? *
- * <p><b>涓轰粈涔堝寘涓€灞傝€屼笉鏄鍒?{@code LightningBoltRenderer}</b>锛氶棯鐢电殑鍑犱綍鏄竴娈? * 甯﹂殢鏈哄亸绉荤殑閿娇鍥涜竟褰紝鍘熺増 {@code render()} 閲屾湁 4 灞備寒搴?脳 3 娈靛垎鍙夈€? * 鍗佸嚑涓瓟鏁般€傚鍒讳竴浠藉氨绛変簬鎶婅繖娈靛嚑浣曟妱杩涙湰妯＄粍锛屼互鍚庡師鐗堜竴鏀癸紙鎴栧厜褰辨敼锛? * 褰㈢姸灏变細璧版牱銆傝繖閲屽彧鏇挎崲 {@code RenderType.lightning()} 鐨勯《鐐硅壊鍐欏叆锛? * 椤剁偣浣嶇疆銆佸眰鏁般€佸垎鍙夈€佸搴﹀叏閮ㄨ繕鏄師鐗堢畻鐨勶細**褰㈢姸鐢卞師鐗堣礋璐ｏ紝棰滆壊鐢辨垜浠礋璐?*銆? *
- * <p><b>涓轰粈涔堝彧鎷?{@code color()}</b>锛歿@code rendertype_lightning} 鐨勯《鐐规牸寮忔槸
- * {@code POSITION_COLOR}锛岀墖鍏冪潃鑹插櫒鐩存帴杈撳嚭椤剁偣鑹诧紙娌℃湁璐村浘锛夈€傛墍浠ユ敼 {@code color} 鏄? * 鍞竴闇€瑕佺殑鍔ㄤ綔锛屾敼鍒殑锛坲v / 娉曠嚎 / 鍏夌収锛夊弽鑰屼細閿欌€斺€旇繖濂楁牸寮忔牴鏈笉甯﹂偅浜涘睘鎬с€? *
- * <p>鍖呰鏄?*鎸?RenderType 绮剧‘鍖归厤**鐨勶細鍙湁 {@code RenderType.lightning()} 璧板僵鑹诧紝
- * 鍚屼竴涓?{@code MultiBufferSource} 涓婂叾瀹冪被鍨嬬殑缂撳啿鍘熸牱杩斿洖锛? * 涓嶄細褰卞搷鍚屼竴娆℃覆鏌撻噷鍒殑涓滆タ銆? */
+ * 把原版闪电的顶点色换成彩色，其余一律原样转发。
+ *
+ * <p><b>为什么包一层而不是复刻 {@code LightningBoltRenderer}</b>：闪电的几何是一段
+ * 带随机偏移的锯齿四边形，原版 {@code render()} 里有 4 层亮度×3 段分叉、
+ * 十几个魔数。复刻一份就等于把这段几何抄进本模组，以后原版一改（或光影改）
+ * 形状就会走样。这里只替换 {@code RenderType.lightning()} 的顶点色写入，
+ * 顶点位置、层数、分叉、宽度全部还是原版算的：**形状由原版负责，颜色由我们负责**。
+ *
+ * <p><b>为什么只改 {@code color()}</b>：{@code rendertype_lightning} 的顶点格式是
+ * {@code POSITION_COLOR}，片元着色器直接输出顶点色（没有贴图）。所以改 {@code color} 是
+ * 唯一需要的动作，改别的（uv / 法线 / 光照）反而会错——这套格式根本不带那些属性。
+ *
+ * <p>包装是**按 RenderType 精确匹配**的：只有 {@code RenderType.lightning()} 走彩色，
+ * 同一个 {@code MultiBufferSource} 上其它类型的缓冲原样返回，
+ * 不会影响同一次渲染里别的东西。
+ */
 public final class LightningTintBufferSource implements MultiBufferSource {
 
     private final MultiBufferSource delegate;
@@ -37,16 +47,16 @@ public final class LightningTintBufferSource implements MultiBufferSource {
         return new TintedVertexConsumer(consumer, baseHue, drift, style);
     }
 
-    /** 閫愰《鐐规崲鑹诧細淇濈暀鍘熺増 alpha锛?.3锛夛紝鍙妸 RGB 鎹㈡垚璋冭壊鏉跨畻鍑烘潵鐨勫€笺€?*/
+    /** 逐顶点换色：保留原版 alpha（0.3），只把 RGB 换成调色板算出来的值。*/
     private static final class TintedVertexConsumer implements VertexConsumer {
 
         private final VertexConsumer delegate;
         private final float baseHue;
         private final float drift;
         private final LightningPalette.Style style;
-        /** 澶嶇敤鐨?RGB 鏆傚瓨锛岄伩鍏嶆瘡涓《鐐瑰垎閰嶄竴涓皬鏁扮粍銆?*/
+        /** 复用的 RGB 暂存，避免每个顶点分配一个小数组。*/
         private final float[] rgb = new float[3];
-        /** 褰撳墠椤剁偣鐨勯珮搴︼紙鍘熺増鍐欒繘鏉ョ殑 y 鏄?{@code index * 16}锛岃 {@link LightningPalette})銆?*/
+        /** 当前顶点的高度（原版写进来的 y 是 {@code index * 16}，见 {@link LightningPalette})。*/
         private float vertexY;
 
         private TintedVertexConsumer(VertexConsumer delegate, float baseHue, float drift,
@@ -66,8 +76,9 @@ public final class LightningTintBufferSource implements MultiBufferSource {
 
         @Override
         public VertexConsumer vertex(Matrix4f matrix, float x, float y, float z) {
-            // 蹇呴』璁?*鍙樻崲鍓?*鐨?y锛歮atrix 閲屽甫鐫€瀹炰綋浣嶇Щ锛屽彉鎹㈠悗鐨?y 鏄笘鐣岄珮搴︼紝
-            // 鍐嶉櫎浠?BOLT_HEIGHT 灏卞畬鍏ㄤ笉鏄?闂數鑷韩鐨勯珮搴?浜嗐€?            this.vertexY = y;
+            // 必须记**变换前**的 y：matrix 里带着实体位移，变换后的 y 是世界高度，
+            // 再除以 BOLT_HEIGHT 就完全不是闪电自身的高度了。
+            this.vertexY = y;
             delegate.vertex(matrix, x, y, z);
             return this;
         }
