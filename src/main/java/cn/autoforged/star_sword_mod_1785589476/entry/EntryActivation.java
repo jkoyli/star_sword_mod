@@ -33,6 +33,15 @@ final class EntryActivation {
     /** 进场顺序标记：{@code first} 表示我方在最早的 ITDS 阶段就已执行过。 */
     static final String PROP_ORDER = "order.premain";
 
+    /** 本次实际选中的进场机制（its/itds+helper/premain-* / runtime-attach）。 */
+    static final String PROP_SELECTED = EntryEarlyAttach.PROP_SELECTED;
+
+    /** T-1 helper 预启动状态：pending/ok/fail/skipped/off。 */
+    static final String PROP_PRESTART = EntryEarlyAttach.PROP_PRESTART;
+
+    /** 预启动失败原因（回退到运行期 attach 时必写）。 */
+    static final String PROP_FALLBACK = EntryEarlyAttach.PROP_FALLBACK;
+
     /** 固定布局：日志目录相对游戏目录。 */
     static final String MARKER_RELATIVE = "logs/star_sword_early.marker";
 
@@ -89,6 +98,13 @@ final class EntryActivation {
         }
 
         startPolicy();
+        // 3-0/3-2：服务层最早时机启动 T-1 helper 预启动（不要求改启动器参数）。
+        // 异步执行；失败只写 entry.fallback，由运行期 attach 兜底。
+        try {
+            EntryEarlyAttach.startIfEnabled(tag);
+        } catch (Throwable t) {
+            warn("early prestart failed: " + t);
+        }
         return wrote;
     }
 
@@ -133,6 +149,7 @@ final class EntryActivation {
         text.append("pid=").append(currentPid()).append(System.lineSeparator());
         text.append("entry=").append(tag).append(System.lineSeparator());
         text.append("order.premain=").append(ORDER_FIRST).append(System.lineSeparator());
+        text.append("entry.selected=").append(tag).append(System.lineSeparator());
         Files.writeString(target, text.toString(), StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE);

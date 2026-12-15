@@ -37,6 +37,13 @@ int ss_hollowgen_generate(const unsigned char *class_data, size_t class_data_len
                           unsigned char **out_data, size_t *out_len,
                           int *out_methods, char *reason, size_t reason_size);
 
+/* 扩展入口：keep_clinit=1 保留 <clinit>（旧行为），0 与 Java PluginGuardBatch 一样清成 RETURN。
+ * V1 AdmissionHold 的 keepclinit 由该参数控制。 */
+int ss_hollowgen_generate_ex(const unsigned char *class_data, size_t class_data_len,
+                             int keep_clinit,
+                             unsigned char **out_data, size_t *out_len,
+                             int *out_methods, char *reason, size_t reason_size);
+
 /*
  * 计算结构指纹：access/this/super/interfaces/fields/methods（access+name+descriptor）。
  * 与生成自检使用同一算法；成功返回 1，失败返回 0 并填 reason。

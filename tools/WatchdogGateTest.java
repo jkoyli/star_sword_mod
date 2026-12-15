@@ -69,6 +69,9 @@ public final class WatchdogGateTest {
         testLoadingTickZeroCannotAccumulate();
         testTickAdvanceOpensRepairOnNextRound();
 
+        // 3-5: no-tick-advance gate timeout/degradation
+        testRepairGateTimeoutDegrades();
+
         System.out.println("--- " + checks + " checks, " + failures + " failure(s) ---");
         System.out.println(failures == 0 ? "WATCHDOG GATE TEST OK" : "WATCHDOG GATE TEST FAILED");
         if (failures != 0) {
@@ -442,6 +445,36 @@ public final class WatchdogGateTest {
      * 门只关"修复"，不关"判定"：同样的停滞样本，门关着时 tampered 仍成立、repairDue 必须为 false；
      * 换回允许修复的门后同一份输入立刻允许修复（证明差异只来自门）。
      */
+    /** 3-5: no-tick-advance / loading gate degrades to allow repairs after timeout. */
+    private static void testRepairGateTimeoutDegrades() {
+        long timeout = 60_000L;
+        WatchdogGate.RepairGate early = WatchdogGate.repairGateWithTimeout(
+                100, 100, 1_000, 30_000, timeout);
+        check("timeout: not yet -> still blocked", !early.allowRepair);
+        eq("timeout: not yet phase=NOT_ADVANCED", WatchdogGate.Phase.NOT_ADVANCED, early.phase);
+        eq("timeout: not yet reason", "no-tick-advance", early.reason);
+        WatchdogGate.RepairGate degraded = WatchdogGate.repairGateWithTimeout(
+                100, 100, 1_000, 61_000, timeout);
+        check("timeout: no-tick-advance degrades to allow", degraded.allowRepair);
+        eq("timeout: degraded phase=STABLE", WatchdogGate.Phase.STABLE, degraded.phase);
+        eq("timeout: degraded reason", "no-tick-advance-timeout-degraded", degraded.reason);
+        WatchdogGate.RepairGate loading = WatchdogGate.repairGateWithTimeout(
+                0, 0, 1_000, 61_000, timeout);
+        check("timeout: loading degrades to allow", loading.allowRepair);
+        eq("timeout: loading degraded reason", "loading-timeout-degraded", loading.reason);
+        WatchdogGate.RepairGate unreadable = WatchdogGate.repairGateWithTimeout(
+                -1, 100, 1_000, 999_999, timeout);
+        check("timeout: tick-unreadable stays blocked", !unreadable.allowRepair);
+        eq("timeout: tick-unreadable phase", WatchdogGate.Phase.TICK_UNREADABLE, unreadable.phase);
+        WatchdogGate.RepairGate stable = WatchdogGate.repairGateWithTimeout(
+                101, 100, 1_000, 1_001, timeout);
+        check("timeout: advancing allows", stable.allowRepair);
+        eq("timeout: advancing reason=stable", "stable", stable.reason);
+        WatchdogGate.RepairGate disabled = WatchdogGate.repairGateWithTimeout(
+                100, 100, 1_000, 999_999, 0L);
+        check("timeout: timeout<=0 disables degradation", !disabled.allowRepair);
+    }
+
     private static void testLoadingGateBlocksRepairButNotJudgement() {
         WatchdogGate.RepairGate loading = WatchdogGate.repairGate(0, 0);
         WatchdogGate.Decision gated = WatchdogGate.decide(

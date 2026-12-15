@@ -69,17 +69,17 @@ Check ($LASTEXITCODE -eq 0) 'fixture compiled'
 $java = Join-Path $jdk 'bin\java.exe'
 $log = Join-Path $work 'native.log'
 
-function Run-Case([string]$hp, [string]$name) {
+function Run-Case([string]$hp, [string]$name, [string]$variant = '', [string]$method = 'setScreen', [string]$className = 'fixture.FakeMinecraft', [int]$ms = 10, [string]$logLevel = 'debug', [int]$delayMs = 1200) {
     if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
     $opts = @(
         "log=$($log -replace '\\','/')",
-        'loglevel=debug',
+        "loglevel=$logLevel",
         'selftest=0',
         'deathtrap=1',
-        'deathtrapms=10',
+        "deathtrapms=$ms",
         'deathtrapthread=main',
-        'deathtrapclass=fixture.FakeMinecraft',
-        'deathtrapmethod=setScreen',
+        "deathtrapclass=$className",
+        "deathtrapmethod=$method",
         'deathtrapsig=(Lfixture/FakeScreen#)V',
         'deathtrapslot=1',
         'deathtrapscreen=fixture.FakeDeathScreen',
@@ -94,7 +94,8 @@ function Run-Case([string]$hp, [string]$name) {
         "deathtrapstatus=$($work -replace '\\','/')/status.txt"
     ) -join ','
     Write-Host ("--- case {0} (hp={1}) ---" -f $name, $hp)
-    $out = & $java "-Dfixture.status=$($work -replace '\\','/')/status.txt" "-agentpath:$Dll=$opts" -cp $work fixture.FixtureMain $hp 2>&1 | Out-String
+    $fixtureArgs = @($hp, $(if ($variant) { $variant } else { 'plain' }), [string]$delayMs)
+    $out = & $java "-Dfixture.status=$($work -replace '\\','/')/status.txt" "-agentpath:$Dll=$opts" -cp $work fixture.FixtureMain @fixtureArgs 2>&1 | Out-String
     Write-Host $out.Trim()
     $script:LastOut = $out
     $script:LastLog = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
@@ -129,6 +130,20 @@ Check ($script:LastOut -match 'FINAL_SCREEN=FakeDeathScreen') 'nan: death screen
 Check ($script:LastOut -match 'SET_CALLS=2') 'nan: original setScreen body executed'
 Check ($script:LastLog -notmatch 'event=deathtrap\.native\.close') 'nan: no native close recorded'
 Check ($script:LastLog -match 'health-dead-or-unavailable') 'nan: fail-open reason logged'
+
+# ---- 3b) 3-3：SRG 方法名兼容（setScreen <-> m_91152_）与失败可见性 -------------
+[void](Run-Case '20' 'srg-alias' 'srg' 'setScreen' 'fixture.FakeSrgMinecraft' 10 'debug')
+Check ($script:LastOut -match 'FINAL_SCREEN=null') 'srg-alias: setScreen config matches m_91152_ target and drops death screen'
+Check ($script:LastLog -match 'event=deathtrap\.native\.armed') 'srg-alias: native guard armed on SRG method name'
+Check ($script:LastLog -match 'event=deathtrap\.native\.close count=1') 'srg-alias: native close recorded'
+
+[void](Run-Case '20' 'reverse-alias' '' 'm_91152_' 'fixture.FakeMinecraft' 10 'debug')
+Check ($script:LastOut -match 'FINAL_SCREEN=null') 'reverse-alias: m_91152_ config matches setScreen target'
+Check ($script:LastLog -match 'event=deathtrap\.native\.close count=1') 'reverse-alias: native close recorded'
+
+[void](Run-Case '20' 'missing-target' '' 'notARealMethod' 'fixture.FakeMinecraft' 1 'info' 8000)
+Check ($script:LastLog -match 'event=deathtrap\.native\.disabled reason=target-not-resolved') 'missing-target: explicit deathtrap.native.disabled reason=target-not-resolved (no silent failure)'
+Check ($script:LastOut -match 'FINAL_SCREEN=FakeDeathScreen') 'missing-target: fail-open, original screen allowed'
 
 # ---- 4) 状态文件：Java 侧据此显示 guard=native -----------------------------
 $status = Join-Path $work 'status.txt'

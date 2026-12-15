@@ -90,12 +90,12 @@ value        := 两侧空白/成对双引号会被去掉
 | `tablewatch` | int | `0`（关） | `0` 或 `100..3600000` 毫秒；只在 `snapshot=1` 且快照生效时周期比对"当前表 vs 快照"；只读观测，绝不写表/改指针/自动重建快照 |
 | `applydump` | bool | `0`（关） | `0/off/false/no`，`1/on/true/yes`；`1` = 起独立 agent 线程轮询 `<dumpdir>/applied-request.tsv`，用 `GetBytecodes` 落**当前已应用**的方法字节（`mode=applied`，见 §4.13）；`0` = 不建线程，行为与旧版一致 |
 | `applydumppoll` | int | `250` | `50..5000` 毫秒；applied 请求文件轮询周期（只在 `applydump=1` 时生效；小于 50 钳到 50，避免忙等） |
-| `attachguard` | 枚举 | `block` | `off` `audit` `log` `block`；只 hook `instrument.dll!Agent_OnAttach`（**只覆盖 Java agent jar 入口**）。`audit` = 记录后放行；`log` = 识别但放行并记 `reason=untrusted(dryrun)`；`block` = 未豁免（`sskey` 与 trust 路径都未命中）时返回非 0 让 attach 侧看到失败；`off` = panic，不装 hook（`-Dstar_sword.attachguard=off` 也会强制 off）。**默认 block 是独立拦截基线；仅显式 override 或自检真正失败才降级 audit**。**启动期 block 的时序门见 `attachguardready`** |
+| `attachguard` | 枚举 | `block` | `off` `audit` `log` `block`；hook `instrument.dll!Agent_OnAttach`（Java agent jar 入口），并在 GetProcAddress 覆盖点成功时覆盖经 `GetProcAddress(...,"Agent_OnAttach")` 解析的 native `loadAgentPath`/`loadAgentLibrary`（不经过该解析的直接调用、启动期 `-agentpath` 与进程注入不在覆盖内）。`audit` = 记录后放行；`log` = 识别但放行并记 `reason=untrusted(dryrun)`；`block` = 未豁免（`sskey` 与 trust 路径都未命中）时返回非 0 让 attach 侧看到失败；`off` = panic，不装 hook（`-Dstar_sword.attachguard=off` 也会强制 off）。**默认 block 是独立拦截基线；仅显式 override 或自检真正失败才降级 audit**。**启动期 block 的时序门见 `attachguardready`** |
 | `attachguardwait` | int | `3000` | `0..30000` 毫秒；等 `instrument.dll` 被加载的上限。超时后只尝试一次显式 `LoadLibrary`，仍失败则记 `attachguard.unavailable reason=module-not-loaded` 并不武装（fail-open，绝不死等） |
 | `attachguardstatus` | 路径 | **空（不写状态文件）** | `< 1024` 字节；武装/摘除/自检失败时把一行状态写到这里，供 Java 侧 `/starsword agent status` 显示 `attachguard: ...`。空 = 用日志同目录的 `attachguard.status`。格式：`mode=<生效> request=<请求> armed=<0|1> reason=<ok|degraded(...)|selfcheck-fail:...> target=... patch=atomic8 module=... trust=<n> trustfile=... panic=<0|1> selfcheck=... ready=<pending|applied>` |
 | `attachguard.trust` | 路径 | **空（不读 TSV）** | `< 1024` 字节；Java 启动时把 `trust.jsonl` 归一化成的紧凑 TSV（每行 `<sha256>\t<规范化绝对路径>`）。native 只在武装时读一次并缓存；**只按路径匹配、不算 SHA**（防误伤，不是防伪造）。缺失/空/坏格式 = 0 条并记 `attachguard.trust.unavailable`，只剩 `sskey` |
 | `attachguardready` | 路径 | `config/star_sword/.attachguard-ready` | `< 1024` 字节；⑩-C 的就绪文件（Java 原子写）。启动期 `-agentpath` 先于 Java 武装时，native 先按 audit 装 hook，每 200ms 轮询它；读到 `ts` 不早于本进程启动 + `mode=block` + 自检通过 ⇒ 提升为 block（同一个 hook，不重装/不重打补丁）。缺失/skew/超时/mode=audit ⇒ 保持 audit + `attachguard.degraded`（fail-open）。文件格式：`ts=<epoch ms>\nkey=<sskey>\nmode=<block|audit|log|off>\n` |
-| `attachguardreadywait` | int | `10000` | `0..60000` 毫秒；等就绪文件的上限。`0` = 不等（缺文件立即 `degraded(ready-timeout)`）。超时后**保持 audit**，绝不拒绝 |
+| `attachguardreadywait` | int | `10000` | `0..300000` 毫秒；等就绪文件的上限（批次 3 起上限 300000，供 ITS/ITDS T-1 预启动等待模组加载完成）。`0` = 不等（缺文件立即 `degraded(ready-timeout)`）。超时后**保持 audit**，绝不拒绝 |
 | `sskey` | 字符串 | **空（没有凭据）** | `< 96` 字节；phase B 的豁免凭据（我方 helper/reclaim 在 attach options 里带 `sskey=<per-boot 随机>`）。与 trust 路径是 **OR** 关系。**不是安全边界**：同用户可读文件即可伪造，只用于"防误伤自己" |
 | `sskeyfile` | 路径 | **空（不读文件）** | `< 1024` 字节；从文件第一行读同一把 `sskey`（helper 读、native 比对）。`sskey=` 非空时以 `sskey=` 为准 |
 
@@ -1192,7 +1192,7 @@ class   a/b/C
 （`java/` `javax/` `jdk/` `sun/` `com/sun/` `net/minecraft/` `net/minecraftforge/`
 `cpw/mods/` `org/spongepowered/` `com/mojang/` `org/objectweb/asm/` `org/slf4j/`
 `org/apache/logging/` `io/netty/` `it/unimi/` `org/lwjgl/` `com/google/`
-`cn/autoforged/star_sword_mod_1785589476/`）。
+`cn/autoforged/star_sword_mod_1785589476/` `cn/autoforged/star_sword_early/`）。
 
 ### 4.14.4 status 契约
 
@@ -1210,6 +1210,28 @@ mismatch=1        # CodeSource 归属拒绝次数
 
 Java 侧 `/starsword dispatch status` 读它显示 `持久化: classes=... jars=... native=已加载 hits=...`。
 `dispatch persist clear` 显式删除 `persist.tsv`/`persist.status`；不删除 active.tsv。
+
+### 4.14.5 admission.tsv（批次 3-4：AdmissionHold → native CFLH）
+
+`<hollowdir>/admission.tsv` 由 Java 侧 `admission/AdmissionNativeHold` 原子写入，native 每秒刷新；
+用于 tier=3 准入执行 V1 后**拦截后续加载的类**（即使类在处置时尚未加载）：
+
+```text
+version 1
+pid <当前 JVM pid>
+keepclinit <0|1>
+class <internal/name>
+...
+```
+
+- `pid` 不等于当前进程 ⇒ 整表失效（重启后旧文件不会误拦）。
+- `keepclinit=1` 保留 `<clinit>`；`0` 与 Java `PluginGuardBatch` 一致把 `<clinit>` 也清成 `RETURN`。
+- 类名仍按 §4.14.3 拒绝面过滤（含 `cn/autoforged/star_sword_early/`）。
+- 事件：`admission.hold.load active=<0|1> classes=<n> keepclinit=<0|1> pidMatch=<0|1> file=...`；
+  `admission.nativehold class=<...> methods=<n> bytes=<n> keepclinit=<0|1> source=nativeGenerated count=<n>`；
+  `admission.loadhollow class=<...> methods=<n> bytes=<n> keepclinit=<0|1> v=blocked path=nativeCflh`。
+  Java 侧同步日志：`admission.hold.sync path=... classes=<n> keepclinit=<0|1> v1=irreversible`。
+- 离线验证：`selftest/admission/run-admission-hold-selftest.ps1`（clear/keep 两种 keepclinit，验证后续加载类被拦与 `<clinit>` 行为）。
 
 ## 4.15 nativecmd 文件式命令通道（B 段）
 
@@ -1462,7 +1484,7 @@ swap.done class=<dot> fields=<n> kind=entities|sections
 | --- | --- | --- |
 | `deathtrap` | `1` | 总开关；0 = 不做 native 判定（Java fallback） |
 | `deathtrapclass` | `net.minecraft.client.Minecraft` | 目标类（点号） |
-| `deathtrapmethod` | `setScreen` | 目标方法名 |
+| `deathtrapmethod` | `setScreen` | 目标方法名；可用 `/` 分隔多个候选。批次 3 起兼容生产 SRG 名：`setScreen` 与 `m_91152_` 互为别名（配置任一个都能命中另一个） |
 | `deathtrapsig` | `(Lnet/minecraft/client/gui/screens/Screen;)V` | 方法签名；可含 `#` = `;` |
 | `deathtrapslot` | `1` | `screen` 参数的局部变量槽（实例方法 0=this） |
 | `deathtrapscreen` | `net.minecraft.client.gui.screens.DeathScreen` | 判定基类；用父类链匹配，不认子类 |
@@ -1482,10 +1504,11 @@ swap.done class=<dot> fields=<n> kind=entities|sections
 - `deathtrap.native.close count=N hp=.. path=native removed=0/1 early=0/1 err=N`：命中并关屏；
 - `deathtrap.native.failopen reason=local-unavailable|health-dead-or-unavailable|no-instance-or-field action=allow`：fail-open（限频）；
 - `deathtrap.native.done armed=.. seen=.. closes=.. failopen=..`：VMDeath 汇总；
-- 状态文件：`pid=<pid>\narmed=<0|1>\npath=native\nreason=<..>\ncloses=<n>\n`（原子性不保证，读者按行解析）。
+- `deathtrap.native.disabled reason=target-not-resolved|thread-not-found|noMethodEntryCapability|noForceEarlyReturn|enableEventFailed|runAgentThreadFailed action=...`：无法武装时**必须**显式打印，不再静默失败；目标/线程等待按 300 次尝试上限计（默认 200ms 一轮 ≈ 60s），超时即写状态并返回 -1 交 Java fallback；
+- 状态文件：`pid=<pid>\narmed=<0|1>\npath=native\nreason=<..>\ncloses=<n>\n`（原子性不保证，读者按行解析）；超时 disabled 时 reason=`disabled:target-not-resolved` 或 `disabled:thread-not-found`。
 
 离线验证：`native/starsword_jvmti/selftest/deathtrap/run-deathtrap-selftest.ps1`（纯 JVM 夹具，
-覆盖命中/真死放行/血量不可读 fail-open）。
+覆盖命中/真死放行/血量不可读 fail-open，以及 SRG 别名与 `deathtrap.native.disabled reason=target-not-resolved`）。
 
 ## 4.17 D 段 ctrl 控制面：native 权威状态表 + 危险命令闸门（2026-12-14）
 
@@ -1727,7 +1750,7 @@ policy.done threadStarted=<0|1> mode=<mode> pluginsSeen=<n>
 
 - **F1 JVMTI 47 槽锁**：`ss_guardhooks.c` 把 47 个敏感槽替换为 wrapper；`ss_hook.c` 负责原子写表和失败回滚（不调用会暂停线程的 MinHook API）。模式来自 `policy.state.tsv` 的 `jvmtilock.mode`（restart 项）：`report` 只记录 `jvmtilock.deny ... action=report`；`silent` 返回 `JVMTI_ERROR_NOT_AVAILABLE` 不记录；`error` 返回错误并记录；`off` 不安装锁/已有锁转发停用。我方 native env、我方模块/线程、平台与未知调用 fail-open。
 - **F5 注入 API/Agent_OnAttach/GetEnv**：10 条注入 API 与 `JavaVM!GetEnv` 由 native detour 覆盖（`ss_guardhooks.c`）；`instrument.dll!Agent_OnAttach` 由 attachguard 钩子调用同一 F5 判定。`injectguard` 为 hot（200ms policy 轮询）；默认 `deny`（独立拦截基线，不随 mode 降级；显式 override 可降为 report）。事件：`injectguard.install`、`injectguard.summary`、`injectguard.report`、`injectguard.deny`、`injectguard.unknown`、`injectguard.outofscope`。
-- **attachguard native 覆盖**：新增 `GetProcAddress(...,"Agent_OnAttach")` 钩子；instrument.dll/我方/trust 路径放行，audit 记 `attachguard.native.detect`，block 返回 NULL 并记 `attachguard.native.blocked`；安装结果记 `attachguard.coverage`，状态行 `covers=...` 按实际能力写（不经过 GetProcAddress 的直接调用与启动期 -agentpath 不在覆盖内）。
+- **attachguard native 覆盖**：新增 `GetProcAddress(...,"Agent_OnAttach")` 钩子；instrument.dll/我方/trust 路径放行，audit 记 `attachguard.native.detect`，block 返回 NULL 并记 `attachguard.native.blocked`；安装结果记 `attachguard.coverage`。状态行 `covers=` 按实际能力写：覆盖点成功时为 `java-agent+getprocaddr-agent-on-attach(loadAgentPath/loadAgentLibrary=covered);native-direct-call-not-covered`（native `loadAgentPath`/`loadAgentLibrary` 经 GetProcAddress 解析 `Agent_OnAttach` 时纳入覆盖；不经过 GetProcAddress 的直接调用、启动期 `-agentpath` 与进程注入不在覆盖内），失败时为 `java-agent-only;native-loadAgentPath-not-covered`。
 - **状态文件**：`<logdir>/guards-native.status`（无需新 option），两行：
   `jvmtilock: mode=<mode> native=installed|not-installed slots=47 calls=<n> recorded=<n> denied=<n> install=<ok|reason>`
   `injectguard: mode=<mode> native=installed|not-installed points=12 injectApis=10 hooks=<n>/12 report=<n> deny=<n> unknown=<n> exempt=<n> outofscope=<n> install=<ok|partial>`

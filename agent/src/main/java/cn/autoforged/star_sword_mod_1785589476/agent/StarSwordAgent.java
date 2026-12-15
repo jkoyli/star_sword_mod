@@ -51,6 +51,8 @@ import java.util.Set;
  *                             semantics, only for reverse validation)
  *   reclaimmax=<n>            max number of tail-environment reclaim attempts per process
  *                             (default 3; 0 = never reclaim)
+ *   tickgatetimeoutms=<ms>    no-tick-advance repair gate timeout before degrading to allow
+ *                             repairs (default 60000; <=0 disables the degradation)
  *   exitblock=off|scan|log|block   JVM exit-call neutralisation for third-party mod classes
  *                             (default log: records and rewrites; block neutralises;
  *                             log: rewrite + record then run the original exit; block: record
@@ -694,12 +696,13 @@ public final class StarSwordAgent {
         int activeProbeMillis = parseActiveProbeMillis(options.get("watchdogprobe.active"),
                 watchdogProbeMillis);
         long demandWindowMillis = parseDemandWindowMillis(options.get("demandwindow"));
+        long tickGateTimeoutMillis = parseTickGateTimeoutMillis(options.get("tickgatetimeoutms"));
         int reclaimMax = parseReclaimMax(options.get("reclaimmax"));
         S3Quarantine s3 = createS3(instrumentation, trust, options);
         if (watchdogSeconds > 0) {
             startWatchdog(instrumentation, transformer, targets, watchdogSeconds,
                     watchdogProbeMillis, activeProbeMillis, demandWindowMillis, reclaimMax,
-                    mode, mapping, s3);
+                    tickGateTimeoutMillis, mode, mapping, s3);
         } else {
             AgentLog.info("watchdog disabled");
         }
@@ -1269,6 +1272,7 @@ public final class StarSwordAgent {
     private static void startWatchdog(Instrumentation instrumentation, GuardTransformer transformer,
                                       Set<String> targets, int baseIntervalSeconds, int probeMillis,
                                       int activeProbeMillis, long demandWindowMillis, int reclaimMax,
+                                      long tickGateTimeoutMillis,
                                       GuardTransformer.Mode mode, MappingTable mapping,
                                       S3Quarantine s3) {
         Thread thread = new Thread(() -> {
@@ -1299,6 +1303,9 @@ public final class StarSwordAgent {
             // 为什么需要它：加载期（tick=0）可能持续十几秒，把 attach→首轮当成判据会把
             // "合法的加载期等待"算成修复延迟；真正该量的是"门打开后多久出现首轮"。
             boolean gateOpened = false;
+            // 3-5：tick 门控持续关闭的起点；超过 tickGateTimeoutMillis 后降级允许修复。
+            long gateClosedSinceMs = -1L;
+            boolean gateDegradedLogged = false;
             // 初始整轮应用（bootstrap）还没做：它同样是 retransform，必须等同一道门打开。
             boolean initialApplyPending = true;
             // Repair path order: redefine -> reclaim a fresh agent env -> retransform.
@@ -1341,8 +1348,25 @@ public final class StarSwordAgent {
                 // 所以先在更新前把旧值取出来（否则永远判成"没前进"）。
                 long gateBaselineTick = previousTickCalls;
                 ProbeSample sample = readProbe(instrumentation, targets);
-                WatchdogGate.RepairGate repairGate =
+                WatchdogGate.RepairGate baseGate =
                         WatchdogGate.repairGate(sample.tickCalls, gateBaselineTick);
+                if (baseGate.allowRepair) {
+                    gateClosedSinceMs = -1L;
+                    gateDegradedLogged = false;
+                } else if (gateClosedSinceMs < 0L) {
+                    gateClosedSinceMs = nowMs;
+                }
+                WatchdogGate.RepairGate repairGate = WatchdogGate.repairGateWithTimeout(
+                        sample.tickCalls, gateBaselineTick, gateClosedSinceMs, nowMs,
+                        tickGateTimeoutMillis);
+                if (repairGate.allowRepair && !baseGate.allowRepair && !gateDegradedLogged) {
+                    gateDegradedLogged = true;
+                    AgentLog.infoAlways("repair.gate.degraded phase=" + baseGate.reason
+                            + " waited=" + Math.max(0L, nowMs - gateClosedSinceMs)
+                            + "ms timeout=" + tickGateTimeoutMillis
+                            + " action=allowRepair tickCalls=" + sample.tickCalls
+                            + " " + AgentLog.sinceAttach());
+                }
                 boolean gateJustOpened = false;
                 if (repairGate.allowRepair && !gateOpened) {
                     gateOpened = true;
@@ -2154,6 +2178,12 @@ public final class StarSwordAgent {
     /** Parse {@code demandwindow}。{@code 0} 保留为"退化旧 armed 语义"（只用于反向验证）。 */
     private static long parseDemandWindowMillis(String value) {
         long millis = parseInt(value, (int) WatchdogGate.DEFAULT_DEMAND_WINDOW_MILLIS);
+        return Math.max(0L, millis);
+    }
+
+    /** Parse {@code tickgatetimeoutms}。{@code <=0} 关闭超时降级。 */
+    private static long parseTickGateTimeoutMillis(String value) {
+        long millis = parseInt(value, (int) WatchdogGate.DEFAULT_TICK_GATE_TIMEOUT_MILLIS);
         return Math.max(0L, millis);
     }
 

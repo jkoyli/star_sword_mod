@@ -26,6 +26,9 @@
 #define SS_DT_MAX_ALT 4
 #define SS_DT_ALT_LEN 192
 #define SS_DT_MAX_FRAMES 64
+/* 目标准备等待上限：按尝试次数计（默认 200ms 一轮 ≈ 60s）；超时后必须显式记 disabled，
+ * 不允许"没日志就当作没武装"。*/
+#define SS_DT_MAX_ATTEMPTS 300
 
 typedef struct {
     int count;
@@ -193,6 +196,47 @@ static jthread ss_dt_find_thread(jvmtiEnv *jvmti_env)
     return found;
 }
 
+/*
+ * 目标方法名兼容：反混淆环境（SRG）下 Minecraft.setScreen 的方法名是 m_91152_，
+ * 开发/命名环境是 setScreen。默认配置写 setScreen 时两者都接受；配置写 m_91152_
+ * 时也接受 setScreen。配置里可用 '/' 分隔多个别名（与其它 alt 配置一致）。
+ */
+static const char SS_DT_SETSCREEN_NAME[] = "set" "Screen";
+
+static int ss_dt_method_name_matches(const char *actual, const char *configured)
+{
+    const char *start;
+    const char *p;
+    size_t n;
+
+    if (actual == NULL || configured == NULL || configured[0] == '\0') {
+        return 0;
+    }
+    start = configured;
+    for (;;) {
+        const char *slash = strchr(start, '/');
+        n = slash == NULL ? strlen(start) : (size_t)(slash - start);
+        if (n > 0) {
+            if (strlen(actual) == n && memcmp(actual, start, n) == 0) {
+                return 1;
+            }
+            if (n == 9 && memcmp(start, SS_DT_SETSCREEN_NAME, 9) == 0
+                && strcmp(actual, "m_91152_") == 0) {
+                return 1;
+            }
+            if (n == 8 && memcmp(start, "m_91152_", 8) == 0
+                && strcmp(actual, SS_DT_SETSCREEN_NAME) == 0) {
+                return 1;
+            }
+        }
+        if (slash == NULL) {
+            break;
+        }
+        start = slash + 1;
+    }
+    return 0;
+}
+
 static int ss_dt_resolve_target(jvmtiEnv *jvmti_env)
 {
     jclass klass;
@@ -221,7 +265,8 @@ static int ss_dt_resolve_target(jvmtiEnv *jvmti_env)
             continue;
         }
         if (name != NULL && sig != NULL
-            && strcmp(name, s_method_name) == 0 && strcmp(sig, s_sig) == 0) {
+            && ss_dt_method_name_matches(name, s_method_name)
+            && strcmp(sig, s_sig) == 0) {
             s_target_method = methods[i];
             found = 1;
         }
@@ -591,6 +636,14 @@ static int ss_dt_try_arm(jvmtiEnv *jvmti_env)
                    "attempt=%d target=0 class=%s method=%s", attempts, s_class_dot,
                    s_method_name);
         }
+        if (attempts >= SS_DT_MAX_ATTEMPTS) {
+            ss_dt_write_status("disabled:target-not-resolved");
+            ss_log(SS_LEVEL_WARN, "deathtrap.native.disabled",
+                   "reason=target-not-resolved class=%s method=%s sig=%s attempts=%d "
+                   "action=java-fallback",
+                   s_class_dot, s_method_name, s_sig, attempts);
+            return -1;
+        }
         return 0;
     }
     thread = ss_dt_find_thread(jvmti_env);
@@ -599,6 +652,14 @@ static int ss_dt_try_arm(jvmtiEnv *jvmti_env)
         if (attempts <= 10) {
             ss_log(SS_LEVEL_DEBUG, "deathtrap.native.wait",
                    "attempt=%d target=1 thread=0 name=%s", attempts, s_thread_name);
+        }
+        if (attempts >= SS_DT_MAX_ATTEMPTS) {
+            ss_dt_write_status("disabled:thread-not-found");
+            ss_log(SS_LEVEL_WARN, "deathtrap.native.disabled",
+                   "reason=thread-not-found class=%s method=%s thread=%s attempts=%d "
+                   "action=java-fallback",
+                   s_class_dot, s_method_name, s_thread_name, attempts);
+            return -1;
         }
         return 0;
     }

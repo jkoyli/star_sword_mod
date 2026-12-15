@@ -146,6 +146,13 @@ public final class PolicyRuntime implements AutoCloseable {
         if (entry != null && "STARTUP_AGENTPATH".equalsIgnoreCase(entry.trim())) {
             return ORDER_FIRST;
         }
+        // 3-0/3-2：ITS/ITDS 服务层已执行（含 T-1 helper 预启动）同样属于最早进场，
+        // 不再把"没有启动器参数"误报成 later。
+        String early = System.getProperty("star_sword.earlyentry");
+        if (early != null && ("its".equalsIgnoreCase(early.trim())
+                || "itds".equalsIgnoreCase(early.trim()))) {
+            return ORDER_FIRST;
+        }
         try {
             for (String argument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
                 if (argument != null && argument.contains("-agentpath")) {

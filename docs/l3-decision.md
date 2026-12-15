@@ -141,7 +141,7 @@ TRIAL result=redefined
 | --- | --- | --- | --- |
 | L2 回滚 | `ContractL2Policy` + `ContractProbe` + reclaim + `GuardTransformer` 缓存的 applied 整类字节 | 白名单成员的"语义被替换"可干跑、可执行、可验证、有限次、可 panic | 只回滚到"上次健康 applied"，不是"原版"；没有 applied 快照时 `eligible=false` |
 | S3′ 可逆隔离 | `S3Quarantine` / `S3QuarantinePatch` / `S3Baseline` | 对 `UNKNOWN` 来源的 transformer 做有界、可逆的 `transform` 方法体隔离 | 不处理"对手自校验 transformer 类"；默认 dryrun |
-| attachguard | native `Agent_OnAttach` hook | 阻止运行期新增 Java agent（默认 block，独立基线不随 mode 降级） | 不覆盖 native `loadAgentPath` / 启动期 `-agentpath` / 进程注入 |
+| attachguard | native `Agent_OnAttach` hook + `GetProcAddress(...,"Agent_OnAttach")` 覆盖点 | 阻止运行期新增 Java agent（默认 block，独立基线不随 mode 降级）；GetProcAddress 覆盖点安装成功时，经该解析的 native `loadAgentPath`/`loadAgentLibrary` 也纳入覆盖 | 不覆盖不经过 GetProcAddress 的直接调用、启动期 `-agentpath` 与进程注入；状态 `covers=` 如实区分 |
 
 **能力上限要如实写**：reclaim 到上限或不可用时，L2 只能"检测 + 上报 + 交给 L1"，
 不能假装写回成功；L3 不提供"整类原版还原"。

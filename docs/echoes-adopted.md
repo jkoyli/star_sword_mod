@@ -47,10 +47,14 @@
 ## 3. F3 事件闸门（S4）
 
 - **三态：照抄+自我豁免。**
-- `ASMEventHandler.invoke` HEAD 按 handler 所属 jar 跳过未授权者；
-  E1–E7 与注册事件无条件放行。
+- 事件闸门按 handler 所属 jar 跳过未授权者；E1–E7 与注册事件无条件放行。
 - 默认 `eventgate=report`；enforce 记 `eventgate.skip class=… event=…`。
-- 代码：`guard/EventGate.java` + `mixin/ASMEventHandlerMixin.java`。
+- 代码：`guard/EventGate.java` + `guard/EventGateBridge.java`。**挂点变更（批次 3-1）**：
+  `net.minecraftforge.eventbus` 在 Mixin 配置注册前已由启动层 `ModuleClassLoader` 加载
+  （`FML found EventBus version` 早于 `Registering mixin config`），`@Mixin(ASMEventHandler.class)`
+  不可达并持续 `MissingHandler: starSword$eventGate`；现改为在 `FMLLoadComplete` 用反射包装已注册
+  `ASMEventHandler` 的 `handler` 字段，不修改监听器列表/对象身份，并由 2s 周期扫描覆盖后注册监听器。
+  运行期以 `eventgate.hook kind=reflection-asmeventhandler-handler eventClasses=<n> wrapped=<n>` 验证。
 
 ## 4. F4 Mixin handler 抹除（S5）
 

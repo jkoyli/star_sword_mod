@@ -42,6 +42,8 @@ public final class DispatchPolicy {
 
     private static final String SELF_PREFIX =
             "cn.autoforged.star_sword_mod_1785589476.";
+    private static final String SELF_EARLY_PREFIX =
+            "cn.autoforged.star_sword_early.";
 
     /** Forge/ModLauncher 启动服务接口（按全限定名判定，避免编译期依赖）。 */
     private static final Set<String> LAUNCH_SERVICE_INTERFACES = Set.of(
@@ -68,7 +70,8 @@ public final class DispatchPolicy {
 
     /** 我方类：绝对不处置。 */
     public static boolean isSelfClass(String className) {
-        return className != null && className.startsWith(SELF_PREFIX);
+        return className != null && (className.startsWith(SELF_PREFIX)
+                || className.startsWith(SELF_EARLY_PREFIX));
     }
 
     /** 平台或我方：直接拒绝。 */

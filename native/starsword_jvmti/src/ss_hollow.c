@@ -91,6 +91,27 @@ static volatile int s_target_table_usable = 0;
 static volatile int s_target_count = 0;
 static volatile long s_target_lock = 0;
 
+/* ---- 3-4：AdmissionHold → native CFLH ----------------------------------
+ * Java 侧把 AdmissionHold 中 V1 持有的类写到 <hollowdir>/admission.tsv：
+ *   version 1 / pid <pid> / keepclinit <0|1> / class <internal> ...
+ * CFLH 每秒刷新一次；PID 不匹配即整表失效。命中即按 V1 规则打空，
+ * keepclinit=1 保留 <clinit>，0 则连同 <clinit> 一起清成 RETURN。
+ */
+#define SS_ADMISSION_FILE "admission.tsv"
+#define SS_ADMISSION_REFRESH_MS 1000
+#define SS_ADMISSION_MAX_BYTES (1024u * 1024u)
+static unsigned int *volatile s_adm_table = NULL;
+static volatile int s_adm_active = 0;
+static volatile int s_adm_keep_clinit = 1;
+static volatile int s_adm_checked = 0;
+static volatile long long s_adm_last_refresh_ms = 0;
+static volatile int s_adm_count = 0;
+static volatile long long s_adm_hits = 0;
+static volatile long long s_adm_fails = 0;
+static volatile int s_adm_last_logged_active = -1;
+static volatile int s_adm_last_logged_count = -1;
+static unsigned long long ss_hollow_pid(void);
+
 static void ss_hollow_target_lock(void)
 {
 #if defined(_WIN32)
@@ -242,13 +263,156 @@ static void ss_hollow_publish_targets(unsigned int *table, int count)
     free(old);
 }
 
+/* ---- 3-4：admission.tsv（AdmissionHold 的 native 侧只读快照） ------------ */
+
+static void ss_admission_publish(unsigned int *table, int count, int keep_clinit,
+                                 int active)
+{
+    unsigned int *old = NULL;
+
+    ss_hollow_target_lock();
+    old = s_adm_table;
+    s_adm_table = table;
+    s_adm_active = active ? 1 : 0;
+    s_adm_count = active ? count : 0;
+    s_adm_keep_clinit = keep_clinit ? 1 : 0;
+    ss_hollow_target_unlock();
+    free(old);
+}
+
+static void ss_admission_refresh(void)
+{
+    char path[SS_MAX_PATH];
+    FILE *fp = NULL;
+    char line[512];
+    unsigned int *table = NULL;
+    unsigned long long pid = 0ULL;
+    int has_pid = 0;
+    int keep_clinit = 1;
+    int count = 0;
+    int active = 0;
+
+    if (s_adm_checked
+        && ss_now_ms() - s_adm_last_refresh_ms < SS_ADMISSION_REFRESH_MS) {
+        return;
+    }
+    s_adm_last_refresh_ms = ss_now_ms();
+    s_adm_checked = 1;
+
+    ss_path_join(path, sizeof(path), s_dir, SS_ADMISSION_FILE);
+    fp = ss_fopen_utf8(path, "rb");
+    if (fp == NULL) {
+        ss_admission_publish(NULL, 0, keep_clinit, 0);
+        if (s_adm_last_logged_active != 0) {
+            s_adm_last_logged_active = 0;
+            s_adm_last_logged_count = 0;
+            ss_log(SS_LEVEL_INFO, "admission.hold.load",
+                   "active=0 classes=0 reason=file-absent file=%s", path);
+        }
+        return;
+    }
+    table = (unsigned int *)calloc(SS_HOLLOW_TARGET_SLOTS, sizeof(unsigned int));
+    if (table == NULL) {
+        fclose(fp);
+        (void)ss_atomic_inc64(&s_adm_fails);
+        return;
+    }
+    while (fgets(line, (int)sizeof(line), fp) != NULL) {
+        char *p = line;
+        char *nl = strpbrk(p, "\r\n");
+        if (nl != NULL) {
+            *nl = '\0';
+        }
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (*p == '\0' || *p == '#') {
+            continue;
+        }
+        if (strncmp(p, "version ", 8) == 0) {
+            continue;
+        }
+        if (strncmp(p, "pid ", 4) == 0) {
+            pid = strtoull(p + 4, NULL, 10);
+            has_pid = 1;
+            continue;
+        }
+        if (strncmp(p, "keepclinit ", 11) == 0) {
+            keep_clinit = (p[11] == '1') ? 1 : 0;
+            continue;
+        }
+        if (strncmp(p, "class ", 6) == 0) {
+            char *name = p + 6;
+            char *end = name + strlen(name);
+            while (end > name && (end[-1] == ' ' || end[-1] == '\t')) {
+                *--end = '\0';
+            }
+            if (*name != '\0' && count < 8192) {
+                if (ss_hollow_target_insert(table, name, strlen(name))) {
+                    count++;
+                }
+            }
+            continue;
+        }
+    }
+    fclose(fp);
+
+    if (!has_pid || pid != ss_hollow_pid() || count <= 0) {
+        free(table);
+        table = NULL;
+        active = 0;
+        count = 0;
+    } else {
+        active = 1;
+    }
+    ss_admission_publish(table, count, keep_clinit, active);
+    if (s_adm_last_logged_active != active || s_adm_last_logged_count != count) {
+        s_adm_last_logged_active = active;
+        s_adm_last_logged_count = count;
+        ss_log(SS_LEVEL_INFO, "admission.hold.load",
+               "active=%d classes=%d keepclinit=%d pidMatch=%d file=%s",
+               active, count, keep_clinit, (active && has_pid) ? 1 : 0, path);
+    }
+}
+
+static int ss_admission_is_target(const char *name, int *out_keep_clinit)
+{
+    int found = 0;
+    int active = 0;
+    int keep = 1;
+    unsigned int *table = NULL;
+
+    ss_hollow_target_lock();
+    active = s_adm_active;
+    table = s_adm_table;
+    keep = s_adm_keep_clinit;
+    if (active && table != NULL && name != NULL && name[0] != '\0') {
+        found = ss_hollow_table_contains(table, name);
+    }
+    ss_hollow_target_unlock();
+    if (out_keep_clinit != NULL) {
+        *out_keep_clinit = keep;
+    }
+    return found;
+}
+
+static void ss_admission_summary(void)
+{
+    if (s_adm_hits > 0 || s_adm_fails > 0 || s_adm_count > 0) {
+        ss_log(SS_LEVEL_INFO, "admission.hold.summary",
+               "classes=%d hits=%lld fails=%lld keepclinit=%d",
+               s_adm_count, s_adm_hits, s_adm_fails, s_adm_keep_clinit);
+    }
+}
+
 /* 平台/我方类：即使 Java 侧写错了也不在 native 侧替换。斜杠形式（CFLH 的 name 是内部名）。 */
 static const char *const SS_HOLLOW_REFUSED_PREFIXES[] = {
     "java/", "javax/", "jdk/", "sun/", "com/sun/",
     "net/minecraft/", "net/minecraftforge/", "cpw/mods/", "org/spongepowered/",
     "com/mojang/", "org/objectweb/asm/", "org/slf4j/", "org/apache/logging/",
     "io/netty/", "it/unimi/", "org/lwjgl/", "com/google/",
-    "cn/autoforged/star_sword_mod_1785589476/"
+    "cn/autoforged/star_sword_mod_1785589476/",
+    "cn/autoforged/star_sword_early/"
 };
 
 static unsigned long long ss_hollow_pid(void)
@@ -1090,6 +1254,8 @@ int ss_hollow_lookup(jvmtiEnv *jvmti_env, JNIEnv *jni_env, jobject protection_do
     long long hits = 0;
     long long genfails = 0;
     int persist_target = 0;
+    int admission_target = 0;
+    int admission_keep_clinit = 1;
 
     if (out_data == NULL || out_len == NULL) {
         return 0;
@@ -1115,10 +1281,16 @@ int ss_hollow_lookup(jvmtiEnv *jvmti_env, JNIEnv *jni_env, jobject protection_do
     if (ss_now_ms() - s_last_refresh_ms >= SS_HOLLOW_REFRESH_MS || !s_state_checked) {
         s_last_refresh_ms = ss_now_ms();
         ss_hollow_refresh();
+        ss_admission_refresh();
+    } else if (!s_adm_checked
+               || ss_now_ms() - s_adm_last_refresh_ms >= SS_ADMISSION_REFRESH_MS) {
+        ss_admission_refresh();
     }
-    /* persist 优先：persist.tsv 已加载时只认它的类名集合；否则回到 active.tsv 的 PID 门。 */
+    /* persist 优先：persist.tsv 已加载时只认它的类名集合；否则回到 active.tsv 的 PID 门。
+     * 3-4：AdmissionHold 的 V1 持有表独立于两者，任何情况下都参与判定。 */
     persist_target = ss_hollow_persist_is_target(slash_name);
-    if (!persist_target && !s_active) {
+    admission_target = ss_admission_is_target(slash_name, &admission_keep_clinit);
+    if (!persist_target && !s_active && !admission_target) {
         return 0;
     }
     if (ss_hollow_refused(slash_name)) {
@@ -1152,6 +1324,8 @@ int ss_hollow_lookup(jvmtiEnv *jvmti_env, JNIEnv *jni_env, jobject protection_do
         if (!ss_hollow_persist_codesource_ok(jni_env, protection_domain, slash_name)) {
             return 0;
         }
+    } else if (admission_target) {
+        /* V1 持有表按类名命中；平台/我方前缀已在上面拒绝。 */
     } else {
         if (!ss_hollow_name_is_target(slash_name)) {
             long long missing = ss_atomic_inc64(&s_missing);
@@ -1187,8 +1361,10 @@ int ss_hollow_lookup(jvmtiEnv *jvmti_env, JNIEnv *jni_env, jobject protection_do
 
     /* ---- 1) native 侧生成（优先） ------------------------------------- */
     gen_reason[0] = '\0';
-    if (ss_hollowgen_generate(class_data, class_data_len, &generated, &generated_len,
-                              &generated_methods, gen_reason, sizeof(gen_reason))) {
+    if (ss_hollowgen_generate_ex(class_data, class_data_len,
+                                 admission_target ? admission_keep_clinit : 1,
+                                 &generated, &generated_len,
+                                 &generated_methods, gen_reason, sizeof(gen_reason))) {
         if (ss_hollow_handoff(jvmti_env, generated, generated_len,
                               out_data, out_len, &aerr)) {
             free(generated);
@@ -1199,6 +1375,19 @@ int ss_hollow_lookup(jvmtiEnv *jvmti_env, JNIEnv *jni_env, jobject protection_do
                 (void)ss_atomic_inc64(&s_persist_hits);
                 /* 命中计数要能在 status 里看到；persist 目标集合有限，单次落盘可接受。 */
                 ss_hollow_write_status();
+            }
+            if (admission_target) {
+                long long admHits = ss_atomic_inc64(&s_adm_hits);
+                if (admHits <= 50 || (admHits % 100) == 0) {
+                    ss_log(SS_LEVEL_INFO, "admission.nativehold",
+                           "class=%s methods=%d bytes=%ld keepclinit=%d source=nativeGenerated count=%lld",
+                           slash_name, generated_methods, (long)generated_len,
+                           admission_keep_clinit, admHits);
+                }
+                ss_log(SS_LEVEL_INFO, "admission.loadhollow",
+                       "class=%s methods=%d bytes=%ld keepclinit=%d v=blocked path=nativeCflh",
+                       slash_name, generated_methods, (long)generated_len,
+                       admission_keep_clinit);
             }
             if (hits <= 50 || (hits % 100) == 0) {
                 ss_log(SS_LEVEL_INFO, "dispatch.loadhollow",
@@ -1291,4 +1480,5 @@ void ss_hollow_summary(void)
            s_persist_mismatch,
            s_hits, s_generated, s_fallback, s_genfails,
            s_missing, s_fails, s_refused, s_dir);
+    ss_admission_summary();
 }

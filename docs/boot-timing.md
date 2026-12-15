@@ -9,14 +9,40 @@
 
 | 层 | 入口 | 时机 | 本模组用法 |
 | --- | --- | --- | --- |
-| ① premain | `-javaagent` / `-agentpath` | 早于 ModLauncher/Launcher | **首选**：`StarSwordAgent.premain` / native `Agent_OnLoad`；编辑器生成参数 |
-| ② ModLauncher 服务 | `ITransformationService` / `ILaunchPluginService` / `ITransformerDiscoveryService` | 与抢跑者同级，早于 mod 发现 | 声明 `EarlyEntryService` / `EarlyDiscoveryHook`；只做点火（marker、policy），`transformers()`/`candidates()` 为空 |
-| ③ mod | Forge `@Mod` | 普通 mod 加载 | 功能层、面板、命令 |
-| ④ Mixin | 编译期织入 | 类加载时 | 最后兜底，失败可见 |
+| ① premain | `-javaagent` / `-agentpath` | 早于 ModLauncher/Launcher | 启动器显式参数时的最快层：`StarSwordAgent.premain`（可选 `nativeattach=` 预启动 helper）/ native `Agent_OnLoad`；不要求玩家配置 |
+| ② ModLauncher 服务 | `ITransformationService`（ITS）/ `ITransformerDiscoveryService`（ITDS） | 早于 mod 发现 | **不靠启动器参数的默认最早层**：`mods/star_sword_early.jar` 提供 ITS `cn.autoforged.star_sword_early.EarlyEntryService`，写 marker、启动 policy、并起 **T-1 helper 预启动**（native attach）；`transformers()` 恒空 |
+| ③ mod | Forge `@Mod` | 普通 mod 加载 | 功能层、面板、命令；`PocAgentBootstrap` 在 `FMLLoadComplete` 追加 Java 钩子，并在预启动失败时走 native→java→self→jcmd 阶梯兜底 |
+| ④ Mixin | 编译期织入 | 类加载时 | 最后兜底，失败可见；EventGate 已改为运行时反射包装（见 `docs/echoes-adopted.md` §3） |
 
-> 注意：`ITransformerDiscoveryService` 由 Forge 的 `ModDirTransformerDiscoverer` 从 `mods/`
-> 扫描（抢跑者 jar 就在 `mods/` 里也能生效）；`ITransformationService` 走启动 classpath 的
-> `ServiceLoader`，普通 `mods/` 安装通常不会被当作 ITS 加载。两者不要混为一谈。
+**实测加载规则（Forge 47 / ModLauncher 10，2026-12-15 真机服务端验证）**
+
+- `ModDirTransformerDiscoverer` 只从 `mods/` 扫描提供 `ITransformationService` / `IModLocator` /
+  `IDependencyLocator` 的 jar，并把该 jar 从普通 mod 发现中排除；因此**主 mod jar 不能再带 ITS 服务声明**，
+  否则会被当成早期服务而不会作为 mod 加载。分发包现在是主 jar + `star_sword_early.jar`（资源内嵌，
+  模组启动时自部署到 `mods/`，下次启动生效）。
+- 早期服务 jar 必须与主 jar **不同 Java 包**：两个模块导出同一 package 会在 ModLauncher
+  构建模块层时抛 `ResolutionException`（实测 2026-12-15 修复为 `cn.autoforged.star_sword_early`）。
+- 放在 `mods/` 里的 `META-INF/services/...ITransformerDiscoveryService` **不会**被 ModLauncher 加载：
+  ITDS 只从启动 classpath 服务层发现。`EarlyDiscoveryHook` 仅作为 classpath 安装的适配保留，
+  默认路径靠 ITS。不要把“ITDS 在 mods 里”当作生效前提。
+- `order.premain`：`-agentpath`、或 ITS/ITDS 已执行（`star_sword.earlyentry=its|itds`）均记为 `first`；
+  marker 的 `order.premain=first` 写入 `logs/star_sword_early.marker`，policy/agent status 同源显示。
+
+**3-0 自动进场顺序与可验证字段**
+
+1. 服务层（ITS）先写 marker/`entry.selected=its`（或 ITDS 的 `itds`），随即启动 T-1 helper 预启动：
+   从主 jar 解出内嵌 agent jar 与 native DLL 到 `config/star_sword/early/`，helper 进程 `Attacher`
+   以 `--lib` 调 `loadAgentPath`（native 最快通道），`logs/star_sword_entry.log` 记录
+   `entry.prestart=pending` → `entry.prestart=ok` 或 `entry.fallback reason=...`。
+2. 预启动成功：`entry.selected=its+helper`；`PocAgentBootstrap` 读到 `entry.prestart=ok` 后跳过 native 阶梯，
+   只追加 Java 钩子（`EntryMode=EARLY_PRESTART`）。
+3. 预启动失败/不可用：写 `entry.fallback reason=<main-jar-not-found|agent-jar-missing|native-lib-missing|helper-exit-N|helper-timeout|...>`，
+   运行期仍按 native→java→self→jcmd 阶梯兜底，成功时 `entry.selected=runtime-attach`（`self-attach`/`jcmd` 同理）。
+4. 验证入口：服务端/客户端看 `logs/star_sword_early.marker`、`logs/star_sword_entry.log`、
+   `/starsword agent status` 的 `entry: entry=its ... entry.selected=... entry.prestart=... [entry.fallback=...]`；
+   native 侧 `logs/star_sword_jvmti.log` 应出现 `attachguard.ready.pending`（默认 block 等 Java 就绪）与
+   后续 `attachguard.promoted mode=block source=ready-file ... key=present`；Java agent 侧写
+   `.trust-cache.tsv`/`.attachguard-ready`，证明自己的 Java agent 在 block 预留下仍被放行并完成转正。
 
 ## 2. JVMTI 链序规则
 

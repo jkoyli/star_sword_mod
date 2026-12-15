@@ -42,6 +42,8 @@ public class ModBusEvents {
      */
     @SubscribeEvent
     public static void onLoadComplete(FMLLoadCompleteEvent event) {
+        // 3-1：EventGate 运行时挂点（ASMEventHandler 属启动层，Mixin 不可达）。
+        event.enqueueWork(cn.autoforged.star_sword_mod_1785589476.guard.EventGateBridge::install);
         // 先自检 Mixin 是否真的落到了目标类上（agent 之前做，量的是 Mixin 单独的结果）。
         event.enqueueWork(MixinProbe::run);
         event.enqueueWork(PocAgentBootstrap::installIfEnabled);

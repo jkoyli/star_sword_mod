@@ -214,6 +214,19 @@ public final class PocAgentBootstrap {
             return;
         }
 
+        // 3-0：ITS/ITDS 服务层已启动 T-1 helper 预启动；等待它给出 ok/fail（通常早已完成）。
+        String prestart = waitForPrestart(5_000L);
+        boolean earlyPrestartOk = "ok".equals(prestart);
+        String selected = System.getProperty("star_sword.entry.selected", "none");
+        String fallbackReason = System.getProperty("star_sword.entry.fallback", "");
+        log("entry.selected=" + selected + " entry.prestart=" + prestart
+                + (fallbackReason.isBlank() ? "" : " entry.fallback reason=" + fallbackReason));
+        if ("fail".equals(prestart)) {
+            // 失败只记录；下面照常走运行期阶梯（native -> java -> self -> jcmd）。
+            log("entry.fallback reason=" + (fallbackReason.isBlank() ? "prestart-failed" : fallbackReason)
+                    + " action=runtime-attach-later");
+        }
+
         NativeChannel.Plan plan = NativeChannel.plan(pid, agentJar, gameDir);
         log("通道选择 request=" + plan.request
                 + " 尝试native=" + plan.tryNative
@@ -239,6 +252,11 @@ public final class PocAgentBootstrap {
             nativeOk = true;
             log("启动期 -agentpath 已生效：跳过 native 阶梯（tier 1/2/6）");
             AgentStatus.reportChannel(AgentStatus.Channel.NATIVE, "启动期 -agentpath");
+        } else if (earlyPrestartOk) {
+            // 3-0：T-1 helper 已在服务层阶段把 native 装好；跳过 native 阶梯，后面追加 Java 钩子。
+            nativeOk = true;
+            log("entry.prestart=ok：native 已由 ITS/ITDS 预启动，跳过 native 阶梯（tier 1/2/6）");
+            AgentStatus.reportChannel(AgentStatus.Channel.NATIVE, "ITS/ITDS T-1 helper 预启动");
         } else if (plan.tryNative) {
             if (!plan.platformSupported) {
                 String detail = "请求 native 通道但当前平台不支持";
@@ -266,6 +284,7 @@ public final class PocAgentBootstrap {
                     log("native 通道已就绪 lib=" + kind
                             + " options=" + plan.libOptions);
                     AgentStatus.reportChannel(AgentStatus.Channel.NATIVE, kind);
+                    markSelected("runtime-attach", "native helper");
                 } else {
                     nativeExit = exit;
                     FailureReason reason = reasonForExit(exit);
@@ -279,9 +298,13 @@ public final class PocAgentBootstrap {
             // native 负责反腐蚀；断根/清场/血量过滤/攻击取消等功能层仍依赖 Java 钩子。
             // 所以 native 成功后不能直接 return，必须追加 java helper（除非显式关闭）。
             appendJavaHooksIfEnabled(java, agentJar, pid, javaOptions, ladderFile);
-            AgentStatus.reportEntryMode(startup.nativeAgentpath
-                    ? EntryMode.STARTUP_AGENTPATH : EntryMode.RUNTIME_ATTACH,
-                    startup.nativeAgentpath ? "启动期 -agentpath" : "运行期 helper attach");
+            EntryMode mode = startup.nativeAgentpath
+                    ? EntryMode.STARTUP_AGENTPATH
+                    : (earlyPrestartOk ? EntryMode.EARLY_PRESTART : EntryMode.RUNTIME_ATTACH);
+            String detail = startup.nativeAgentpath
+                    ? "启动期 -agentpath"
+                    : (earlyPrestartOk ? "ITS/ITDS T-1 helper 预启动" : "运行期 helper attach");
+            AgentStatus.reportEntryMode(mode, detail);
             return;
         }
 
@@ -296,6 +319,7 @@ public final class PocAgentBootstrap {
                 log("java 通道已就绪 jar=" + agentJar.getName() + "（档 3）");
                 AgentStatus.reportChannel(AgentStatus.Channel.JAVA, "java agent（档 3）");
                 AgentStatus.reportEntryMode(EntryMode.RUNTIME_ATTACH, "运行期 helper attach（档 3）");
+                markSelected("runtime-attach", "java helper tier3");
                 return;
             }
             log("档 3 loadAgent 失败 exit=" + exit3 + "，尝试档 4（空 options 两条变体）");
@@ -305,6 +329,7 @@ public final class PocAgentBootstrap {
                 log("java 通道已就绪 jar=" + agentJar.getName() + "（档 4 空 options）");
                 AgentStatus.reportChannel(AgentStatus.Channel.JAVA, "java agent（档 4 空 options）");
                 AgentStatus.reportEntryMode(EntryMode.RUNTIME_ATTACH, "运行期 helper attach（档 4）");
+                markSelected("runtime-attach", "java helper tier4");
                 return;
             }
             javaExit = exit4 != 0 ? exit4 : exit3;
@@ -322,6 +347,7 @@ public final class PocAgentBootstrap {
             AgentStatus.reportChannel(AgentStatus.Channel.JAVA, "进程内自附加（档 5）");
             AgentStatus.reportEntryMode(EntryMode.SELF_ATTACH, "进程内自附加（allowAttachSelf）");
             log("方法层通道已就绪：进程内自附加（档 5）");
+            markSelected("self-attach", "tier5");
             return;
         }
 
@@ -348,6 +374,7 @@ public final class PocAgentBootstrap {
                 log("native 通道已就绪（档 6 jcmd），lib=" + nativeLib.getName());
                 AgentStatus.reportChannel(AgentStatus.Channel.NATIVE, "jcmd JVMTI.agent_load（档 6）");
                 AgentStatus.reportEntryMode(EntryMode.RUNTIME_ATTACH, "jcmd 回退（档 6）");
+                markSelected("runtime-attach", "jcmd tier6");
                 appendJavaHooksIfEnabled(java, agentJar, pid, javaOptions, ladderFile);
                 return;
             }
@@ -915,6 +942,37 @@ public final class PocAgentBootstrap {
         }
         return cause.getClass().getName()
                 + (cause.getMessage() == null ? "" : ": " + cause.getMessage());
+    }
+
+    /** 3-0：等待 ITS/ITDS 预启动状态落定；超时仍按 pending 交给后续阶梯兜底。 */
+    private static String waitForPrestart(long maxMillis) {
+        long deadline = System.nanoTime() + Math.max(0L, maxMillis) * 1_000_000L;
+        String state = System.getProperty("star_sword.entry.prestart", "none");
+        while (!isTerminalPrestart(state) && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            state = System.getProperty("star_sword.entry.prestart", "none");
+        }
+        return state == null || state.isBlank() ? "none" : state;
+    }
+
+    private static boolean isTerminalPrestart(String state) {
+        return "ok".equals(state) || "fail".equals(state) || "skipped".equals(state)
+                || "off".equals(state);
+    }
+
+    /** 3-0：记录最终选中的进场机制（系统属性 + 日志）。 */
+    private static void markSelected(String value, String detail) {
+        try {
+            System.setProperty("star_sword.entry.selected", value);
+        } catch (Throwable ignored) {
+            // 状态属性写不进去不影响已完成的进场
+        }
+        log("entry.selected=" + value + (detail == null || detail.isBlank() ? "" : " detail=" + detail));
     }
 
     private static void log(String message) {

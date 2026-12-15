@@ -1614,7 +1614,7 @@ int ss_attachguard_write_status(void)
             s_attachguard_armed ? "ok" : (s_attachguard.unavailable[0] != '\0' ? "not-armed" : "unknown"),
             s_attachguard.ready_pending ? "pending" : "applied",
             s_attachguard.getproc_installed
-                ? "java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered"
+                ? "java-agent+getprocaddr-agent-on-attach(loadAgentPath/loadAgentLibrary=covered);native-direct-call-not-covered"
                 : "java-agent-only;native-loadAgentPath-not-covered");
     fclose(fp);
     return 0;

@@ -641,7 +641,7 @@ static int hg_write_hollow_code(hg_writer *w, unsigned int name_index,
 
 /* 方法是否可打空：与 Java HollowPatcher.hollowable 完全一致。 */
 static int hg_method_hollowable(unsigned int access, const hg_utf8 *name,
-                                const hg_utf8 *desc, int *out_kind)
+                                const hg_utf8 *desc, int keep_clinit, int *out_kind)
 {
     static const char init_name[] = "<init>";
     static const char clinit_name[] = "<clinit>";
@@ -655,7 +655,14 @@ static int hg_method_hollowable(unsigned int access, const hg_utf8 *name,
     }
     if (name->len == (sizeof(clinit_name) - 1u)
         && memcmp(name->ptr, clinit_name, sizeof(clinit_name) - 1u) == 0) {
-        return 0;
+        /* V1 keepclinit：1 = 保留 <clinit>（旧行为），0 = 与 Java PluginGuardBatch 一样清成 RETURN。 */
+        if (keep_clinit) {
+            return 0;
+        }
+        if ((access & (HG_ACC_ABSTRACT | HG_ACC_NATIVE)) != 0) {
+            return 0;
+        }
+        return hg_return_kind(desc, out_kind);
     }
     if ((access & (HG_ACC_ABSTRACT | HG_ACC_NATIVE)) != 0) {
         return 0;
@@ -670,9 +677,10 @@ static int hg_method_hollowable(unsigned int access, const hg_utf8 *name,
 /* 生成主流程                                                                 */
 /* ------------------------------------------------------------------------- */
 
-int ss_hollowgen_generate(const unsigned char *class_data, size_t class_data_len,
-                          unsigned char **out_data, size_t *out_len,
-                          int *out_methods, char *reason, size_t reason_size)
+int ss_hollowgen_generate_ex(const unsigned char *class_data, size_t class_data_len,
+                             int keep_clinit,
+                             unsigned char **out_data, size_t *out_len,
+                             int *out_methods, char *reason, size_t reason_size)
 {
     hg_reader r;
     hg_writer w;
@@ -846,7 +854,8 @@ int ss_hollowgen_generate(const unsigned char *class_data, size_t class_data_len
             HG_SET_REASON(reason, reason_size, "badMethodNameOrDescriptor");
             goto done;
         }
-        eligible = hg_method_hollowable(m_access, &utf8[m_name], &utf8[m_desc], &kind);
+        eligible = hg_method_hollowable(m_access, &utf8[m_name], &utf8[m_desc],
+                                        keep_clinit, &kind);
         if (!hg_read_u2(&r, &attr_count)) {
             HG_SET_REASON(reason, reason_size, "truncatedMethodAttributes");
             goto done;
@@ -953,4 +962,13 @@ done:
     free(utf8);
     free(w.data);
     return ok;
+}
+
+/* 旧签名兼容：dispatch 路径保持原行为（保留 <clinit>）。 */
+int ss_hollowgen_generate(const unsigned char *class_data, size_t class_data_len,
+                          unsigned char **out_data, size_t *out_len,
+                          int *out_methods, char *reason, size_t reason_size)
+{
+    return ss_hollowgen_generate_ex(class_data, class_data_len, 1,
+                                    out_data, out_len, out_methods, reason, reason_size);
 }

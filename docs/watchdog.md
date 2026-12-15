@@ -59,6 +59,19 @@ watchdog.notify=console
 
 ---
 
+## 1.1 加载期/停 tick 门控的超时降级（批次 3-5）
+
+- Java agent 的 `WatchdogGate.repairGate()` 在 `tick=0`（loading）或 tick 不前进（no-tick-advance）时
+  不触发修复，避免加载期 retransform 打挂 Forge EventBus；代价是这段窗口内不修复。
+- 新增 `tickgatetimeoutms=<ms>`（默认 `60000`，`<=0` 关闭降级）：同一道门连续关闭超过阈值后，
+  loading/no-tick-advance 降级为允许修复，并打印
+  `repair.gate.degraded phase=<loading|no-tick-advance> waited=<ms> timeout=<ms> action=allowRepair`；
+  tick 读不到（`TICK_UNREADABLE`）仍保持关闭。
+- 启动代价评估（本批实测/历史夹具）：加载期 deferred 到首个稳定 tick 的窗口在纯 JVM 客户端约 5–9s
+  （日志 `repair.gate.open ... sinceAttach=8505ms`，deferred 末次约 6974ms），真机专用服务端 deferred
+  task 约 4.5s（`EntryLayerTest` 批内加载期 5.519s 量级；数据层防御全程生效，方法层在首 tick 后补齐）。
+  该窗口是加载期等待而非卡死，**本批不优化**；只增加 60s 超时降级，避免 tick 永久停住时修复能力被永久关掉。
+
 ## 2. 心跳格式（进程内 native 写）
 
 路径：`<GameDir>/logs/star_sword.heartbeat`，每 **2 秒**原子覆盖写一次（tmp + rename）。UTF-8，每行 `key=value`，**顺序可容忍**：

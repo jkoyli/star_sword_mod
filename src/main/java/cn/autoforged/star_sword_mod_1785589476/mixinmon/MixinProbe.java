@@ -50,8 +50,8 @@ public final class MixinProbe {
             e("net.minecraft.world.entity.LivingEntity", "starSword$setHealthReturn"),
             e("net.minecraft.world.entity.LivingEntity", "starSword$afterVanillaSave"),
             e("net.minecraft.world.entity.LivingEntity", "starSword$repairPersistedHealth"),
-            // 2.6.0 P4-F3：事件闸门（ASMEventHandler.invoke HEAD）。
-            e("net.minecraftforge.eventbus.ASMEventHandler", "starSword$eventGate"),
+            // 3-1：EventGate 不再 Mixin ASMEventHandler（该 jar 在启动层，Mixin 不可达；
+            // 改为 guard/EventGateBridge 在 FMLLoadComplete 反射包装 handler 字段）。
             // PlayerMixin / PlayerDropMixin / EntityMixin / EntityIsRemovedMixin / ServerPlayerMixin
             e("net.minecraft.world.entity.player.Player", "starSword$die"),
             // E3：取消被缴械时的 Player.drop(ItemStack, boolean) 源头（2 参重载）。

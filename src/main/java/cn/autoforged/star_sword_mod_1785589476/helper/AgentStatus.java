@@ -101,6 +101,8 @@ public final class AgentStatus {
         STARTUP_AGENTPATH,
         /** 启动期 {@code -javaagent}，未请求 native 早附加。 */
         STARTUP_JAVAAGENT,
+        /** 3-0：ITS/ITDS 服务层 T-1 helper 预启动（不要求启动器参数；早于 mod 发现）。 */
+        EARLY_PRESTART,
         /** 运行期外部 helper attach（上一版默认路径）。 */
         RUNTIME_ATTACH,
         /** 档 5：游戏进程内 {@code VirtualMachine.attach(self)}（需要 {@code -Djdk.attach.allowAttachSelf=true}）。 */
@@ -449,8 +451,12 @@ public final class AgentStatus {
             return EntryMode.STARTUP_JAVAAGENT;
         }
         EntryMode explicit = reportedEntryMode;
-        if (explicit == EntryMode.SELF_ATTACH || explicit == EntryMode.RUNTIME_ATTACH) {
+        if (explicit == EntryMode.EARLY_PRESTART || explicit == EntryMode.SELF_ATTACH
+                || explicit == EntryMode.RUNTIME_ATTACH) {
             return explicit;
+        }
+        if ("EARLY_PRESTART".equals(property)) {
+            return EntryMode.EARLY_PRESTART;
         }
         if ("RUNTIME_ATTACH".equals(property)) {
             return EntryMode.RUNTIME_ATTACH;
@@ -1009,10 +1015,11 @@ public final class AgentStatus {
     /**
      * ⑩ attachguard 状态行：档位 + native 是否真的武装 + <b>覆盖边界</b>。
      *
-     * <p>覆盖边界必须写在用户可见处：本守卫只覆盖 <b>Java agent 入口</b>
-     * （{@code instrument.dll!Agent_OnAttach}）。启动期 {@code -agentpath}、运行期
-     * {@code loadAgentPath}/{@code loadAgentLibrary}、以及进程注入都<b>不</b>经过这个入口，
-     * 不能被当成"防 native 注入"。
+     * <p>覆盖边界必须写在用户可见处：本守卫覆盖 Java agent 入口
+     * （{@code instrument.dll!Agent_OnAttach}），以及在 GetProcAddress 覆盖点安装成功时
+     * 通过 {@code GetProcAddress(..., "Agent_OnAttach")} 解析 native agent 的
+     * {@code loadAgentPath}/{@code loadAgentLibrary} 路径。启动期 {@code -agentpath}、
+     * 不经 GetProcAddress 的直接调用与进程注入仍<b>不</b>在覆盖内，不能被当成"防所有注入"。
      *
      * <p>{@code trusted=} 是本次启动 trust.jsonl 的可用条目数（运营 allowlist），
      * 不是密码学证明，也不改变 Phase A 的 audit 行为。
@@ -1043,8 +1050,8 @@ public final class AgentStatus {
             if (coversMatch.find()) {
                 String token = coversMatch.group(1);
                 if (token.contains("getprocaddr-agent-on-attach")) {
-                    covers = "java-agent + native getprocaddr(Agent_OnAttach); "
-                            + "native-direct-call-not-covered";
+                    covers = "java-agent + native loadAgentPath/loadAgentLibrary via "
+                            + "getprocaddr(Agent_OnAttach); native-direct-call-not-covered";
                 } else if (token.contains("java-agent-only")) {
                     covers = "java-agent only; native loadAgentPath/-agentpath NOT covered";
                 }

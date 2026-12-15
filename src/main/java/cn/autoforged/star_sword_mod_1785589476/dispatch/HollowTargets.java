@@ -35,7 +35,8 @@ public final class HollowTargets {
             "net/minecraft/", "net/minecraftforge/", "cpw/mods/", "org/spongepowered/",
             "com/mojang/", "org/objectweb/asm/", "org/slf4j/", "org/apache/logging/",
             "io/netty/", "it/unimi/", "org/lwjgl/", "com/google/",
-            "cn/autoforged/star_sword_mod_1785589476/"
+            "cn/autoforged/star_sword_mod_1785589476/",
+            "cn/autoforged/star_sword_early/"
     };
 
     private HollowTargets() {

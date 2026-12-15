@@ -647,5 +647,5 @@ native 侧在 **`GetEnv` 成功后、注册任何回调之前** `memcpy` 整张�
 - `sskey` 与 native 的 trust 路径匹配都只是"防误伤自己"的凭据/判据，**不是安全边界**：
   同用户可以伪造 key，复制同名 jar 也可以命中路径。SHA 复核在 Java 侧异步做，只告警、
   不回滚放行决定。
-- 状态行必须按实际能力写 `covers=`：装了 GetProcAddress 覆盖时为 `java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered`，否则为 `java-agent-only;native-loadAgentPath-not-covered`；
+- 状态行必须按实际能力写 `covers=`：装了 GetProcAddress 覆盖时为 `java-agent+getprocaddr-agent-on-attach(loadAgentPath/loadAgentLibrary=covered);native-direct-call-not-covered`（即 native `loadAgentPath`/`loadAgentLibrary` 经 GetProcAddress 解析 `Agent_OnAttach` 时纳入覆盖）；未安装时为 `java-agent-only;native-loadAgentPath-not-covered`。
   任何"防 native 注入 / 防注入"的表述都是夸大。

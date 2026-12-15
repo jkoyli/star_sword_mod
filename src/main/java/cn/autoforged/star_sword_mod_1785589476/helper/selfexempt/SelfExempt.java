@@ -39,6 +39,10 @@ public final class SelfExempt {
 
     /** E1/E2：本模组/agent 的包前缀。 */
     public static final String SELF_PACKAGE = "cn.autoforged.star_sword_mod_1785589476.";
+    /** 3-0/3-2：独立早期服务 companion jar 的包前缀（同样是“我方类”）。 */
+    public static final String SELF_PACKAGE_EARLY = "cn.autoforged.star_sword_early.";
+    /** 3-0/3-2：companion jar 固定文件名。 */
+    public static final String SELF_EARLY_JAR = "star_sword_early.jar";
     /** E2：agent jar 主类。 */
     public static final String AGENT_MAIN = "cn.autoforged.star_sword_mod_1785589476.agent.PocAgentBootstrap";
     /** E5：我方原生库文件前缀。 */
@@ -191,6 +195,11 @@ public final class SelfExempt {
         if (SELF_PATHS.contains(absolute)) {
             return true;
         }
+        // 3-0/3-2：与主 jar 同目录的早期服务 companion jar 同样属于我方。
+        if (self != null && self.getParent() != null
+                && absolute.equals(normalize(self.getParent().resolve(SELF_EARLY_JAR)))) {
+            return true;
+        }
         String sha = sha256(jar);
         return !sha.isEmpty() && SELF_SHA.contains(sha);
     }
@@ -201,7 +210,8 @@ public final class SelfExempt {
             return false;
         }
         String name = binaryName.replace('/', '.');
-        return name.startsWith(SELF_PACKAGE) || AGENT_MAIN.equals(name);
+        return name.startsWith(SELF_PACKAGE) || name.startsWith(SELF_PACKAGE_EARLY)
+                || AGENT_MAIN.equals(name);
     }
 
     public static boolean isSelfClass(Class<?> type) {

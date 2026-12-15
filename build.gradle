@@ -376,6 +376,34 @@ idea {
     }
 }
 
+// 3-0/3-2：独立早期服务 jar（只含纯 JDK 类 + ITS/ITDS 服务声明，无 mods.toml）。
+// Forge 的 ModDirTransformerDiscoverer 会把 mods/ 里提供 ITransformationService 的 jar
+// 当作早期服务并从普通 mod 发现中排除；且它与主 mod 必须在不同包（否则两个模块导出
+// 同一个 package，Java 模块解析直接 ResolutionException）。因此用独立 sourceSet/包名。
+sourceSets {
+    early {
+        java {
+            srcDir 'src/early/java'
+        }
+        compileClasspath += sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+    }
+}
+def ssEarlyJar = tasks.register('earlyJar', Jar) {
+    group = 'build'
+    description = 'Build star_sword_early.jar (ITS/ITDS early-entry service companion)'
+    archiveFileName = 'star_sword_early.jar'
+    destinationDirectory = layout.buildDirectory.dir('libs')
+    dependsOn tasks.named('compileEarlyJava')
+    from(sourceSets.early.output.classesDirs)
+    from('early-resources') {
+        include 'META-INF/services/*'
+    }
+    manifest {
+        attributes('Implementation-Title': 'star_sword_early', 'Implementation-Version': project.version)
+    }
+}
+
 // AutoForge: 手写资源与 DataGen 产物可能同名(去重见 pipeline.purge_datagen_duplicates),
 // EXCLUDE 保留先到的那份,不让 duplicate entry 炸掉构建。
 processResources {
@@ -392,6 +420,13 @@ processResources {
     // native 通道：把原生 JVMTI 库打进 jar 资源 starsword/native/<platform>/<lib>。
     // 传统上这一步是手工 `jar --update` 注入的，2.3.30 就漏过（native 通道直接不可用）。
     dependsOn 'stageNative'
+
+    // 3-0/3-2：把早期服务 companion jar 嵌进主 jar，运行时自部署到 mods/。
+    from(ssEarlyJar.flatMap { it.archiveFile }) {
+        into 'early'
+        rename { 'star_sword_early.jar' }
+    }
+    dependsOn ssEarlyJar
 }
 
 // ---------------------------------------------------------------------------

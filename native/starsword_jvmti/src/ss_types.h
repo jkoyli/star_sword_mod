@@ -46,7 +46,7 @@ extern "C" {
 /* ---- ⑩-C 任务 2：就绪文件 + 延迟武装（启动期 -agentpath 与 Java 写 TSV 的时序缺口） ---- */
 #define SS_ATTACHGUARD_READY_DEFAULT_MS 10000  /* 等就绪文件的默认上限（毫秒） */
 #define SS_ATTACHGUARD_READY_MIN_MS         0
-#define SS_ATTACHGUARD_READY_MAX_MS     60000
+#define SS_ATTACHGUARD_READY_MAX_MS    300000
 #define SS_ATTACHGUARD_READY_POLL_MS      200  /* 轮询周期；远快于 10s 预算，又不忙等 */
 #define SS_ATTACHGUARD_READY_LINE_MAX     256
 #define SS_ATTACHGUARD_DEFAULT_READY_PATH "config/star_sword/.attachguard-ready"

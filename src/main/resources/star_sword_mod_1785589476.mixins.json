@@ -1,5 +1,6 @@
 {
     "required": false,
+    "minVersion": "0.8",
     "injectors": {
         "defaultRequire": 1
     },
@@ -8,7 +9,6 @@
     "compatibilityLevel": "JAVA_17",
     "refmap": "star_sword_mod_1785589476.refmap.json",
     "mixins": [
-        "ASMEventHandlerMixin",
         "LivingEntityMixin",
         "EntityMixin",
         "EntityIsRemovedMixin",

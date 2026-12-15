@@ -119,6 +119,13 @@ public final class WatchdogGate {
     /** 默认需求窗口：120s 内至少两次 ADVANCING 才算"当前有调用需求"。 */
     public static final long DEFAULT_DEMAND_WINDOW_MILLIS = 120_000L;
 
+    /**
+     * 3-5：tick 门控超时。tick 停住（暂停/卡死/加载未完成）超过该时长后，
+     * 修复门降级为允许，避免一次永久停 tick 就把修复能力永久关掉。
+     * 默认 60s，足够覆盖正常加载期（真机观测到的 deferred 约 5–9s）。
+     */
+    public static final long DEFAULT_TICK_GATE_TIMEOUT_MILLIS = 60_000L;
+
     /** 上报给 mod 侧的两种"被摘"原因（与 {@code AgentStatus.FailureReason} 同名）。 */
     public static final String TAMPER_REASON_TRANSFORMER_REMOVED = "TRANSFORMER_REMOVED";
     public static final String TAMPER_REASON_INJECTION_OVERWRITTEN = "INJECTION_OVERWRITTEN";
@@ -200,6 +207,30 @@ public final class WatchdogGate {
             return new RepairGate(false, Phase.NOT_ADVANCED, "no-tick-advance");
         }
         return REPAIR_ALLOWED;
+    }
+
+    /**
+     * 3-5：带超时降级的修复门。tick 读不到（TICK_UNREADABLE）仍保持关闭；
+     * 但 loading / no-tick-advance 持续超过 timeoutMs 后降级为允许修复，
+     * 并以 reason 后缀 {@code -timeout-degraded} 标记，调用方据此写日志。
+     *
+     * @param closedSinceMs 门第一次关闭时的单调毫秒；{@code < 0} = 还没有基线
+     * @param timeoutMs     超时阈值；{@code <= 0} 表示不降级
+     */
+    public static RepairGate repairGateWithTimeout(long curTick, long lastTick,
+                                                   long closedSinceMs, long nowMs,
+                                                   long timeoutMs) {
+        RepairGate base = repairGate(curTick, lastTick);
+        if (base.allowRepair || timeoutMs <= 0L || closedSinceMs < 0L) {
+            return base;
+        }
+        if (nowMs - closedSinceMs < timeoutMs) {
+            return base;
+        }
+        if (base.phase == Phase.NOT_ADVANCED || base.phase == Phase.LOADING) {
+            return new RepairGate(true, Phase.STABLE, base.reason + "-timeout-degraded");
+        }
+        return base;
     }
 
     /** 一次判定的完整结果。 */

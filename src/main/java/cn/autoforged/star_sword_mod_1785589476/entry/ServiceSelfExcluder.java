@@ -30,8 +30,14 @@ public final class ServiceSelfExcluder {
     /** 本模组包前缀。 */
     public static final String SELF_PREFIX = "cn.autoforged.star_sword_mod_1785589476.";
 
+    /** 3-0/3-2：早期服务 companion jar 的包前缀。 */
+    public static final String SELF_EARLY_PREFIX = "cn.autoforged.star_sword_early.";
+
     /** 本模组资源路径前缀（services 文件里偶尔出现斜杠形式）。 */
     public static final String SELF_RESOURCE_PREFIX = "cn/autoforged/star_sword_mod_1785589476/";
+
+    /** 3-0/3-2：companion jar 的资源路径前缀。 */
+    public static final String SELF_EARLY_RESOURCE_PREFIX = "cn/autoforged/star_sword_early/";
 
     /** 本模组 modid 前缀。 */
     public static final String SELF_MOD_PREFIX = "star_sword_mod_1785589476";
@@ -82,6 +88,8 @@ public final class ServiceSelfExcluder {
         }
         return name.startsWith(SELF_PREFIX)
                 || name.equals("cn.autoforged.star_sword_mod_1785589476")
+                || name.startsWith(SELF_EARLY_PREFIX)
+                || name.startsWith(SELF_EARLY_RESOURCE_PREFIX)
                 || name.startsWith(SELF_RESOURCE_PREFIX)
                 || name.startsWith(SELF_MOD_PREFIX + ".")
                 || name.startsWith(SELF_MOD_PREFIX + "/");

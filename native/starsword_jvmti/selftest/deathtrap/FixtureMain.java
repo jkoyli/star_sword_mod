@@ -14,15 +14,17 @@ public final class FixtureMain {
 
     public static void main(String[] args) {
         float hp = args.length > 0 ? Float.parseFloat(args[0]) : 20.0f;
+        boolean srg = args.length > 1 && "srg".equals(args[1]);
+        long sleepMs = args.length > 2 ? Long.parseLong(args[2]) : 1200L;
         Health.AUTHORITY_HEALTH = hp;
 
         // 先加载目标类，再给 native 解析线程一点时间；真实环境里它早在玩家进服前就武装好了。
         // 先加载回调类（真实环境里 NativeDeathScreenBridge 早已加载）。
         Hook.calls = 0;
-        FakeMinecraft mc = new FakeMinecraft();
+        FakeMinecraft mc = srg ? new FakeSrgMinecraft() : new FakeMinecraft();
         FakeScreen normal = new FakeScreen("normal");
         try {
-            Thread.sleep(600);
+            Thread.sleep(sleepMs);
             String statusPath = System.getProperty("fixture.status", "");
             if (!statusPath.isEmpty()) {
                 try {
@@ -38,11 +40,19 @@ public final class FixtureMain {
             Thread.currentThread().interrupt();
         }
 
-        mc.setScreen(normal);
+        if (srg) {
+            ((FakeSrgMinecraft) mc).m_91152_(normal);
+        } else {
+            mc.setScreen(normal);
+        }
         System.out.println("NORMAL_OK=" + (mc.screen == normal));
 
         FakeDeathScreen death = new FakeDeathScreen();
-        mc.setScreen(death);
+        if (srg) {
+            ((FakeSrgMinecraft) mc).m_91152_(death);
+        } else {
+            mc.setScreen(death);
+        }
 
         System.out.println("FINAL_SCREEN="
                 + (mc.screen == null ? "null" : mc.screen.getClass().getSimpleName()));
@@ -81,12 +91,20 @@ final class FakeMouseHandler {
     }
 }
 
-final class FakeMinecraft {
+class FakeMinecraft {
     public FakeScreen screen;
     public FakeMouseHandler mouseHandler = new FakeMouseHandler();
     int setCalls;
 
     public void setScreen(FakeScreen screen) {
+        setCalls++;
+        this.screen = screen;
+    }
+}
+
+/** 生产（SRG）命名环境的等价类：Minecraft.setScreen 的方法名是 m_91152_。 */
+final class FakeSrgMinecraft extends FakeMinecraft {
+    public void m_91152_(FakeScreen screen) {
         setCalls++;
         this.screen = screen;
     }

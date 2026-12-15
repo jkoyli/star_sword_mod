@@ -62,6 +62,8 @@ public final class SeatGuardRuntime {
 
     /** 本模组包前缀（判断“我方席位”）。 */
     public static final String SELF_PREFIX = "cn.autoforged.star_sword_mod_1785589476.";
+    /** 3-0/3-2：早期服务 companion jar 的包前缀（我方 ITS 席位，不得当外来席位摘掉）。 */
+    public static final String SELF_EARLY_PREFIX = "cn.autoforged.star_sword_early.";
 
     /** 档位覆盖（PolicyBootstrap 未启动时使用）。 */
     public static final String PROP_MODE = "star_sword.seatguard";
@@ -1108,7 +1110,8 @@ public final class SeatGuardRuntime {
             return false;
         }
         String name = className.trim();
-        return !name.isEmpty() && name.startsWith(SELF_PREFIX);
+        return !name.isEmpty() && (name.startsWith(SELF_PREFIX)
+                || name.startsWith(SELF_EARLY_PREFIX));
     }
 
     private static boolean entryMatches(Map<Object, Object> map, Object key, Object value) {

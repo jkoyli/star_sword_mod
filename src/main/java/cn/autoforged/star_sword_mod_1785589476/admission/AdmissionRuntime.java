@@ -182,6 +182,12 @@ public final class AdmissionRuntime implements AutoCloseable {
             return;
         }
         running = true;
+        // 3-4：启动先写一次空/当前持有快照，避免上一进程 PID 的 admission.tsv 残留。
+        try {
+            AdmissionNativeHold.sync(policy.keepClinit(), log);
+        } catch (Throwable ignored) {
+            // file sync is best-effort; native CFLH ignores stale PID
+        }
         Thread thread = new Thread(this::loop, THREAD_NAME);
         thread.setDaemon(true);
         thread.setPriority(Thread.MIN_PRIORITY);
@@ -350,6 +356,12 @@ public final class AdmissionRuntime implements AutoCloseable {
         }
 
         int revoked = revokeTrustedInternal();
+        // 3-4：把 V1 持有类同步给 native CFLH（后续加载的类也能被拦）。
+        try {
+            AdmissionNativeHold.sync(policy.keepClinit(), log);
+        } catch (Throwable ignored) {
+            // best-effort; native reads the previous snapshot if write fails
+        }
         AdmissionState state = policy.state(contested, !enforced.isEmpty());
         return new RunReport(now, true, report.scanned().size(), report.deniedCount(),
                 executed, deferred, revoked, failed, state.token());

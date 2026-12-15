@@ -30,6 +30,21 @@ public final class EarlyEntryProbe {
         return propertyOr(EntryActivation.PROP_ORDER, DEFAULT_ORDER);
     }
 
+    /** 3-0：本次选中的进场机制（缺省 off）。 */
+    public static String selected() {
+        return propertyOr(EntryActivation.PROP_SELECTED, "off");
+    }
+
+    /** 3-0：T-1 helper 预启动状态（pending/ok/fail/skipped/off；缺省 none）。 */
+    public static String prestart() {
+        return propertyOr(EntryActivation.PROP_PRESTART, "none");
+    }
+
+    /** 3-0：预启动失败原因；没有失败时为空。 */
+    public static String fallback() {
+        return propertyOr(EntryActivation.PROP_FALLBACK, "");
+    }
+
     public static int pluginsSeen() {
         try {
             String raw = System.getProperty(PROP_PLUGINS_SEEN);
@@ -54,8 +69,12 @@ public final class EarlyEntryProbe {
 
     /** 单行诊断，字段名与验收口径一致。 */
     public static String statusLine() {
+        String fb = fallback();
         return "entry=" + entry()
                 + " order.premain=" + orderPremain()
+                + " entry.selected=" + selected()
+                + " entry.prestart=" + prestart()
+                + (fb.isEmpty() ? "" : " entry.fallback=" + fb)
                 + " pluginsSeen=" + pluginsSeen()
                 + " marker=" + markerPath();
     }
@@ -65,6 +84,9 @@ public final class EarlyEntryProbe {
         Map<String, String> out = new LinkedHashMap<>();
         out.put("entry", entry());
         out.put("order.premain", orderPremain());
+        out.put("entry.selected", selected());
+        out.put("entry.prestart", prestart());
+        out.put("entry.fallback", fallback());
         out.put("pluginsSeen", Integer.toString(pluginsSeen()));
         out.put("marker", markerPath());
         return out;

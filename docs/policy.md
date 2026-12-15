@@ -156,7 +156,7 @@ transformer 注册时机，改文件只写盘，不改变本进程；编辑器�
 
 #### `attachguard`
 
-作用范围：管运行期 java agent 入口（instrument.dll!Agent_OnAttach），并覆盖 native/Runtime 通过 `GetProcAddress(..., "Agent_OnAttach")` 解析 native agent 的路径（native loadAgentPath/loadAgentLibrary、JNA 通过 GetProcAddress 的直接调用）。不管启动期 -javaagent/-agentpath，也不保证其它不经过 GetProcAddress 的直接调用；状态 `covers=` 如实显示实际覆盖。
+作用范围：管运行期 java agent 入口（instrument.dll!Agent_OnAttach）；GetProcAddress 覆盖点安装成功时，native/Runtime 通过 `GetProcAddress(..., "Agent_OnAttach")` 解析 native agent 的路径（native `loadAgentPath`/`loadAgentLibrary`、JNA 通过 GetProcAddress 的直接调用）也纳入覆盖。不管启动期 `-javaagent`/`-agentpath`，也不保证其它不经过 GetProcAddress 的直接调用与进程注入；状态 `covers=` 如实显示实际覆盖（`java-agent+getprocaddr-agent-on-attach(loadAgentPath/loadAgentLibrary=covered);native-direct-call-not-covered` 或 `java-agent-only;...`）。
 
 | 档位 | 说明 |
 |---|---|
