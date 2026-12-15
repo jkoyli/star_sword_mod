@@ -7,10 +7,13 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * <b>控制面薄视图</b>：把 native 的 {@code ctrl.*} 命令通道包装成“模式 + 快照”。
@@ -133,6 +136,9 @@ public final class CtrlPlane {
 
     private static volatile boolean backgroundStarted;
     private static volatile ScheduledExecutorService background;
+    /** 成功 dump 后的快照监听者（1-3：ControlMirror 用它把 native 权威值推到执行层）。 */
+    private static final CopyOnWriteArrayList<Consumer<Snapshot>> LISTENERS =
+            new CopyOnWriteArrayList<>();
 
     private CtrlPlane() {
     }
@@ -291,6 +297,22 @@ public final class CtrlPlane {
     }
 
     /**
+     * 启动控制面后台轮询，不要求状态文件此刻已存在（1-3 ControlMirror 的启动入口）。
+     *
+     * <p>与 {@link #refresh()} 的区别：这里允许 native 在模组构造之后才写出
+     * {@code mechanic.state.tsv}；文件不存在时 {@link #safeDumpOnce()} 直接跳过，不会把
+     * {@link Mode#JAVA_FALLBACK} 误标成 degraded。
+     */
+    public static void startPolling() {
+        if (!enabled()) {
+            return;
+        }
+        synchronized (BACKGROUND_LOCK) {
+            ensureBackgroundLocked();
+        }
+    }
+
+    /**
      * 强制刷新（面板打开 / 每秒调用）：异步发 {@code ctrl.dump}，绝不阻塞渲染线程。
      *
      * <p>首次调用会启动后台 daemon 线程（每 {@value #DUMP_INTERVAL_MS}ms 自动 dump）。
@@ -320,6 +342,29 @@ public final class CtrlPlane {
         }
     }
 
+    /** 注册成功 dump 后的监听者（在 dump 线程上同步调用，异常不影响快照）。 */
+    public static void addListener(Consumer<Snapshot> listener) {
+        if (listener != null) {
+            LISTENERS.add(listener);
+        }
+    }
+
+    public static void removeListener(Consumer<Snapshot> listener) {
+        if (listener != null) {
+            LISTENERS.remove(listener);
+        }
+    }
+
+    private static void notifyListeners(Snapshot snapshot) {
+        for (Consumer<Snapshot> listener : LISTENERS) {
+            try {
+                listener.accept(snapshot);
+            } catch (Throwable ignored) {
+                // 监听者失败不能把整个控制面 dump 标成 degraded。
+            }
+        }
+    }
+
     private static void ensureBackgroundLocked() {
         if (backgroundStarted || !enabled()) {
             return;
@@ -343,6 +388,11 @@ public final class CtrlPlane {
 
     private static void safeDumpOnce() {
         try {
+            // 后台轮询可能在 native 写出状态文件之前就启动：文件不存在时保持 JAVA_FALLBACK，
+            // 不提交 ctrl.dump，也不标 degraded；文件出现后的下一轮会自动切到 native。
+            if (!stateFileExists()) {
+                return;
+            }
             dumpOnce();
         } catch (Throwable throwable) {
             markFailure("ctrl.dump", throwable.getClass().getSimpleName());
@@ -374,10 +424,43 @@ public final class CtrlPlane {
                 markFailure("ctrl.dump", "no-snapshot");
                 return;
             }
+            long selfPid = currentPid();
+            if (!isOwnSnapshot(parsed)) {
+                // native 的 snapshot pid 来自 mechanic.state.tsv 的写入者；不是本进程就绝不能用。
+                // 否则旧进程的表会伪装成执行态，面板显示与 Java 执行层重新分叉。
+                log("ctrl.stale pid=" + parsed.pid + " selfPid=" + selfPid
+                        + " action=ignore-snapshot");
+                markFailure("ctrl.dump", "stale-pid");
+                return;
+            }
             snapshot = parsed;
             lastDumpOkAt = System.currentTimeMillis();
             degraded = false;
+            notifyListeners(parsed);
         }
+    }
+
+    private static long currentPid() {
+        try {
+            return ProcessHandle.current().pid();
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    /** 最近一次已接受的快照；尚未 dump 成功时为 {@code null}。 */
+    public static Snapshot snapshot() {
+        return snapshot;
+    }
+
+    /** 快照里的 pid 是否属于当前进程（测试/状态行共用；不触发命令）。 */
+    public static boolean isOwnSnapshot(Snapshot candidate) {
+        return candidate != null && candidate.pid == currentPid();
+    }
+
+    /** 当前已接受快照是否属于当前进程；没有快照时为 false。 */
+    public static boolean hasOwnSnapshot() {
+        return isOwnSnapshot(snapshot);
     }
 
     // ===================== 结果解析 =====================
@@ -520,6 +603,7 @@ public final class CtrlPlane {
         snapshot = parsed;
         lastDumpOkAt = System.currentTimeMillis();
         degraded = false;
+        notifyListeners(parsed);
     }
 
     /** 与 {@link #applyTestResult(NativeCmdClient.Result)} 等价的明确命名（测试可读性）。 */

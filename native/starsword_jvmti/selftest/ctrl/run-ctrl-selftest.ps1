@@ -409,7 +409,38 @@ try {
     $r17row = Get-CtrlRow $r17 'attack_area_radius'
     Check ($null -ne $r17row -and $r17row[2] -eq 'num' -and $r17row[3] -eq '256.5') 'ctrl.set num: value 256.5 round-trips'
 
-    # ================= 8. native log lifecycle ================================
+    # ================= 8. stale pid ownership (1-3) ==========================
+    # 此时当前进程 hollow=0（上一步 panic 前已 ctrl.set 回 0）。把 state.tsv 的 pid
+    # 改成旧进程并把 hollow 改成 1：本进程必须忽略这份表，当前内存值仍保持 0。
+    $staleText = Read-Utf8 $statePath
+    $staleText = [regex]::Replace($staleText, '(?m)^pid .*$', 'pid 1')
+    $staleText = [regex]::Replace($staleText,
+        '(?m)^attack_dispatch_hollow\tbool\t0\t', "attack_dispatch_hollow`tbool`t1`t")
+    $staleTmp = $statePath + '.stale.tmp'
+    [System.IO.File]::WriteAllText($staleTmp, $staleText, $script:Utf8NoBom)
+    Move-Item -LiteralPath $staleTmp -Destination $statePath -Force
+    $staleLog = Wait-LogPatterns @('event=ctrl\.pid\.mismatch .*action=ignore-runtime',
+        'event=ctrl\.stale .*action=ignore-runtime') 4000
+    Check $staleLog.Ok 'log: stale-pid table ignored (ctrl.pid.mismatch + ctrl.stale)'
+    $r18 = Send-Command 18 @("ctrl.dump")
+    $r18row = Get-CtrlRow $r18 'attack_dispatch_hollow'
+    Check ($null -ne $r18row -and $r18row[3] -eq '0') `
+        'stale-pid table did not change current execution value (hollow stays 0)'
+
+    # 重复 pid：首条写成当前 pid、末条写成旧 pid。预检必须整体拒绝，不能“首条通过、末条生效”。
+    $dupText = Read-Utf8 $statePath
+    $dupText = [regex]::Replace($dupText, '(?m)^pid 1$', "pid $fixturePid`npid 1")
+    $dupTmp = $statePath + '.dup.tmp'
+    [System.IO.File]::WriteAllText($dupTmp, $dupText, $script:Utf8NoBom)
+    Move-Item -LiteralPath $dupTmp -Destination $statePath -Force
+    $dupLog = Wait-LogPatterns @('event=ctrl\.pid\.mismatch .*hasPid=0 .*action=ignore-runtime') 4000
+    Check $dupLog.Ok 'log: duplicate pid rejected (hasPid=0)'
+    $r19 = Send-Command 19 @("ctrl.dump")
+    $r19row = Get-CtrlRow $r19 'attack_dispatch_hollow'
+    Check ($null -ne $r19row -and $r19row[3] -eq '0') `
+        'duplicate pid table did not change current execution value (hollow stays 0)'
+
+    # ================= 9. native log lifecycle ================================
     Check ((Read-NativeLog) -match 'event=ctrl\.start .*pollMs=50 budget=3 count=38') 'log: ctrl.start with pollMs/budget/count'
     Check ((Read-NativeLog) -match 'event=ctrl\.init created=1 count=38') 'log: ctrl.init created=1'
     Check ((Read-NativeLog) -match 'event=ctrl\.reload changed=1 skipped=1') 'log: ctrl.reload changed=1 skipped=1'

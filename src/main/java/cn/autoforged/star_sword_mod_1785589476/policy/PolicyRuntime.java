@@ -20,9 +20,13 @@ import java.util.function.Consumer;
  * 变化时 {@code load -> resolve -> writeState -> 通知监听者}。日志写
  * {@code logs/star_sword_policy.log}，每行一条：
  * <ul>
+ *   <li>{@code policy.source path=... exists=... mtime=... state=ok|missing|invalid}</li>
+ *   <li>{@code policy.source.missing path=... action=use-defaults}</li>
+ *   <li>{@code policy.source misplaced found=... expected=... action=not-read}</li>
  *   <li>{@code policy.loaded mode=... attachguard=... ...}</li>
  *   <li>{@code policy.forced coexist id=... from=... to=... reason=...}</li>
- *   <li>{@code policy.invalid error="..." fallback=coexist}</li>
+ *   <li>{@code policy.diff id=... declared=... effective=... reason=...}</li>
+ *   <li>{@code policy.invalid path=... error=... fallback=coexist}</li>
  * </ul>
  *
  * <p>顺序自检：{@code -Dstar_sword.agent.entry=STARTUP_AGENTPATH} 或 JVM 输入参数里
@@ -56,7 +60,16 @@ public final class PolicyRuntime implements AutoCloseable {
             String error,
             String orderPremain,
             int pluginsSeen,
-            long loadedAtMillis) {
+            long loadedAtMillis,
+            Path sourcePath,
+            boolean sourceExists,
+            long sourceMtimeMillis,
+            Path misplacedPath,
+            List<PolicyStore.FieldDiff> diffs) {
+
+        public Snapshot {
+            diffs = diffs == null ? List.of() : List.copyOf(diffs);
+        }
 
         public String value(String id) {
             return values.getOrDefault(id, "");
@@ -90,6 +103,8 @@ public final class PolicyRuntime implements AutoCloseable {
     private long lastSize = Long.MIN_VALUE;
     private String lastLoggedContentKey = "";
     private String lastLoggedError = "";
+    private String lastLoggedSourceKey = "";
+    private String lastLoggedDiffKey = "";
 
     public PolicyRuntime() {
         this(new PolicyStore());
@@ -208,7 +223,8 @@ public final class PolicyRuntime implements AutoCloseable {
             int seen = pluginsSeen;
 
             try {
-                store.writeState(document, resolved, order, seen);
+                store.writeState(document, resolved, order, seen, loaded.sourcePath(),
+                        loaded.sourceExists(), loaded.sourceMtimeMillis());
             } catch (RuntimeException error) {
                 log("policy.state.error " + oneLine(String.valueOf(error.getMessage())));
             }
@@ -241,17 +257,41 @@ public final class PolicyRuntime implements AutoCloseable {
     }
 
     private void logLoad(PolicyStore.LoadResult loaded, PolicyResolver.Result resolved, Snapshot next) {
+        String pathText = sourcePath(loaded);
+        String sourceKey = pathText + "|" + loaded.sourceExists() + "|"
+                + Math.max(0L, loaded.sourceMtimeMillis()) + "|" + sourceState(loaded) + "|"
+                + (loaded.misplacedPath() == null ? "" : absolute(loaded.misplacedPath()));
+        if (!sourceKey.equals(lastLoggedSourceKey)) {
+            lastLoggedSourceKey = sourceKey;
+            log("policy.source path=" + pathText
+                    + " exists=" + (loaded.sourceExists() ? 1 : 0)
+                    + " mtime=" + Math.max(0L, loaded.sourceMtimeMillis())
+                    + " state=" + sourceState(loaded));
+            if (loaded.missing() || !loaded.sourceExists()) {
+                log("policy.source.missing path=" + pathText + " action=use-defaults");
+            }
+            if (loaded.misplacedPath() != null) {
+                log("policy.source misplaced found=" + absolute(loaded.misplacedPath())
+                        + " expected=" + pathText + " action=not-read");
+            }
+        }
+
         if (loaded.invalid()) {
             String error = oneLine(loaded.error());
-            if (!error.equals(lastLoggedError)) {
-                lastLoggedError = error;
-                log("policy.invalid error=\"" + error + "\" fallback=coexist");
+            String errorKey = pathText + "|" + error;
+            if (!errorKey.equals(lastLoggedError)) {
+                lastLoggedError = errorKey;
+                log("policy.invalid path=" + pathText + " error=\"" + error
+                        + "\" fallback=coexist");
             }
         } else {
             lastLoggedError = "";
         }
 
-        String key = loaded.invalid() ? "invalid" : loaded.document().contentKey();
+        String contentKey = loaded.invalid()
+                ? "invalid|" + pathText + "|" + oneLine(loaded.error())
+                : loaded.document().contentKey();
+        String key = sourceState(loaded) + "|" + pathText + "|" + contentKey;
         if (!key.equals(lastLoggedContentKey)) {
             lastLoggedContentKey = key;
             log("policy.loaded mode=" + resolved.mode
@@ -268,6 +308,55 @@ public final class PolicyRuntime implements AutoCloseable {
                     + " to=" + forced.to()
                     + " reason=" + forced.reason());
         }
+
+        String diffKey = diffKey(loaded.diffs());
+        if (!diffKey.equals(lastLoggedDiffKey)) {
+            lastLoggedDiffKey = diffKey;
+            for (PolicyStore.FieldDiff diff : loaded.diffs()) {
+                log("policy.diff id=" + diff.id()
+                        + " declared=" + diffValue(diff.declared())
+                        + " effective=" + diffValue(diff.effective())
+                        + " reason=" + diffValue(diff.reason()));
+            }
+        }
+    }
+
+    private String sourcePath(PolicyStore.LoadResult loaded) {
+        Path path = loaded.sourcePath() == null ? store.policyFile() : loaded.sourcePath();
+        return absolute(path);
+    }
+
+    private static String absolute(Path path) {
+        return path.toAbsolutePath().normalize().toString();
+    }
+
+    private static String sourceState(PolicyStore.LoadResult loaded) {
+        if (loaded.invalid()) {
+            return "invalid";
+        }
+        return loaded.sourceExists() ? "ok" : "missing";
+    }
+
+    private static String diffKey(List<PolicyStore.FieldDiff> diffs) {
+        if (diffs == null || diffs.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (PolicyStore.FieldDiff diff : diffs) {
+            if (out.length() > 0) {
+                out.append('|');
+            }
+            out.append(diff.id()).append(':').append(diff.declared()).append('>')
+                    .append(diff.effective()).append('@').append(diff.reason());
+        }
+        return out.toString();
+    }
+
+    private static String diffValue(String value) {
+        if (value == null || value.isBlank()) {
+            return "-";
+        }
+        return oneLine(value);
     }
 
     private static String sourceName(PolicyResolver.Source source) {
@@ -283,10 +372,14 @@ public final class PolicyRuntime implements AutoCloseable {
             values.put(id, resolved.value(id));
             sources.put(id, sourceName(resolved.source(id)));
         }
+        Path sourcePath = loaded.sourcePath() == null
+                ? store.policyFile().toAbsolutePath().normalize() : loaded.sourcePath();
         return new Snapshot(loaded.document(), resolved.mode, modeSource(loaded, resolved),
                 Map.copyOf(values), Map.copyOf(sources), resolved.forced,
                 resolved.forcedCoexist, loaded.invalid(), loaded.error(), order, seen,
-                System.currentTimeMillis());
+                System.currentTimeMillis(), sourcePath, loaded.sourceExists(),
+                Math.max(0L, loaded.sourceMtimeMillis()), loaded.misplacedPath(),
+                loaded.diffs());
     }
 
     private static String modeSource(PolicyStore.LoadResult loaded, PolicyResolver.Result resolved) {
@@ -340,11 +433,20 @@ public final class PolicyRuntime implements AutoCloseable {
             PolicyDocument document = lastDocument == null ? PolicyDocument.defaults() : lastDocument;
             PolicyResolver.Result resolved = lastResolved == null
                     ? PolicyResolver.resolve(document) : lastResolved;
-            PolicyStore.LoadResult loaded = new PolicyStore.LoadResult(document, resolved, false, "");
+            Snapshot current = snapshot;
+            PolicyStore.LoadResult loaded = new PolicyStore.LoadResult(document, resolved,
+                    current != null && current.invalid(), current == null ? "" : current.error(),
+                    current == null ? store.policyFile().toAbsolutePath().normalize()
+                            : current.sourcePath(),
+                    current != null && current.sourceExists(),
+                    current == null ? 0L : current.sourceMtimeMillis(),
+                    current == null ? null : current.misplacedPath(),
+                    current == null ? List.of() : current.diffs());
             Snapshot next = buildSnapshot(loaded, detectOrderPremain(), pluginsSeen);
             snapshot = next;
             try {
-                store.writeState(document, resolved, next.orderPremain, pluginsSeen);
+                store.writeState(document, resolved, next.orderPremain, pluginsSeen,
+                        loaded.sourcePath(), loaded.sourceExists(), loaded.sourceMtimeMillis());
             } catch (RuntimeException error) {
                 log("policy.state.error " + oneLine(String.valueOf(error.getMessage())));
             }

@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.CodeSource;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,7 +20,9 @@ import java.util.Set;
  * ⓪ 的运营信任锚点：{@code config/star_sword/trust.jsonl}。
  *
  * <p><b>它是运营信任锚点，不是密码学边界</b>（与设计文档 §6.1 对 {@code sskey} 的定位一致）。
- * 文件由运行者手工维护；本类只读、只校验，<b>绝不自动追加</b>（禁止 TOFU）。
+ * 文件由运行者手工维护；本类只读、只校验，<b>绝不自动追加</b>（禁止 TOFU）。唯一例外是
+ * {@link #loadDefaultWithSelf()}/{@link #withSelfArtifact(Path)} 合成的自身 E2/E1 条目：
+ * 只存在于内存和 native trust cache，不写回 {@code trust.jsonl}。
  * 签名字段 {@code sig} 是预留的可插拔扩展位：本版只解析/保留，不验证、不改变判定。
  *
  * <p>每行一个扁平 JSON 对象：
@@ -82,19 +85,30 @@ public final class TrustAnchor {
 
     private final Path file;
     private final Path root;
+    /** 是否可用于查询：运营者文件有效，或至少有一条运行时合成的自身条目。 */
     private final boolean valid;
+    /** 运营者 trust.jsonl 本身是否解析成功（用于把“文件缺失/坏了”与“自身条目仍可用”分开报告）。 */
+    private final boolean fileValid;
     private final String error;
     private final List<Entry> entries;
+    /** 来自运营者 trust.jsonl 的条目数（不含仅运行时合成的自身条目）。 */
+    private final int fileEntryCount;
+    /** 仅由 CodeSource + 实际 SHA-256 在内存中合成的自身条目；不写入 trust.jsonl。 */
+    private final List<Entry> selfEntries;
     /** 规范化绝对路径 → 该路径允许的 SHA-256 集合。 */
     private final Map<String, Set<String>> byPath;
 
-    private TrustAnchor(Path file, Path root, boolean valid, String error,
-                        List<Entry> entries, Map<String, Set<String>> byPath) {
+    private TrustAnchor(Path file, Path root, boolean fileValid, boolean valid, String error,
+                        List<Entry> entries, int fileEntryCount, List<Entry> selfEntries,
+                        Map<String, Set<String>> byPath) {
         this.file = file;
         this.root = root;
+        this.fileValid = fileValid;
         this.valid = valid;
         this.error = error;
         this.entries = Collections.unmodifiableList(new ArrayList<>(entries));
+        this.fileEntryCount = Math.max(0, fileEntryCount);
+        this.selfEntries = Collections.unmodifiableList(new ArrayList<>(selfEntries));
         this.byPath = byPath;
     }
 
@@ -117,6 +131,156 @@ public final class TrustAnchor {
             return invalid(Paths.get(DEFAULT_FILE), Paths.get("").toAbsolutePath(),
                     "load-error:" + t.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * 默认加载，并额外把当前 agent/mod 自身的 CodeSource 合成进内存锚点。
+     *
+     * <p>运营者文件仍按原规则加载；自身条目只存在于内存（随后随 trust cache 交给 native），
+     * <b>绝不写入 trust.jsonl</b>。因此文件缺失/坏行时自身仍在内存中可信，但
+     * {@link #fileValid()} 仍为 false，调用方必须把真实原因和失败语义写进日志。
+     */
+    public static TrustAnchor loadDefaultWithSelf() {
+        TrustAnchor base = loadDefault();
+        Path self = selfArtifactPath();
+        if (self == null) {
+            return base;
+        }
+        return base.withSelfArtifact(self);
+    }
+
+    /**
+     * 当前自身 jar 的 CodeSource 路径（仅当它确实是磁盘上的文件时返回）。
+     *
+     * <p>支持 {@code file:}/{@code jar:}/{@code union:} 形式；开发环境 CodeSource 是目录时返回 null，
+     * 因为目录无法作为一个可哈希的 agent jar 传给 attachguard。
+     */
+    static Path selfArtifactPath() {
+        try {
+            CodeSource source = TrustAnchor.class.getProtectionDomain().getCodeSource();
+            if (source == null || source.getLocation() == null) {
+                return null;
+            }
+            String parsed = parseCodeSourceLocation(source.getLocation().toString());
+            if (parsed == null || parsed.isBlank()) {
+                return null;
+            }
+            Path path = Paths.get(parsed).toAbsolutePath().normalize();
+            return Files.isRegularFile(path) ? path : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 把 CodeSource 的 {@code union:}/{@code jar:}/{@code file:} 位置还原成本地路径。 */
+    private static String parseCodeSourceLocation(String location) {
+        if (location == null) {
+            return null;
+        }
+        String s = location;
+        if (s.startsWith("jar:")) {
+            s = s.substring(4);
+        } else if (s.startsWith("union:")) {
+            s = s.substring(6);
+        }
+        int bang = s.indexOf("!/");
+        if (bang >= 0) {
+            s = s.substring(0, bang);
+        }
+        int hash = s.indexOf("%23");
+        if (hash >= 0) {
+            s = s.substring(0, hash);
+        }
+        try {
+            s = java.net.URLDecoder.decode(s, StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            // 解码失败按原串继续；后面仍会校验文件是否存在。
+        }
+        if (s.startsWith("file:")) {
+            s = s.substring(5);
+        }
+        if (s.startsWith("/") && s.length() > 2 && s.charAt(2) == ':') {
+            s = s.substring(1);
+        }
+        return s;
+    }
+
+    /**
+     * 合成自身条目的唯一入口：只在内存中加入，不写运营者文件。
+     *
+     * <p>路径必须指向实际存在的普通文件，SHA-256 是当前磁盘字节的实际哈希；不存在/不可读的
+     * 路径直接跳过。重复调用同一路径不会重复加条目；若运营者文件里已有相同路径+哈希，则只登记
+     * “自身来源”，不再向 {@link #entries()} 复制一条。
+     */
+    public TrustAnchor withSelfArtifact(Path artifact) {
+        if (artifact == null) {
+            return this;
+        }
+        return withSelfArtifacts(List.of(artifact));
+    }
+
+    /** {@link #withSelfArtifact(Path)} 的多路径版本。 */
+    public TrustAnchor withSelfArtifacts(List<Path> artifacts) {
+        if (artifacts == null || artifacts.isEmpty()) {
+            return this;
+        }
+        List<Entry> merged = new ArrayList<>(entries);
+        List<Entry> addedSelf = new ArrayList<>(selfEntries);
+        Map<String, Set<String>> mergedByPath = new LinkedHashMap<>();
+        for (Map.Entry<String, Set<String>> existing : byPath.entrySet()) {
+            mergedByPath.put(existing.getKey(), new LinkedHashSet<>(existing.getValue()));
+        }
+        boolean changed = false;
+        for (Path artifact : artifacts) {
+            try {
+                if (artifact == null) {
+                    continue;
+                }
+                Path absolute = artifact.toAbsolutePath().normalize();
+                if (!Files.isRegularFile(absolute)) {
+                    continue;
+                }
+                String sha = sha256(absolute);
+                String key = pathKey(absolute.toString(), root);
+                if (key == null || sha == null || sha.isBlank()) {
+                    continue;
+                }
+                boolean alreadySelf = false;
+                for (Entry entry : addedSelf) {
+                    if (key.equals(pathKey(entry.path(), root))
+                            && sha.equalsIgnoreCase(entry.sha256())) {
+                        alreadySelf = true;
+                        break;
+                    }
+                }
+                if (!alreadySelf) {
+                    addedSelf.add(new Entry(absolute.toString(), sha,
+                            "auto self trust (E2/E1)", "star_sword", "", null));
+                    changed = true;
+                }
+                boolean present = false;
+                for (Entry entry : merged) {
+                    if (key.equals(pathKey(entry.path(), root))
+                            && sha.equalsIgnoreCase(entry.sha256())) {
+                        present = true;
+                        break;
+                    }
+                }
+                if (!present) {
+                    merged.add(new Entry(absolute.toString(), sha,
+                            "auto self trust (E2/E1)", "star_sword", "", null));
+                    changed = true;
+                }
+                mergedByPath.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).add(sha);
+            } catch (Throwable ignored) {
+                // 单个自身路径失败不能拖垮运营者锚点；由调用方通过 selfEntries 数量/日志感知。
+            }
+        }
+        if (!changed) {
+            return this;
+        }
+        return new TrustAnchor(file, root, fileValid, valid || !addedSelf.isEmpty(), error,
+                merged, fileEntryCount, addedSelf, mergedByPath);
     }
 
     /** 从指定文件加载；{@code root} 用于解析条目里的相对路径。 */
@@ -163,11 +327,13 @@ public final class TrustAnchor {
                         "line-" + (i + 1) + ":" + bad.getMessage());
             }
         }
-        return new TrustAnchor(absoluteFile, normalizedRoot, true, "", entries, byPath);
+        return new TrustAnchor(absoluteFile, normalizedRoot, true, true, "", entries,
+                entries.size(), List.of(), byPath);
     }
 
     private static TrustAnchor invalid(Path file, Path root, String error) {
-        return new TrustAnchor(file, root, false, error, List.of(), Map.of());
+        return new TrustAnchor(file, root, false, false, error, List.of(), 0, List.of(),
+                Map.of());
     }
 
     /** 文件路径（绝对）。 */
@@ -180,24 +346,44 @@ public final class TrustAnchor {
         return root;
     }
 
-    /** 是否可用（文件存在、格式合法）。 */
+    /** 是否可用（运营者文件有效，或有运行时合成的自身条目）。 */
     public boolean valid() {
         return valid;
     }
 
-    /** 不可用原因；可用时为空串。 */
+    /** 运营者 trust.jsonl 本身是否有效；自身条目不会把这一位改成 true。 */
+    public boolean fileValid() {
+        return fileValid;
+    }
+
+    /** 运营者文件不可用原因；文件有效时为空串。 */
     public String error() {
         return error;
     }
 
-    /** 条目数（无效锚点为 0）。 */
+    /** 运营者 trust.jsonl 提供的条目数（不含仅运行时合成的自身条目）。 */
+    public int fileEntryCount() {
+        return fileEntryCount;
+    }
+
+    /** 条目数（含自身条目；无效锚点为 0）。 */
     public int size() {
         return entries.size();
     }
 
-    /** 只读条目视图。 */
+    /** 只读条目视图（含自身条目）。 */
     public List<Entry> entries() {
         return entries;
+    }
+
+    /** 运行时合成的自身条目；只读，不写回 trust.jsonl。 */
+    public List<Entry> selfEntries() {
+        return selfEntries;
+    }
+
+    /** 自身条目数（供状态/日志区分“文件条目”和“自身信任”）。 */
+    public int selfCount() {
+        return selfEntries.size();
     }
 
     /** 按路径查询磁盘文件并校验 SHA-256。 */
@@ -279,8 +465,10 @@ public final class TrustAnchor {
     public String describe() {
         return "trust.anchor file=" + file
                 + " valid=" + valid
+                + " fileValid=" + fileValid
                 + " entries=" + entries.size()
-                + (valid ? "" : " reason=" + error);
+                + " self=" + selfEntries.size()
+                + (fileValid ? "" : " reason=" + error);
     }
 
     // ---------------------------------------------------------------- parsing

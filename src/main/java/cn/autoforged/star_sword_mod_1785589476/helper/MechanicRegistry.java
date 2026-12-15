@@ -4,6 +4,7 @@ import cn.autoforged.star_sword_mod_1785589476.dispatch.DispatchPolicy;
 import cn.autoforged.star_sword_mod_1785589476.sever.SeverOptions;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
+import net.minecraftforge.server.ServerLifecycleHooks;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -524,6 +525,86 @@ public final class MechanicRegistry {
         }
         // 其余玩家级开关（移除模式 / 反击 / 反射 / 攻击侧）统一走 NBT 持久化。
         MechanicPlayerState.set(player, def.id, value);
+    }
+
+    // ===================== native 控制表 → Java 执行层镜像 =====================
+
+    /**
+     * 把 native 控制表的一项布尔值落到 Java 执行层（1-3）。
+     *
+     * <p>这里刻意<b>不</b>再回调 {@code CtrlPlane.set*}：数据方向只有 native → Java，
+     * 否则一次 ctrl.dump 会反向写回 ctrl.set，形成命令自激。面板显式改档仍走
+     * {@link #set(Player, Def, boolean)}，并继续同时写 native 和 Java。
+     *
+     * <p>native 控制表是全局表；玩家级 id 在这里应用到所有在线玩家。新登录玩家由
+     * {@code ControlMirror.applyToPlayer} 在 NBT 回填后再次应用，避免执行层退回旧 NBT。
+     */
+    public static void applyControlBool(String id, boolean value) {
+        Def def = byId(id);
+        if (def == null || def.isNumeric()) {
+            return;
+        }
+        if (!def.isPlayerScoped()) {
+            if (def.globalSetter != null) {
+                def.globalSetter.accept(value);
+            }
+            return;
+        }
+        for (ServerPlayer player : onlinePlayers()) {
+            writeOne(player, def, value);
+        }
+    }
+
+    /** 把 native 控制表的一项布尔值应用到指定玩家（登录回填路径）。 */
+    public static void applyControlBool(Player player, String id, boolean value) {
+        Def def = byId(id);
+        if (def == null || def.isNumeric()) {
+            return;
+        }
+        if (!def.isPlayerScoped()) {
+            if (def.globalSetter != null) {
+                def.globalSetter.accept(value);
+            }
+            return;
+        }
+        if (player != null) {
+            writeOne(player, def, value);
+        }
+    }
+
+    /** 把 native 控制表的一项数值落到 Java 执行层（同样不反向 ctrl.set）。 */
+    public static void applyControlNumber(String id, double value) {
+        Def def = byId(id);
+        if (def == null || !def.isNumeric()) {
+            return;
+        }
+        double clamped = clamp(value, def.numMin, def.numMax);
+        for (ServerPlayer player : onlinePlayers()) {
+            MechanicPlayerState.setNumber(player, def.id, clamped);
+        }
+    }
+
+    /** 把 native 控制表的一项数值应用到指定玩家（登录回填路径）。 */
+    public static void applyControlNumber(Player player, String id, double value) {
+        Def def = byId(id);
+        if (def == null || !def.isNumeric()) {
+            return;
+        }
+        if (player != null) {
+            MechanicPlayerState.setNumber(player, def.id, clamp(value, def.numMin, def.numMax));
+        }
+    }
+
+    private static List<ServerPlayer> onlinePlayers() {
+        try {
+            net.minecraft.server.MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+            if (server == null || server.getPlayerList() == null) {
+                return List.of();
+            }
+            return server.getPlayerList().getPlayers();
+        } catch (Throwable ignored) {
+            return List.of();
+        }
     }
 
     /**

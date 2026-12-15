@@ -114,20 +114,24 @@ public final class PolicyEditorMain {
 
     static Path defaultGameDir() {
         Path remembered = EditorPrefs.loadGameDir();
-        if (remembered != null && !isWindowsSystemDir(remembered)) {
+        if (remembered != null && !isWindowsSystemDir(remembered)
+                && PolicyFiles.checkGameDir(remembered).ok()) {
             return remembered;
         }
         // 旧版本记住的目录可能就是 C:\Windows\System32；不能只修 cwd 的回退而继续采用坏偏好。
         Path cwd = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
         // 双击 jar / 从资源管理器启动时，user.dir 可能是 C:\Windows\System32，直接当游戏目录会误导。
         // 这种情况下回退到"本 jar 所在目录"，至少不会指向系统目录。
-        if (isWindowsSystemDir(cwd)) {
+        if (isWindowsSystemDir(cwd) || !PolicyFiles.checkGameDir(cwd).ok()) {
             try {
                 Path self = Path.of(PolicyEditorMain.class.getProtectionDomain()
                         .getCodeSource().getLocation().toURI());
                 Path parent = Files.isDirectory(self) ? self : self.getParent();
                 if (parent != null) {
-                    return parent.toAbsolutePath().normalize();
+                    Path candidate = parent.toAbsolutePath().normalize();
+                    if (!isWindowsSystemDir(candidate) && PolicyFiles.checkGameDir(candidate).ok()) {
+                        return candidate;
+                    }
                 }
             } catch (Exception ignored) {
                 // 取不到自身位置就保持 cwd；界面上仍可手动选择。
@@ -150,6 +154,11 @@ public final class PolicyEditorMain {
     }
 
     private static void launchGui(Path gameDir, PrintStream out, PrintStream err) {
+        PolicyFiles.GameDirCheck check = PolicyFiles.checkGameDir(gameDir);
+        if (!check.ok()) {
+            err.println("WARN 游戏目录无效（" + check.reason() + "）：" + check.message()
+                    + "；目标=" + check.target());
+        }
         SwingUtilities.invokeLater(() -> {
             try {
                 UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
@@ -191,6 +200,7 @@ public final class PolicyEditorMain {
         out.println("  --help                显示本帮助");
         out.println();
         out.println("只读写 <gameDir>/config/star_sword/*，不修改 mods/*.jar。");
+        out.println("游戏目录不能是名为 mods 或 config 的目录；<gameDir>/mods/config/... 属于错放，保存会被拒绝。");
         out.println("判据: " + StartupArgs.orderCriterion());
     }
 }

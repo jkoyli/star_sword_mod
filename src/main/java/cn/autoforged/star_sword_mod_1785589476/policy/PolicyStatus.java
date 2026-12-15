@@ -42,6 +42,20 @@ public final class PolicyStatus {
         }
         List<String> lines = new ArrayList<>();
         lines.add("policy: mode=" + snapshot.mode() + " source=" + snapshot.modeSource());
+        if (snapshot.sourcePath() != null) {
+            lines.add("policy.source=" + oneLine(snapshot.sourcePath().toString())
+                    + " exists=" + (snapshot.sourceExists() ? 1 : 0)
+                    + " mtime=" + Math.max(0L, snapshot.sourceMtimeMillis()));
+        }
+        if (snapshot.misplacedPath() != null) {
+            lines.add("policy.misplaced=" + oneLine(snapshot.misplacedPath().toString()));
+        }
+        for (PolicyStore.FieldDiff diff : snapshot.diffs()) {
+            lines.add("policy.diff id=" + diff.id()
+                    + " declared=" + oneLine(diff.declared())
+                    + " effective=" + oneLine(diff.effective())
+                    + " reason=" + oneLine(diff.reason()));
+        }
         for (PolicySwitch item : PolicyCatalog.switches()) {
             String id = item.id();
             lines.add(id + "=" + snapshot.value(id) + "(" + snapshot.source(id) + ")");

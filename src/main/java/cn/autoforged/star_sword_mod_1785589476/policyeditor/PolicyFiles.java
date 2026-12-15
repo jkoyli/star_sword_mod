@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 编辑器唯一的磁盘入口：只读写游戏目录下的 {@code config/star_sword/*}。
@@ -30,6 +31,25 @@ public final class PolicyFiles {
     public static final String POLICY_FILE = "policy.json";
     public static final String STATE_FILE = "policy.state.tsv";
     public static final String TRUST_FILE = "trust.jsonl";
+
+    /**
+     * 游戏目录校验结果。
+     *
+     * <p>{@code target} 始终是 {@code <gameDir>/config/star_sword/policy.json} 的绝对规范化路径；
+     * 校验失败时只是不写盘，绝不把目标改到 {@code mods/config} 或其它位置。
+     */
+    public record GameDirCheck(boolean ok, boolean warning, Path gameDir, Path target,
+                               String reason, String message) {
+
+        public GameDirCheck {
+            gameDir = gameDir == null ? Path.of(".").toAbsolutePath().normalize()
+                    : gameDir.toAbsolutePath().normalize();
+            target = target == null ? gameDir.resolve(CONFIG_DIR).resolve(POLICY_FILE).normalize()
+                    : target.toAbsolutePath().normalize();
+            reason = reason == null ? "" : reason;
+            message = message == null ? "" : message;
+        }
+    }
 
     /** 一次读取的结果。 */
     public record LoadResult(PolicyDocument document,
@@ -60,6 +80,61 @@ public final class PolicyFiles {
     private final Path trustFile;
     private final PolicyStore store;
 
+    /**
+     * 校验传入的游戏目录。拒绝把名为 {@code mods} / {@code config} 的目录当游戏目录，
+     * 也拒绝明显位于 {@code mods/config/...} 下的错放路径；正常目录返回 {@code ok=true}。
+     *
+     * <p>该方法只做路径判断，不改任何文件；{@link #save(PolicyDocument)} 会再次调用，
+     * 因此即使 GUI 绕过按钮直接触发保存也不会写错位置。
+     */
+    public static GameDirCheck checkGameDir(Path gameDir) {
+        Path dir = (gameDir == null ? Path.of(".") : gameDir).toAbsolutePath().normalize();
+        Path target = dir.resolve(CONFIG_DIR).resolve(POLICY_FILE).normalize();
+        String leaf = dir.getFileName() == null ? ""
+                : dir.getFileName().toString().toLowerCase(Locale.ROOT);
+        String targetSlash = target.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+        if ("mods".equals(leaf)) {
+            return new GameDirCheck(false, true, dir, target, "gameDir-is-mods",
+                    "游戏目录不能是名为 mods 的目录；正确目标应是 <gameDir>/config/star_sword/policy.json，"
+                            + "而不是 <gameDir>/mods/config/star_sword/policy.json");
+        }
+        if ("config".equals(leaf)) {
+            return new GameDirCheck(false, true, dir, target, "gameDir-is-config",
+                    "游戏目录不能是名为 config 的目录；请选择 config 的上一级游戏目录");
+        }
+        if (targetSlash.contains("/mods/config/")) {
+            return new GameDirCheck(false, true, dir, target, "misplaced-under-mods-config",
+                    "目标路径仍位于 mods/config/... 下，属于错放；请选择真正的游戏目录，"
+                            + "目标应为 <gameDir>/config/star_sword/policy.json");
+        }
+        if (!target.equals(dir.resolve(CONFIG_DIR).resolve(POLICY_FILE).normalize())) {
+            return new GameDirCheck(false, true, dir, target, "target-not-under-gameDir",
+                    "目标路径不是 <gameDir>/config/star_sword/policy.json，拒绝保存");
+        }
+        return new GameDirCheck(true, false, dir, target, "ok", "");
+    }
+
+    /** 一行保存审计：{@code policy.save gameDir=... target=... readback=ok|fail}。 */
+    public static String auditLine(String event, Path gameDir, Path target, boolean readbackOk,
+                                   String detail) {
+        String name = event == null || event.isBlank() ? "policy.save" : event;
+        Path dir = (gameDir == null ? Path.of(".") : gameDir).toAbsolutePath().normalize();
+        Path file = (target == null ? dir : target).toAbsolutePath().normalize();
+        StringBuilder line = new StringBuilder()
+                .append(name)
+                .append(" gameDir=").append(oneLine(dir.toString()))
+                .append(" target=").append(oneLine(file.toString()))
+                .append(" readback=").append(readbackOk ? "ok" : "fail");
+        if (!readbackOk && detail != null && !detail.isBlank()) {
+            line.append(" reason=").append(oneLine(detail));
+        }
+        return line.toString();
+    }
+
+    private static String oneLine(String raw) {
+        return raw == null ? "" : raw.replace('\r', ' ').replace('\n', ' ').trim();
+    }
+
     public PolicyFiles(Path gameDir) {
         this.gameDir = (gameDir == null ? Path.of(".") : gameDir).toAbsolutePath().normalize();
         this.configDir = this.gameDir.resolve(CONFIG_DIR).normalize();
@@ -71,6 +146,21 @@ public final class PolicyFiles {
 
     public Path gameDir() {
         return gameDir;
+    }
+
+    /** 当前实例的目录校验结果；{@code target} 已固定为 {@code <gameDir>/config/star_sword/policy.json}。 */
+    public GameDirCheck gameDirCheck() {
+        return checkGameDir(gameDir);
+    }
+
+    /** trust.jsonl 也必须落在 {@code <gameDir>/config/star_sword/trust.jsonl}，不能跟着错的 gameDir 跑。 */
+    public static boolean isExpectedTrustFile(Path gameDir, Path trustFile) {
+        if (gameDir == null || trustFile == null) {
+            return false;
+        }
+        Path expected = gameDir.toAbsolutePath().normalize()
+                .resolve(CONFIG_DIR).resolve(TRUST_FILE).normalize();
+        return expected.equals(trustFile.toAbsolutePath().normalize());
     }
 
     public Path configDir() {
@@ -110,6 +200,13 @@ public final class PolicyFiles {
      * @throws PolicyStore.PolicyStoreException 校验失败 / IO 失败 / 读回不一致
      */
     public PolicyDocument save(PolicyDocument document) {
+        GameDirCheck check = gameDirCheck();
+        if (!check.ok()) {
+            throw new PolicyStore.PolicyStoreException(
+                    "gameDir rejected (" + check.reason() + "): " + check.message()
+                            + " target=" + check.target(),
+                    null, check.target());
+        }
         PolicyDocument saved = store.saveAtomic(document);
         PolicyStore.LoadResult readBack;
         try {

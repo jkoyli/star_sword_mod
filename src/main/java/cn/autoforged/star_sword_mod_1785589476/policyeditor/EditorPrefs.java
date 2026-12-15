@@ -39,7 +39,8 @@ public final class EditorPrefs {
             if (value == null || String.valueOf(value).isBlank()) {
                 return null;
             }
-            return Path.of(String.valueOf(value)).toAbsolutePath().normalize();
+            Path remembered = Path.of(String.valueOf(value)).toAbsolutePath().normalize();
+            return PolicyFiles.checkGameDir(remembered).ok() ? remembered : null;
         } catch (IOException | RuntimeException ignored) {
             return null;
         }
@@ -47,6 +48,11 @@ public final class EditorPrefs {
 
     public static void saveGameDir(Path gameDir) {
         if (gameDir == null) {
+            return;
+        }
+        PolicyFiles.GameDirCheck check = PolicyFiles.checkGameDir(gameDir);
+        if (!check.ok()) {
+            // 不把 mods/config 这类错误目录记住，否则下次启动还会继续误导。
             return;
         }
         try {

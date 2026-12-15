@@ -126,6 +126,11 @@ public final class PluginJarScanner {
             return Collections.unmodifiableList(out);
         }
 
+        /** 本次实际扫描到的 jar 总数（含没有服务声明的 jar）。 */
+        public int jarsScanned() {
+            return entries.size();
+        }
+
         /** 抢跑者 jar 数（= 提供任一启动服务接口的 jar 数）。 */
         public int pluginJars() {
             int count = 0;

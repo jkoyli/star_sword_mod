@@ -881,6 +881,8 @@ public class ModForgeEvents {
             ExistenceAuthority.markPresent(serverPlayer, tickOf(serverPlayer));
             // 机制面板：把玩家 NBT 里的反击/反射开关灌回内存表（重启或重登后仍保持上次状态）。
             MechanicPlayerState.syncFromNbt(serverPlayer);
+            // 1-3：native 控制表是执行态权威；NBT 回填后再应用一次，防止新登录玩家退回旧值。
+            cn.autoforged.star_sword_mod_1785589476.helper.ControlMirror.applyToPlayer(serverPlayer);
             AntiDisarm.onLogin(serverPlayer);
             // 从 PersistentData 恢复旁路真实血量（静态 Map 在重启后为空，靠玩家存档里的 NBT 恢复）。
             // 注意：只有登录时确实处于保护态（持剑/宽限内）才会采用该记录，见 loadRealHealth 注释。

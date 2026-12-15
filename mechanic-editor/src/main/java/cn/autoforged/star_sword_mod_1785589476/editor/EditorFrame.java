@@ -146,15 +146,22 @@ final class EditorFrame extends JFrame {
         this.selectedInstance = instance;
         if (instance != null) {
             // 关键：写进实例自己的 config/，mod 默认就在那儿找。
+            SettingsFile.GameDirCheck check = SettingsFile.checkGameDir(instance.dir);
             this.settingsFile = SettingsFile.forGameDir(instance.dir);
-            this.instanceInfo.setText("配置：" + instance.name + " \\ config\\" + SettingsFile.FILE_NAME);
+            if (check.ok()) {
+                this.instanceInfo.setText("配置：" + instance.name + " \\ config\\" + SettingsFile.FILE_NAME);
+            } else {
+                this.instanceInfo.setText("目录无效（" + check.reason() + "），保存将被拒绝："
+                        + shorten(check.file().toString()));
+            }
             this.instanceInfo.setToolTipText(this.settingsFile.toString());
         } else {
             this.settingsFile = SettingsFile.resolve(this.root);
             this.instanceInfo.setText("未选实例；配置将写到工程根：" + shorten(this.settingsFile.toString()));
             this.instanceInfo.setToolTipText(this.settingsFile.toString());
         }
-        this.instanceInfo.setForeground(instance != null ? MUTED : WARN);
+        this.instanceInfo.setForeground(instance != null && SettingsFile.checkGameDir(instance.dir).ok()
+                ? MUTED : WARN);
         reloadValues();
         refreshGameState();
     }
@@ -469,16 +476,35 @@ final class EditorFrame extends JFrame {
     }
 
     private boolean saveQuietly() {
+        Path gameDir = this.selectedInstance != null ? this.selectedInstance.dir : this.root;
+        SettingsFile.GameDirCheck check = SettingsFile.checkGameDir(gameDir);
+        Path target = this.settingsFile.toAbsolutePath().normalize();
+        if (!check.ok()) {
+            String audit = SettingsFile.auditLine("mechanic.save", check.gameDir(), target,
+                    false, check.reason());
+            this.status.setText("未保存：" + check.message() + " | " + audit);
+            this.status.setToolTipText(audit);
+            return false;
+        }
         try {
             Path parent = this.settingsFile.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            SettingsFile.save(this.settingsFile, collect());
-            this.status.setText("已保存：" + this.settingsFile);
-            return true;
+            Map<String, Object> values = collect();
+            SettingsFile.save(this.settingsFile, values);
+            boolean readBack = SettingsFile.readBackMatches(this.settingsFile, values);
+            String audit = SettingsFile.auditLine("mechanic.save", check.gameDir(), target,
+                    readBack, readBack ? "" : "readback-mismatch");
+            this.status.setText((readBack ? "已保存并读回校验：" : "保存后回读失败：")
+                    + this.settingsFile + " | " + audit);
+            this.status.setToolTipText(audit);
+            return readBack;
         } catch (IOException e) {
-            this.status.setText("保存失败：" + e.getMessage());
+            String audit = SettingsFile.auditLine("mechanic.save", check.gameDir(), target,
+                    false, e.getMessage());
+            this.status.setText("保存失败：" + e.getMessage() + " | " + audit);
+            this.status.setToolTipText(audit);
             return false;
         }
     }

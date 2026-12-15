@@ -101,6 +101,46 @@ public final class TrustAnchorTest {
                         Path.of("")).size() == 0);
         expect("describe() 不伪装可用", anchor.describe().contains("valid=true")
                 && anchor.describe().contains("entries=4"));
+        expect("运营者文件条目数 = 4（尚未合成自身）", anchor.fileEntryCount() == 4);
+
+        // ---------------- 运行时自身信任（不写 trust.jsonl、不做 TOFU） ----------------
+        Path selfJar = root.resolve("mods/self-agent.jar");
+        Files.writeString(selfJar, "self-agent-bytes", StandardCharsets.UTF_8);
+        Path missingTrust = root.resolve("missing-self.jsonl");
+        TrustAnchor missingBase = TrustAnchor.load(missingTrust, root);
+        expect("未合成自身时缺失 trust.jsonl 仍无效", !missingBase.valid());
+        TrustAnchor withSelf = missingBase.withSelfArtifact(selfJar);
+        expect("缺失 trust.jsonl + 自身条目 → 内存锚点可用", withSelf.valid());
+        expect("自身条目不改写 fileValid（文件仍缺失）", !withSelf.fileValid());
+        expect("自身条目保留文件失败原因", "file-missing".equals(withSelf.error()));
+        expect("自身条目数 = 1", withSelf.selfCount() == 1);
+        expect("自身条目不计入运营者文件条目数", withSelf.fileEntryCount() == 0);
+        expect("合成自身条目的路径是绝对路径",
+                Path.of(withSelf.selfEntries().get(0).path()).isAbsolute()
+                        && withSelf.selfEntries().get(0).path().contains("self-agent.jar"));
+        expect("自身 jar 路径 + 实际 SHA = TRUSTED", withSelf.isTrusted(selfJar));
+        expect("自身条目不会顺带信任未知 jar",
+                !withSelf.isTrusted(root.resolve("mods/other.jar")));
+        expect("自身信任只在内存，不创建/写入运营者 trust.jsonl",
+                Files.notExists(missingTrust));
+        expect("describe 同时报告 fileValid=false + self=1",
+                withSelf.describe().contains("fileValid=false")
+                        && withSelf.describe().contains("self=1")
+                        && withSelf.describe().contains("reason=file-missing"));
+
+        Path operatorSelf = write(root, "operator-self.jsonl",
+                "{\"path\":\"" + selfJar.toAbsolutePath().toString().replace("\\", "\\\\")
+                        + "\",\"sha256\":\"" + TrustAnchor.sha256(selfJar) + "\"}\n");
+        TrustAnchor deduped = TrustAnchor.load(operatorSelf, root).withSelfArtifact(selfJar);
+        expect("运营者已登记同路径+同 SHA 时不重复加条目",
+                deduped.size() == 1 && deduped.selfCount() == 1);
+        expect("去重后仍保留运营者文件条目数 1", deduped.fileEntryCount() == 1);
+
+        TrustAnchor badWithSelf = malformed(root, goodSha).withSelfArtifact(selfJar);
+        expect("坏运营者文件 + 自身条目：自身仍可信", badWithSelf.isTrusted(selfJar));
+        expect("坏运营者文件 + 自身条目：运营者好路径不被部分信任",
+                !badWithSelf.isTrusted(good));
+        expect("坏运营者文件仍保留 fileValid=false", !badWithSelf.fileValid());
 
         finish();
     }

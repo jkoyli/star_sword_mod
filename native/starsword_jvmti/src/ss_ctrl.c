@@ -432,9 +432,57 @@ static int ss_ctrl_split_tabs(char *line, char *fields[6])
 }
 
 /*
+ * 从原始文件内容里预读 pid 行。返回 1=读到合法 pid，0=没有/格式坏。
+ * 只读、不改 data；用于在应用任何条目之前先做归属校验。
+ */
+static int ss_ctrl_prescan_pid(const char *data, size_t len, unsigned long *pid_out)
+{
+    const char *p = data;
+    const char *end = (data == NULL) ? data : data + len;
+    unsigned long value = 0;
+    int seen = 0;
+
+    if (data == NULL || pid_out == NULL) {
+        return 0;
+    }
+    while (p < end) {
+        const char *eol = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *line_end = (eol == NULL) ? end : eol;
+        const char *q = line_end;
+
+        while (q > p && (q[-1] == '\r' || q[-1] == ' ' || q[-1] == '\t')) {
+            q--;
+        }
+        if ((q - p) > 4 && strncmp(p, "pid", 3) == 0
+            && (p[3] == ' ' || p[3] == '\t')) {
+            char *endp = NULL;
+            unsigned long v = strtoul(p + 4, &endp, 10);
+
+            /* 只允许唯一一条合法 pid；重复/坏 pid 都按不可信处理，避免“预检看首条、
+             * 实际解析用末条”的绕过。 */
+            if (seen > 0 || endp == NULL || endp != q) {
+                return 0;
+            }
+            value = v;
+            seen = 1;
+        }
+        if (eol == NULL) {
+            break;
+        }
+        p = eol + 1;
+    }
+    if (seen == 1) {
+        *pid_out = value;
+        return 1;
+    }
+    return 0;
+}
+
+/*
  * 读取并应用状态表。initial=1 时按文件重建（未出现的 id 保持默认）；
  * initial=0 时只更新出现的行（value/updated 来自文件，by 保持不变——外部手改不改 by）。
- * 返回 0 成功；changed/skipped 返回实际变化行数与坏行数。
+ * 返回 0 成功；2=初始表 pid 不属于本进程（已重置为默认，调用方应重写）；3=运行期读到
+ * 非本进程表（已拒绝，未应用）；changed/skipped 返回实际变化行数与坏行数。
  */
 static int ss_ctrl_load_locked(int initial, int *changed_out, int *skipped_out)
 {
@@ -459,6 +507,25 @@ static int ss_ctrl_load_locked(int initial, int *changed_out, int *skipped_out)
     err[0] = '\0';
     if (ss_read_file_all(s_ctrl_state_path, SS_CTRL_MAX_FILE, &data, &len, err, sizeof(err)) != 0) {
         return -1;
+    }
+    {
+        unsigned long self_pid = ss_ctrl_pid();
+        unsigned long owner_pid = 0;
+        int owner_known = ss_ctrl_prescan_pid((const char *)data, len, &owner_pid);
+
+        if (!owner_known || owner_pid != self_pid) {
+            ss_log(SS_LEVEL_WARN, "ctrl.pid.mismatch",
+                   "filePid=%lu selfPid=%lu hasPid=%d action=%s",
+                   owner_pid, self_pid, owner_known,
+                   initial ? "reset-defaults" : "ignore-runtime");
+            free(data);
+            if (initial) {
+                ss_ctrl_apply_defaults();
+                s_ctrl_writer_pid = self_pid;
+                return 2;
+            }
+            return 3;
+        }
     }
     p = (char *)data;
     while (p != NULL && *p != '\0') {
@@ -644,6 +711,12 @@ static void ss_ctrl_poll_internal(int force)
             ss_ctrl_refresh_stat_locked();
             ss_log(SS_LEVEL_INFO, "ctrl.reload", "changed=%d skipped=%d count=%d",
                    changed, skipped, ss_ctrl_count());
+        } else if (rc == 3) {
+            /* 运行期读到非本进程写出的表：拒绝应用，但刷新 stamp，避免每 200ms 重读同一份旧表。 */
+            ss_ctrl_refresh_stat_locked();
+            ss_log(SS_LEVEL_WARN, "ctrl.stale",
+                   "action=ignore-runtime selfPid=%lu path=%s",
+                   ss_ctrl_pid(), s_ctrl_state_path);
         } else {
             ss_log(SS_LEVEL_WARN, "ctrl.reload", "changed=0 skipped=0 ok=0 reason=read-failed");
             s_ctrl_file_stat_ok = 0;
@@ -960,7 +1033,24 @@ int ss_ctrl_start(jvmtiEnv *jvmti)
             int skipped = 0;
 
             rc = ss_ctrl_load_locked(1, &changed, &skipped);
-            if (rc == 0) {
+            if (rc == 2) {
+                /* 旧进程的 pid：load 已把内存表重置为默认；这里把文件重写为本进程 pid。 */
+                int wrote = ss_ctrl_write_locked();
+                ss_log(SS_LEVEL_WARN, "ctrl.stale",
+                       "action=reset-defaults selfPid=%lu write=%d path=%s",
+                       ss_ctrl_pid(), wrote, s_ctrl_state_path);
+                if (wrote == 0) {
+                    ss_log(SS_LEVEL_INFO, "ctrl.init",
+                           "created=1 count=%d version=%d skipped=0 reason=stale-pid-replaced path=%s",
+                           ss_ctrl_count(), ss_ctrl_version(), s_ctrl_state_path);
+                    rc = 0;
+                } else {
+                    ss_log(SS_LEVEL_WARN, "ctrl.init",
+                           "created=0 ok=0 reason=stale-rewrite-failed path=%s",
+                           s_ctrl_state_path);
+                    s_ctrl_file_stat_ok = 0;
+                }
+            } else if (rc == 0) {
                 ss_ctrl_refresh_stat_locked();
                 ss_log(SS_LEVEL_INFO, "ctrl.init",
                        "created=0 count=%d version=%d skipped=%d path=%s",

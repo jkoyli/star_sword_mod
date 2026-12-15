@@ -232,6 +232,41 @@ public final class AttachGuardSimTest {
                         == null);
         expect("无效锚点会删除旧缓存", !Files.isRegularFile(staleCache));
 
+        // ---------------- 8b) 自身 agent 的 E2 内存信任（不写 trust.jsonl） ----------------
+        Path selfRoot = Files.createTempDirectory("ss-attachguard-self-");
+        Path selfJar = selfRoot.resolve("star_sword_agent-self.jar");
+        Files.writeString(selfJar, "self-agent-jar-bytes", StandardCharsets.UTF_8);
+        TrustAnchor selfAnchor = TrustAnchor
+                .load(selfRoot.resolve("trust.jsonl"), selfRoot)
+                .withSelfArtifact(selfJar);
+        expect("自身条目不要求运营者 trust.jsonl 存在",
+                Files.notExists(selfRoot.resolve("trust.jsonl")));
+        expect("自身锚点 fileValid=false 但 valid=true",
+                !selfAnchor.fileValid() && selfAnchor.valid());
+        expect("自身锚点 selfCount=1", selfAnchor.selfCount() == 1);
+        expect("自身条目命中路径 + 实际 SHA",
+                AttachGuard.trustMatches(selfJar + "=mode=test", selfAnchor));
+        expect("block + 自身 jar、无 sskey = 放行（不把自身判 untrusted）",
+                AttachGuard.decideWithTrust(AttachGuard.Mode.BLOCK,
+                        selfJar + "=mode=test", "", selfAnchor)
+                        == AttachGuard.Verdict.PASS_TRUSTED);
+        Path selfCache = AttachGuard.writeTrustCache(selfAnchor, selfRoot);
+        expect("自身条目可写入 native trust cache", selfCache != null
+                && Files.isRegularFile(selfCache));
+        expect("cache 含自身路径（native 仅按路径匹配）",
+                AttachGuard.trustCacheMatches(selfJar + "=mode=test", selfCache));
+        AttachGuard.SelfCheckResult selfCheck = AttachGuard.selfCheck(
+                AttachGuard.Mode.BLOCK, "", selfCache);
+        expect("自检：block + 无 sskey + 仅自身 trust = ok", selfCheck.ok());
+        expect("自检：identity=trust（自身条目也是身份）",
+                selfCheck.reason().contains("identity=trust"));
+        expect("自检：外来路径仍被拒绝",
+                AttachGuard.decideWithTrustCache(AttachGuard.Mode.BLOCK,
+                        "C:/not-ours/evil.jar=", "", selfCache)
+                        == AttachGuard.Verdict.DENY_UNTRUSTED);
+        expect("合成自身条目没有伪造运营者 trust.jsonl",
+                Files.notExists(selfRoot.resolve("trust.jsonl")));
+
         // ---------------- 9) 武装前豁免自检（同一份向量表） ----------------
         cache = AttachGuard.writeTrustCache(trust, dir);
         expect("自检前重建 TSV", cache != null && Files.isRegularFile(cache));

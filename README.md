@@ -300,15 +300,16 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 | --- | --- | --- |
 | attach 器 | 145 | `cmd /c tools\jvmti-attach\build.cmd` |
 | PatchTool | 1935 | `powershell -ExecutionPolicy Bypass -File native\patch\selftest.ps1` |
-| native selfcheck | 636 | `powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1` |
+| native selfcheck | 648 | `powershell -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1` |
 | M0/M2/dump/check/jniops | 19/40/24/11/66 | `native\starsword_jvmti\selftest\run-*-selftest.ps1` |
 | watchdog / verify / invariant | 92 / 77 / 153 | 同名 `run-*-selftest.ps1` |
 | E6 字段写闸门 / 冗余触发 | 14 / 9 | `run-fieldwatch-selftest.ps1`、`run-ticktrigger-selftest.ps1` |
 | E0 存在性 / E1 分型 / E5 客户端 | 36 / 36 / 19 | `javac` + `java` 直接跑 `tools/*Test.java` |
 | exitblock（JVM 退出调用） | 62 | `javac ... tools/ExitBlockTest.java` → `java -cp build/tools-test ExitBlockTest` |
-| attachguard（附加守卫判据） | 138 | `javac ... tools/AttachGuardSimTest.java` → `java -cp build/tools-test AttachGuardSimTest` |
+| attachguard（附加守卫判据） | 149 | `javac ... tools/AttachGuardSimTest.java` → `java -cp build/tools-test AttachGuardSimTest` |
+| ctrl 控制面（含 stale/重复 pid） | 74 | `powershell -ExecutionPolicy Bypass -File native/starsword_jvmti/selftest/ctrl/run-ctrl-selftest.ps1 -DllPath <新 DLL>` |
 | attachguard 联调（真 JVM attach + 就绪文件） | 99 | `native\starsword_jvmti\selftest\run-attachguard-selftest.ps1` |
-| 信任锚点（⓪） | 26 | `java -cp "build\tools-test;agent\build\classes\java\main" TrustAnchorTest` |
+| 信任锚点（⓪） | 43 | `java -cp "build\tools-test;agent\build\classes\java\main" TrustAnchorTest` |
 | 启动完整性（⓪） | 40 | `java -cp "build\tools-test;agent\build\classes\java\main" StartupIntegrityTest` |
 | S3′ 候选集/归属 | 43 | `java -cp build\tools-test-s3 TransformerInventoryTest` |
 | S3′ 可逆隔离规则/补丁 | 92 | `java -cp build\tools-test-s3 S3QuarantineTest` |
@@ -325,6 +326,10 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 | P4 注入/库/线程/渲染 | `P4NativeGuardTest` 107 | 同上，`P4NativeGuardTest` |
 | P6 编辑器 | `PolicyEditorTest` 236 + `--self-test` 211 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.3.JAR --self-test` |
 | 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 592 + PolicyEditorTest 236 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 25 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
+| 批次 1 编辑器路径校验 | 30 | `java -cp "build\tools-test;build\classes\java\main;mechanic-editor\build\classes\java\main" PolicyPathTest` |
+| 策略来源/缺失/字段回落日志 | 42 | `java -cp "build\tools-test;build\classes\java\main" PolicySourceTest` |
+| 控制表 pid 归属/快照监听 | 4 | `java -cp "build\tools-test;build\classes\java\main" ControlOwnershipTest` |
+| 启动时序/pluginsSeen 自检 | 14 | `java -cp "build\tools-test;build\classes\java\main" StartupTimingCheckTest` |
 
 完整清单与真机验收项见 [`docs/handover-2.6.3.md`](docs/handover-2.6.3.md) §3 与
 [`native/README.md`](native/README.md)。

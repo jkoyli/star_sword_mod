@@ -30,6 +30,8 @@ import java.util.Set;
  *
  * <p><b>allowlist 只有一份</b>：{@code config/star_sword/trust.jsonl}。本类不再读取/维护
  * {@code attachguard.allow}；旧文件只由 {@code StarSwordAgent} 打迁移提示，不自动合并。
+ * 运行时自身 E2/E1 条目由 {@link TrustAnchor} 在内存合成并随同一份 native trust cache 下发，
+ * 不写回运营者 {@code trust.jsonl}。
  * Phase B 的 native 也按 {@code sskey OR trust 路径} 判定；Java 侧负责把 trust 归一化成
  * TSV 并异步复核 SHA。
  *
@@ -526,7 +528,7 @@ public final class AttachGuard {
      *
      * <p>硬规则：凡是"应当豁免"的向量没豁免 → {@code ok=false}，调用方必须<b>不武装</b>。
      * 当前能称为"应当豁免"的只有两类：配置了 sskey 时的 helper options；TSV 里的 jar 路径
-     * （含 JPLIS 的 {@code "<路径>="} 形态与空 options 变体）。
+     * （含运行时自身 E2/E1 条目、JPLIS 的 {@code "<路径>="} 形态与空 options 变体）。
      *
      * <p>{@code block} 档下如果两类身份都不存在，自检失败（没有任何自己能豁免 →
      * 一武装就把 reclaim 锁死）。{@code audit}/{@code log} 不拒绝，允许以

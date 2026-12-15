@@ -270,7 +270,15 @@ order.premain<TAB>first|later
 pluginsSeen<TAB>N
 forced<TAB>0|1（1 = 本次有强制回落；明细只在日志）
 updatedAt<TAB>...
+source.path<TAB><实际读取的 policy.json 绝对路径>
+source.exists<TAB>0|1
+source.mtime<TAB><文件的 mtime 毫秒；缺失为 0>
 ```
+
+`policy.json` 缺失时日志必须写 `policy.source.missing path=<读取路径> action=use-defaults`；
+若文件被误放到 `mods/config/star_sword/policy.json`，另写 `policy.source misplaced found=<误放路径>
+expected=<读取路径> action=not-read`，不会自动改读。字段回落/强制回落写
+`policy.diff id=<id> declared=<声明值> effective=<实际值> reason=<原因>`。
 
 `order.premain=first` 的判据：本进程有 `-agentpath`（或 agent 属性
 `star_sword.agent.entry=STARTUP_AGENTPATH`），且 native 在 `Agent_OnLoad` 而非
@@ -283,6 +291,10 @@ updatedAt<TAB>...
 - `config/star_sword/trust.jsonl`：启动完整性/attach 守卫的运营 allowlist，
   一行一个 JSON；编辑器的 targets 页只做“列表增删 + SHA 校验”，**不做 TOFU**，
   也不自动把新 jar 加进信任。
+- 自身 agent/mod jar 的 E2/E1 条目由运行时按当前 CodeSource 路径 + 实际 SHA-256 合成，
+  只存在内存和 native trust cache，**不写回 `trust.jsonl`**；日志
+  `attachguard.trust.self path=... sha12=... source=auto-e2`。文件缺失/损坏时日志
+  `attachguard.trust.unavailable ... failBehavior=...` 明确说明只剩 sskey、自身条目或降级 audit。
 - 所有处置只改内存字节，**不修改/不加锁/不改名对手 jar**；FreshLoader 从 jar 重载是读操作，
   我们只接受“重启恢复”的边界。
 

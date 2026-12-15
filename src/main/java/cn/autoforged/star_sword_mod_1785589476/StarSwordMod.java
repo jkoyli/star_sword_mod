@@ -19,10 +19,19 @@ public class StarSwordMod {
         ModLog.init();
         // 2.5.0：策略层（policy.json 200ms 热加载 + order.premain 自检）。纯 JDK，
         // 不依赖游戏类；失败只记日志，不影响 mod 构造。
+        cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime policyRuntime = null;
         try {
-            cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.start();
+            policyRuntime = cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.start();
+            emitStartupTimingWarnings(policyRuntime);
         } catch (Throwable throwable) {
             ModLog.log(ModLog.AGENT, "policy.start.skip reason=" + throwable);
+        }
+        try {
+            // 1-3：native 控制表是本进程权威。安装镜像后，每次成功的 ctrl.dump 都会把
+            // 变化项推到 Java 执行层（AttackOptions/HealthWritePolicy 等），面板与执行层不再双轨。
+            cn.autoforged.star_sword_mod_1785589476.helper.ControlMirror.install();
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "control.mirror.install.skip reason=" + throwable);
         }
         // 2.5.0（I1/I2）：自保护 + 席位运行期、进程外看门狗。三个类都是纯 JDK，
         // 构造期可安全启动；任何一个失败只记 WARN，绝不影响 mod 构造。
@@ -63,10 +72,18 @@ public class StarSwordMod {
         try {
             java.nio.file.Path gameDir = java.nio.file.Path.of(
                     System.getProperty("user.dir", "."));
+            int pluginsBefore = policyRuntime == null ? 0 : policyRuntime.snapshot().pluginsSeen();
             cn.autoforged.star_sword_mod_1785589476.entry.PluginJarScanner.ScanResult scan =
                     cn.autoforged.star_sword_mod_1785589476.entry.PluginJarScanner.scan(gameDir);
             cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap
                     .markPluginsSeen(scan.pluginJars());
+            String pluginsLine = cn.autoforged.star_sword_mod_1785589476.entry.StartupTimingCheck
+                    .pluginsLine(pluginsBefore, scan.pluginJars(), scan.jarsScanned(),
+                            scan.badJars().size());
+            ModLog.log(ModLog.AGENT, pluginsLine);
+            if (policyRuntime != null) {
+                policyRuntime.log(pluginsLine);
+            }
             ModLog.log(ModLog.AGENT, "plugins " + scan.summary());
             for (cn.autoforged.star_sword_mod_1785589476.entry.PluginJarScanner.Entry entry
                     : scan.plugins()) {
@@ -99,6 +116,30 @@ public class StarSwordMod {
             } catch (Throwable throwable) {
                 ModLog.log(ModLog.AGENT, "hotkey.start.skip reason=" + throwable);
             }
+        }
+    }
+
+    /**
+     * 1-5：启动期 agent 缺失的显式告警。没有启动参数、也没有 ITDS/ITS 抢跑时，
+     * 本进程只能运行期 attach，必须如实提示对手可能已经先手，并指出补参数入口。
+     */
+    private static void emitStartupTimingWarnings(
+            cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime runtime) {
+        try {
+            java.util.List<String> args = java.lang.management.ManagementFactory
+                    .getRuntimeMXBean().getInputArguments();
+            String line = cn.autoforged.star_sword_mod_1785589476.entry.StartupTimingCheck
+                    .agentWarning(args,
+                            System.getProperty("star_sword.earlyentry"),
+                            System.getProperty("star_sword.agent.entry"));
+            if (!line.isEmpty()) {
+                ModLog.log(ModLog.AGENT, line);
+                if (runtime != null) {
+                    runtime.log(line);
+                }
+            }
+        } catch (Throwable throwable) {
+            ModLog.log(ModLog.AGENT, "policy.startup.selfcheck.skip reason=" + throwable);
         }
     }
 }

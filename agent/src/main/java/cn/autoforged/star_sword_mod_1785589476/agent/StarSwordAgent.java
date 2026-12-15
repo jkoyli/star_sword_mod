@@ -425,20 +425,51 @@ public final class StarSwordAgent {
         }
     }
 
-    /** 把 trust.jsonl 的可用条目数发布给状态行（只读事实，不是密码学证明）。 */
+    /**
+     * 把 trust.jsonl 的可用条目数发布给状态行（只读事实，不是密码学证明）。
+     *
+     * <p>文件缺失/坏行时不是“静默失败”：逐条打印自身 E2/E1 条目（路径 + SHA-12）和明确的
+     * fail behavior（只剩 sskey，或在有自身条目时仍可凭自身路径武装；无任何身份时 block 降级
+     * audit）。自身条目不写回 trust.jsonl，也不伪造运营者条目。
+     */
     private static void attachGuardTrust(TrustAnchor trust) {
         int trusted = trust != null && trust.valid() ? trust.size() : 0;
+        int fileEntries = trust == null ? 0 : trust.fileEntryCount();
+        int self = trust == null ? 0 : trust.selfCount();
+        boolean fileValid = trust != null && trust.fileValid();
         try {
-            System.setProperty(AttachGuard.PROP_TRUSTED, Integer.toString(trusted));
+            // 属性契约是“trust.jsonl 的可用条目数”，不应把运行时自身条目混进运营者计数。
+            System.setProperty(AttachGuard.PROP_TRUSTED, Integer.toString(fileEntries));
         } catch (Throwable ignored) {
             // 只影响展示
         }
         AgentLog.infoAlways("attachguard trust.file="
                 + (trust == null ? "<none>" : trust.file())
                 + " valid=" + (trust != null && trust.valid())
+                + " fileValid=" + fileValid
                 + " trusted=" + trusted
-                + (trust != null && trust.valid() ? "" : " reason="
+                + " fileEntries=" + fileEntries
+                + " self=" + self
+                + (fileValid ? "" : " reason="
                 + (trust == null ? "not-loaded" : trust.error())));
+        if (trust != null) {
+            for (TrustAnchor.Entry entry : trust.selfEntries()) {
+                String sha12 = entry.sha256() == null ? "-"
+                        : entry.sha256().substring(0, Math.min(12, entry.sha256().length()));
+                AgentLog.infoAlways("attachguard.trust.self path=" + entry.path()
+                        + " sha12=" + sha12 + " source=auto-e2");
+            }
+        }
+        if (!fileValid) {
+            String failBehavior = self > 0
+                    ? "self-trust-only; block-with-self-identity-may-arm; without-self-or-sskey-degrades-audit"
+                    : "sskey-only; block-without-any-trusted-identity-degrades-audit";
+            AgentLog.warn("attachguard.trust.unavailable file="
+                    + (trust == null ? "<none>" : trust.file())
+                    + " reason=" + (trust == null ? "not-loaded" : trust.error())
+                    + " self=" + self
+                    + " failBehavior=" + failBehavior);
+        }
     }
 
     /** 供 reclaim helper / Attacher 取本进程的 sskey（没有则空串）。 */
@@ -479,7 +510,8 @@ public final class StarSwordAgent {
         TrustAnchor trust = null;
         if (!reclaimOnly) {
             ModJarManifest.startAsync();
-            trust = TrustAnchor.loadDefault();
+            // 运营者 trust.jsonl + 运行时合成的自身 E2/E1 内存条目；自身条目不写回 trust.jsonl。
+            trust = TrustAnchor.loadDefaultWithSelf();
             AgentLog.infoAlways(trust.describe());
             TransformerAttribution.Snapshot attribution =
                     TransformerAttribution.snapshot(instrumentation, trust);

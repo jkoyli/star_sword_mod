@@ -408,7 +408,14 @@ pid <最后写入者 pid>
 - native 启动时不存在则按 38 项默认表生成；运行期每 200ms 检查 mtime，外部修改会重读并记
   `ctrl.reload changed=N`；坏行跳过并记 `ctrl.reload.skip id=... reason=...`。
 - **手工改**：直接编辑该文件（保存后 ≤200ms 生效）；值写 `1/0`、`true/false`、数值。
-  `pid` 行只是写入者标识，改文件不需要匹配 pid。
+  **`pid` 必须保持当前进程的 pid**：旧进程的 `pid` 表会被 native 拒绝（`ctrl.pid.mismatch` /
+  `ctrl.stale action=ignore-runtime`），Java 侧 `ctrl.dump` 也会忽略非当前进程的 snapshot，
+  不会把旧进程状态当成本次执行态。手工改表前请把 `pid` 更新为当前游戏进程 pid。
+- Java 侧 `ControlMirror` 在每次成功的 `ctrl.dump` 后把**变化项**推到 Java 执行层
+  （`AttackOptions`、`HealthWritePolicy`、`spawn_prevention` 等），面板显示与执行层使用同一份
+  native 权威值；该镜像不反向写玩家状态。首次快照里 `by=default` 的条目视为“本进程尚未显式设置”，
+  会用 Java 当前值（`-D`/NBT）灌回 native，避免编译期默认值静默覆盖既有设置；之后 `by!=default`
+  的 native 值才作为权威。会写玩家 NBT/同步包的镜像动作统一切到服务端主线程。
 - 写文件请整体替换/原子保存；运行中的 Java 面板**不会**直接写这个文件，它只发 `ctrl.set`。
 
 ### 三档语义（面板顶部 `control=`）

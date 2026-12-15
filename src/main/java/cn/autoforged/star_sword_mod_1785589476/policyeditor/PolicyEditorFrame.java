@@ -188,6 +188,13 @@ public final class PolicyEditorFrame extends JFrame {
             loadNotice.setForeground(MUTED);
             status.setText(announce ? "已重新加载：" + files.policyFile() : "就绪");
         }
+        PolicyFiles.GameDirCheck check = files.gameDirCheck();
+        if (!check.ok()) {
+            loadNotice.setText("游戏目录无效（" + check.reason() + "）：" + check.message()
+                    + "；实际目标=" + check.target() + "，保存已拒绝");
+            loadNotice.setForeground(ERROR);
+            status.setText("游戏目录无效，保存被拒绝：" + check.target());
+        }
         status.setToolTipText(files.policyFile().toString());
     }
 
@@ -829,7 +836,27 @@ public final class PolicyEditorFrame extends JFrame {
         trustStatus.setText("已在内存移除（点“保存 trust.jsonl”写回合法行）");
     }
 
+    /** trust.jsonl 与 policy.json 共用同一个 gameDir 校验；错误目录一律不写盘。 */
+    private boolean gameDirAllowsTrustWrite() {
+        if (files == null) {
+            return false;
+        }
+        PolicyFiles.GameDirCheck check = files.gameDirCheck();
+        if (check.ok() && PolicyFiles.isExpectedTrustFile(files.gameDir(), files.trustFile())) {
+            return true;
+        }
+        String message = "游戏目录无效（" + check.reason() + "）：" + check.message()
+                + "；拒绝写入 trust.jsonl（实际目标=" + files.trustFile() + "）";
+        trustStatus.setForeground(ERROR);
+        trustStatus.setText(message);
+        status.setText(message);
+        return false;
+    }
+
     private void saveTrustFile() {
+        if (!gameDirAllowsTrustWrite()) {
+            return;
+        }
         try {
             this.trust = trust.save();
             refreshTrustList();
@@ -944,6 +971,9 @@ public final class PolicyEditorFrame extends JFrame {
         String block = parsed.ok()
                 ? saveBlockText(selectedMode(), parsed.values())
                 : "targets 有 " + parsed.errors().size() + " 行不是 64 位十六进制";
+        if (block.isEmpty()) {
+            block = gameDirBlock();
+        }
         boolean purgeNeedsTargets = isPurgeWithoutTargets(selectedMode(), parsed.values());
         if (purgeCardWarning != null) {
             purgeCardWarning.setVisible(purgeNeedsTargets);
@@ -975,6 +1005,15 @@ public final class PolicyEditorFrame extends JFrame {
         return "";
     }
 
+    /** 当前游戏目录是否允许保存；空串 = 允许。 */
+    private String gameDirBlock() {
+        if (files == null) {
+            return "尚未选择游戏目录";
+        }
+        PolicyFiles.GameDirCheck check = files.gameDirCheck();
+        return check.ok() ? "" : "游戏目录无效（" + check.reason() + "）：" + check.message();
+    }
+
     private boolean collectTargetsIntoDocument() {
         PolicyEditorModel.Targets parsed = PolicyEditorModel.parseTargets(targetsArea.getText());
         if (!parsed.ok()) {
@@ -996,6 +1035,9 @@ public final class PolicyEditorFrame extends JFrame {
         String preBlock = pre.ok()
                 ? saveBlockText(selectedMode(), pre.values())
                 : "targets 有 " + pre.errors().size() + " 行不是 64 位十六进制";
+        if (preBlock.isEmpty()) {
+            preBlock = gameDirBlock();
+        }
         if (!preBlock.isEmpty()) {
             status.setText("未保存：" + preBlock);
             selectTab(pre.ok() ? (isPurgeWithoutTargets(selectedMode(), pre.values())
@@ -1201,9 +1243,13 @@ public final class PolicyEditorFrame extends JFrame {
             refreshAll();
             status.setText("已改为 defend 并重新保存…");
             if (persist(false)) {
-                status.setText("已改为 defend 并保存成功（原子写 + 读回校验）");
+                status.setText("已改为 defend 并保存成功（原子写 + 读回校验） | "
+                        + PolicyFiles.auditLine("policy.save", files.gameDir(), files.policyFile(),
+                        true, ""));
             } else {
-                status.setText("改为 defend 后仍未保存（未写盘）");
+                status.setText("改为 defend 后仍未保存（未写盘） | "
+                        + PolicyFiles.auditLine("policy.save", files.gameDir(), files.policyFile(),
+                        false, "save-failed"));
             }
         } else {
             status.setText("已取消保存（未写盘）");
@@ -1246,6 +1292,16 @@ public final class PolicyEditorFrame extends JFrame {
         if (document == null) {
             return false;
         }
+        PolicyFiles.GameDirCheck check = files.gameDirCheck();
+        if (!check.ok()) {
+            String audit = PolicyFiles.auditLine("policy.save", files.gameDir(), files.policyFile(),
+                    false, check.reason());
+            loadNotice.setText("游戏目录无效（" + check.reason() + "）：" + check.message()
+                    + "；实际目标=" + check.target() + "，未写盘");
+            loadNotice.setForeground(ERROR);
+            status.setText("未保存：" + check.message() + " | " + audit);
+            return false;
+        }
         List<PolicyError> errors = structuredErrors(document);
         if (!errors.isEmpty()) {
             status.setText("保存失败（未写盘）：" + errorMessage(errors.get(0)));
@@ -1261,15 +1317,19 @@ public final class PolicyEditorFrame extends JFrame {
             this.resolved = PolicyResolver.resolve(document);
             this.brokenFile = false;
             this.loadError = "";
-            loadNotice.setText("已保存并读回校验：" + files.policyFile());
+            String audit = PolicyFiles.auditLine("policy.save", files.gameDir(),
+                    files.policyFile(), true, "");
+            loadNotice.setText("已保存并读回校验，实际生效路径：" + files.policyFile());
             loadNotice.setForeground(MUTED);
-            status.setText(interactive ? "保存成功（原子写 + 读回校验）"
-                    : "hot 项已实时保存（原子写 + 读回校验）");
+            status.setText((interactive ? "保存成功（原子写 + 读回校验）"
+                    : "hot 项已实时保存（原子写 + 读回校验）") + " | " + audit);
             refreshAll();
             return true;
         } catch (RuntimeException error) {
-            status.setText("保存失败（未写盘）："
-                    + saveFailureReason(error, files.policyFile()));
+            String reason = saveFailureReason(error, files.policyFile());
+            status.setText("保存失败（未写盘）：" + reason + " | "
+                    + PolicyFiles.auditLine("policy.save", files.gameDir(), files.policyFile(),
+                    false, reason));
             if (interactive) {
                 showSaveFailure(error);
             }
@@ -1408,6 +1468,11 @@ public final class PolicyEditorFrame extends JFrame {
 
     /** 加入 trust 并立即原子保存；失败时回滚内存列表，不留半写。 */
     private void addModsToTrust(List<ModsScanner.ModJar> jars, String what) {
+        if (!gameDirAllowsTrustWrite()) {
+            modsStatus.setForeground(ERROR);
+            modsStatus.setText("游戏目录无效，拒绝写入 trust.jsonl（实际目标=" + files.trustFile() + "）");
+            return;
+        }
         int added = 0;
         int skipped = 0;
         for (ModsScanner.ModJar jar : jars) {
@@ -1535,6 +1600,17 @@ public final class PolicyEditorFrame extends JFrame {
     // ===================== 启动参数 / 诊断 =====================
 
     private void refreshStartup() {
+        PolicyFiles.GameDirCheck check = files == null ? null : files.gameDirCheck();
+        if (check != null && !check.ok()) {
+            startupArea.setText("# 游戏目录无效，拒绝生成启动参数\n"
+                    + "# reason: " + check.reason() + "\n"
+                    + "# gameDir: " + check.gameDir() + "\n"
+                    + "# target: " + check.target() + "\n");
+            startupArea.setCaretPosition(0);
+            startupOptions.setText("");
+            startupNotes.setText("游戏目录无效：" + check.message());
+            return;
+        }
         StartupArgs.Plan plan = StartupArgs.build(gameDir, resolved);
         StringBuilder text = new StringBuilder();
         // 有可用 DLL 时第一行就是 -agentpath；没有 DLL 时只输出 -javaagent，避免 JVM 初始化失败。
@@ -1550,6 +1626,11 @@ public final class PolicyEditorFrame extends JFrame {
     }
 
     private void copyStartupArgs() {
+        PolicyFiles.GameDirCheck check = files == null ? null : files.gameDirCheck();
+        if (check != null && !check.ok()) {
+            status.setText("无法复制启动参数：游戏目录无效（" + check.reason() + "）");
+            return;
+        }
         StartupArgs.Plan plan = StartupArgs.build(gameDir, resolved);
         copyText(plan.text(), plan.first().startsWith("-agentpath:")
                 ? "启动参数已复制（-agentpath 在最前）"

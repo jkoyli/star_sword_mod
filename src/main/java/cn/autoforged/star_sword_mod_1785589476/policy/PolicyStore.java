@@ -12,8 +12,11 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * {@code policy.json} / {@code policy.state.tsv} 的唯一磁盘入口（纯 JDK）。
@@ -69,14 +72,47 @@ public final class PolicyStore {
     }
 
     /**
+     * 一次加载中“声明值 → 实际有效值”的差异。
+     *
+     * <p>用于日志/状态展示，不改变 {@link PolicyResolver} 的判定：
+     * {@code id=policy.mode} 表示总档位，其余为开关 id。{@code reason} 是稳定短码
+     * （如 {@code bad-value}、{@code coexist-no-active-clear}、{@code no-targets}）。
+     */
+    public record FieldDiff(String id, String declared, String effective, String reason) {
+        public FieldDiff {
+            id = id == null ? "" : id;
+            declared = declared == null ? "" : declared;
+            effective = effective == null ? "" : effective;
+            reason = reason == null ? "" : reason;
+        }
+    }
+
+    /**
      * 一次加载的结果。
      *
      * <p>{@code invalid=true} 表示磁盘内容不可用（IOException / JSON 错 / 字段非法），
      * 此时 {@link #document()} 是 {@link PolicyDocument#defaults()}，{@link #resolved()}
      * 是默认文档的解析结果；调用方不得把它当成“用户配置为空”。
+     *
+     * <p>来源字段用于运行时日志与 {@code policy.state.tsv}：
+     * {@code sourcePath} 是实际读取路径（绝对、规范化），{@code sourceExists} 表示
+     * 该路径当时是否存在，{@code sourceMtimeMillis} 为文件 mtime（不存在为 0）。
+     * 四参构造器保留给旧的合成结果/测试，新增字段为空值。
      */
     public record LoadResult(PolicyDocument document, PolicyResolver.Result resolved,
-                             boolean invalid, String error) {
+                             boolean invalid, String error,
+                             Path sourcePath, boolean sourceExists, long sourceMtimeMillis,
+                             Path misplacedPath, List<FieldDiff> diffs) {
+
+        public LoadResult {
+            diffs = diffs == null ? List.of() : List.copyOf(diffs);
+        }
+
+        /** 兼容旧调用方：不携带来源信息。 */
+        public LoadResult(PolicyDocument document, PolicyResolver.Result resolved,
+                          boolean invalid, String error) {
+            this(document, resolved, invalid, error, null, false, 0L, null, List.of());
+        }
 
         public boolean forcedCoexist() {
             return resolved != null && resolved.forcedCoexist;
@@ -138,27 +174,137 @@ public final class PolicyStore {
      * 其余未知 mode / 未知开关 / 非法档位 / 非法 SHA-256 一律视为坏文件。
      */
     public LoadResult load() {
-        Path file = policyFile();
-        if (!Files.isRegularFile(file)) {
-            return fallbackRead("missing", false);
+        Path file = policyFile().toAbsolutePath().normalize();
+        boolean exists = Files.isRegularFile(file);
+        long mtime = exists ? mtimeMillis(file) : 0L;
+        Path misplaced = misplacedPolicyFile();
+        if (!exists) {
+            return fallbackRead("missing", false, file, false, mtime, misplaced, List.of());
         }
+        PolicyDocument parsed = null;
         try {
             String text = Files.readString(file, StandardCharsets.UTF_8);
             // 注意：normalized() 会丢弃未知 override id，因此字段校验必须先看原始键。
-            PolicyDocument parsed = PolicyDocument.fromJson(text);
+            parsed = PolicyDocument.fromJson(text);
             List<String> unknown = unknownOverrideIds(parsed);
             if (!unknown.isEmpty()) {
-                return fallbackRead("invalid: unknown switch: " + String.join(", ", unknown), true);
+                return invalidResult(parsed, "invalid: unknown switch: "
+                        + String.join(", ", unknown), file, true, mtime, misplaced);
             }
             PolicyDocument document = parsed.normalized();
             List<String> errors = loadBlockingErrors(document.validate());
             if (!errors.isEmpty()) {
-                return fallbackRead("invalid: " + String.join("; ", errors), true);
+                return invalidResult(document, "invalid: " + String.join("; ", errors),
+                        file, true, mtime, misplaced);
             }
-            return new LoadResult(document, PolicyResolver.resolve(document), false, "");
+            PolicyResolver.Result resolved = PolicyResolver.resolve(document);
+            return new LoadResult(document, resolved, false, "", file, true, mtime, misplaced,
+                    resolverDiffs(resolved));
         } catch (IOException | RuntimeException error) {
-            return fallbackRead("invalid: " + describe(error), true);
+            String message = "invalid: " + describe(error);
+            // JSON 本身解析失败时没有可靠声明值可比较；字段校验失败时 parsed 可用。
+            List<FieldDiff> diffs = parsed == null ? List.of()
+                    : invalidDiffs(parsed, PolicyResolver.resolve(PolicyDocument.defaults()));
+            return fallbackRead(message, true, file, true, mtime, misplaced, diffs);
         }
+    }
+
+    private static LoadResult invalidResult(PolicyDocument declared, String error, Path file,
+                                            boolean exists, long mtime, Path misplaced) {
+        PolicyDocument defaults = PolicyDocument.defaults();
+        PolicyResolver.Result resolved = PolicyResolver.resolve(defaults);
+        return new LoadResult(defaults, resolved, true, error, file, exists, mtime, misplaced,
+                invalidDiffs(declared, resolved));
+    }
+
+    /** 明确列出“请求读取路径”与常见误放路径；只用于诊断，不改变读取源。 */
+    public Path misplacedPolicyFile() {
+        Path expected = policyFile().toAbsolutePath().normalize();
+        LinkedHashSet<Path> candidates = new LinkedHashSet<>();
+        Path cwd = Paths.get(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+        candidates.add(cwd.resolve("mods").resolve(DEFAULT_DIR).resolve(POLICY_FILE).normalize());
+        Path config = configDir.toAbsolutePath().normalize();
+        if (isStarSwordConfigDir(config)) {
+            Path gameDir = config.getParent().getParent();
+            candidates.add(gameDir.resolve("mods").resolve(DEFAULT_DIR).resolve(POLICY_FILE)
+                    .normalize());
+        }
+        for (Path candidate : candidates) {
+            if (!candidate.equals(expected) && Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isStarSwordConfigDir(Path configDir) {
+        Path name = configDir.getFileName();
+        Path parent = configDir.getParent();
+        if (name == null || parent == null || parent.getFileName() == null
+                || parent.getParent() == null) {
+            return false;
+        }
+        return "star_sword".equalsIgnoreCase(name.toString())
+                && "config".equalsIgnoreCase(parent.getFileName().toString());
+    }
+
+    /** resolver 的强制回落（声明值 → 有效值）；无效整文件的字段回落由 {@link #invalidDiffs} 给出。 */
+    private static List<FieldDiff> resolverDiffs(PolicyResolver.Result resolved) {
+        if (resolved == null || resolved.forced.isEmpty()) {
+            return List.of();
+        }
+        List<FieldDiff> out = new ArrayList<>();
+        for (PolicyResolver.Forced forced : resolved.forced) {
+            out.add(new FieldDiff(forced.id(), forced.from(), forced.to(), forced.reason()));
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * 无效文件的字段级说明：坏文件整体回落默认文档，但日志仍需指出哪些声明字段被丢弃。
+     */
+    private static List<FieldDiff> invalidDiffs(PolicyDocument declared,
+                                                PolicyResolver.Result fallback) {
+        if (declared == null) {
+            return List.of();
+        }
+        LinkedHashMap<String, FieldDiff> out = new LinkedHashMap<>();
+        if (declared.version <= 0) {
+            out.put("version", new FieldDiff("version", String.valueOf(declared.version),
+                    String.valueOf(PolicyDocument.CURRENT_VERSION), "bad-version"));
+        }
+        String rawMode = declared.mode == null ? "" : declared.mode.trim();
+        String normalizedMode = rawMode.toLowerCase(Locale.ROOT);
+        if (!PolicyCatalog.isMode(normalizedMode)
+                || !Objects.equals(normalizedMode, fallback.mode)) {
+            String reason = PolicyCatalog.isMode(normalizedMode) ? "invalid-file" : "unknown-mode";
+            out.put("policy.mode", new FieldDiff("policy.mode", declared.mode, fallback.mode,
+                    reason));
+        }
+        for (Map.Entry<String, String> entry : declared.override.entrySet()) {
+            String id = entry.getKey();
+            if ("policy.mode".equals(id)) {
+                continue; // 总档位已按 mode 字段单独比较，避免 override 覆盖同一差异项。
+            }
+            String declaredValue = entry.getValue() == null ? "" : entry.getValue();
+            String normalized = declaredValue.trim().toLowerCase(Locale.ROOT);
+            PolicySwitch item = PolicyCatalog.get(id);
+            if (item == null) {
+                out.put(id, new FieldDiff(id, declaredValue, "-", "unknown-switch"));
+                continue;
+            }
+            String effective = fallback.value(id);
+            String reason = null;
+            if (!item.accepts(normalized)) {
+                reason = "bad-value";
+            } else if (!Objects.equals(normalized, effective)) {
+                reason = "invalid-file";
+            }
+            if (reason != null) {
+                out.put(id, new FieldDiff(id, declaredValue, effective, reason));
+            }
+        }
+        return List.copyOf(out.values());
     }
 
     /**
@@ -187,9 +333,20 @@ public final class PolicyStore {
         return unknown;
     }
 
-    private static LoadResult fallbackRead(String error, boolean invalid) {
+    private static LoadResult fallbackRead(String error, boolean invalid, Path sourcePath,
+                                           boolean sourceExists, long sourceMtimeMillis,
+                                           Path misplacedPath, List<FieldDiff> diffs) {
         PolicyDocument defaults = PolicyDocument.defaults();
-        return new LoadResult(defaults, PolicyResolver.resolve(defaults), invalid, error);
+        return new LoadResult(defaults, PolicyResolver.resolve(defaults), invalid, error,
+                sourcePath, sourceExists, sourceMtimeMillis, misplacedPath, diffs);
+    }
+
+    private static long mtimeMillis(Path file) {
+        try {
+            return Files.getLastModifiedTime(file).toMillis();
+        } catch (IOException ignored) {
+            return 0L;
+        }
     }
 
     private static String describe(Throwable error) {
@@ -229,12 +386,33 @@ public final class PolicyStore {
      * 原子写 {@code policy.state.tsv}（native 每 200ms 轮询）。
      *
      * <p>行格式：{@code key<TAB>value}，键依次为
-     * {@code version, mode, <每个开关 id>, order.premain, pluginsSeen, forced, updatedAt}。
+     * {@code version, mode, <每个开关 id>, order.premain, pluginsSeen, forced, updatedAt}；
+     * 带来源信息的重载再追加 {@code source.path / source.exists / source.mtime}。
      * {@code forced} 与 native {@code ss_policy.c} 对齐，只写 {@code 0|1}；回落明细
      * （id/from/to/reason）在 {@link PolicyRuntime} 日志的 {@code policy.forced} 行里。
      */
     public Path writeState(PolicyDocument document, PolicyResolver.Result resolved,
                            String orderPremain, int pluginsSeen) {
+        return writeState(document, resolved, orderPremain, pluginsSeen, null, false, 0L, false);
+    }
+
+    /**
+     * 带来源信息的写状态（运行时使用）。在旧格式后追加
+     * {@code source.path} / {@code source.exists} / {@code source.mtime}；native 的
+     * {@code ss_policy.c} 只读取已知键，未知键会被忽略。
+     *
+     * <p>旧四参重载保持原字段数，避免已有离线测试/旧调用方被新增键破坏。
+     */
+    public Path writeState(PolicyDocument document, PolicyResolver.Result resolved,
+                           String orderPremain, int pluginsSeen, Path sourcePath,
+                           boolean sourceExists, long sourceMtimeMillis) {
+        return writeState(document, resolved, orderPremain, pluginsSeen, sourcePath,
+                sourceExists, sourceMtimeMillis, true);
+    }
+
+    private Path writeState(PolicyDocument document, PolicyResolver.Result resolved,
+                            String orderPremain, int pluginsSeen, Path sourcePath,
+                            boolean sourceExists, long sourceMtimeMillis, boolean includeSource) {
         PolicyDocument doc = document == null ? PolicyDocument.defaults() : document;
         PolicyResolver.Result result = resolved == null ? PolicyResolver.resolve(doc) : resolved;
         String updatedAt = doc.updatedAt == null || doc.updatedAt.isBlank()
@@ -250,6 +428,12 @@ public final class PolicyStore {
         line(out, "pluginsSeen", String.valueOf(Math.max(0, pluginsSeen)));
         line(out, "forced", result.forcedCoexist ? "1" : "0");
         line(out, "updatedAt", updatedAt);
+        if (includeSource) {
+            line(out, "source.path", sourcePath == null ? ""
+                    : sourcePath.toAbsolutePath().normalize().toString());
+            line(out, "source.exists", sourceExists ? "1" : "0");
+            line(out, "source.mtime", String.valueOf(Math.max(0L, sourceMtimeMillis)));
+        }
 
         try {
             atomicWrite(stateFile(), out.toString());
@@ -266,7 +450,8 @@ public final class PolicyStore {
 
     /**
      * 读回 {@code policy.state.tsv}。不存在/坏行返回已解析部分，绝不抛。
-     * 键为 {@code version/mode/<id>/order.premain/pluginsSeen/forced/updatedAt}。
+     * 键为 {@code version/mode/<id>/order.premain/pluginsSeen/forced/updatedAt}，
+     * 运行时写入还会带 {@code source.path/source.exists/source.mtime}。
      */
     public Map<String, String> readState() {
         Map<String, String> state = new LinkedHashMap<>();
