@@ -250,3 +250,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   ITS 的 `onLoad/initialize` 先后由 ModLauncher `serviceLookup` 的 HashMap（键 = 服务 `name()`）决定，
   **与 jar 文件名/`!` 前缀无关**：`debug.log` 仍是 `[mixin,fml,yongye_watch,star_sword_earlyentry]`，对手输出仍在前。
   改 jar 名还会让主 jar 按固定名重新部署 `star_sword_early.jar`（下轮双 ITS 风险）。详见 timing 报告 §3.1。
+
+- **后续会话参考准备**：早进场顺序（ServiceLoader 实例化序 / 模块名 / provider clinit 通用防护 / ITDS 未触发 / 硬编码名称清单）见
+  [`early-entry-order-prep.md`](early-entry-order-prep.md)。结论：Native/JVMTI 需要启动参数；无参数路线若要早于对手，
+  先做模块名（`Automatic-Module-Name`）探针确认，再把通用“启动窗口 exec/exit 防火墙”放进 provider `clinit`（不点名对手）。
