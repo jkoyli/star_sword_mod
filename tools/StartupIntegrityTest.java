@@ -48,8 +48,12 @@ public final class StartupIntegrityTest {
         TransformerAttribution.Snapshot unclean = snapshot(true, 2);
         TransformerAttribution.Snapshot unavailable =
                 TransformerAttribution.Snapshot.unavailable("unsafe-unavailable");
-        expect("0 UNKNOWN = CLEAN", StartupIntegrity.verdict(clean)
+        TransformerAttribution.Snapshot empty = new TransformerAttribution.Snapshot(
+                true, 0, 0, 0, 0, 0, 1L, List.of(), "");
+        expect("0 UNKNOWN 且有快照条目 = CLEAN", StartupIntegrity.verdict(clean)
                 == StartupIntegrity.Verdict.CLEAN);
+        expect("4-4: total=0 不得 CLEAN（按 UNKNOWN/不完整处理）",
+                StartupIntegrity.verdict(empty) == StartupIntegrity.Verdict.UNKNOWN);
         expect(">0 UNKNOWN = UNCLEAN", StartupIntegrity.verdict(unclean)
                 == StartupIntegrity.Verdict.UNCLEAN);
         expect("快照不可用 = UNKNOWN（fail-open）", StartupIntegrity.verdict(unavailable)
@@ -174,7 +178,8 @@ public final class StartupIntegrityTest {
     }
 
     private static TransformerAttribution.Snapshot snapshot(boolean available, int unknown) {
-        return new TransformerAttribution.Snapshot(available, unknown, 0, 0, 0, unknown,
+        // 4-4：真实快照至少有一个平台 transformer；total=0 的"空快照"单独用 empty 断言。
+        return new TransformerAttribution.Snapshot(available, unknown + 1, 1, 0, 0, unknown,
                 1L, List.of(), "");
     }
 

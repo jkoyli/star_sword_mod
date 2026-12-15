@@ -144,6 +144,8 @@ public final class GuardRuntime {
         public BooleanSupplier agentAlive = GuardRuntime::defaultAgentAlive;
         /** mod 通道信号（反射调用 AgentHooks，离线测试进程里安全回落 0）。 */
         public LongSupplier modAlive = GuardRuntime::defaultServerTicks;
+        /** 4-4：mod 通道是否已进入 server tick（离线/无 AgentHooks 时按已启动处理）。 */
+        public BooleanSupplier modStarted = GuardRuntime::defaultModChannelStarted;
         /** 策略 selfguard 档位；null 或返回空白时回落系统属性。 */
         public Supplier<String> policyMode = GuardRuntime::readPolicySelfguard;
         /** 时钟（测试用假时钟）。 */
@@ -420,7 +422,7 @@ public final class GuardRuntime {
             }
         }
         monitor = new ChannelMonitor(config.nativeAlive, config.agentAlive, config.modAlive,
-                config.criticalFile, null, this::onChannelLog);
+                config.criticalFile, null, this::onChannelLog, config.modStarted);
         selfGuard = guard;
     }
 
@@ -443,6 +445,15 @@ public final class GuardRuntime {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** 默认 mod 通道是否已启动：无 AgentHooks（离线/测试）视作已启动；否则看 serverTickCount>0。 */
+    public static boolean defaultModChannelStarted() {
+        Method method = agentHookMethod("serverTickCount", false);
+        if (method == null) {
+            return true;
+        }
+        return defaultServerTicks() > 0L;
     }
 
     /** 默认 mod 通道信号：反射 {@code AgentHooks.serverTickCount()}；离线回落 0。 */

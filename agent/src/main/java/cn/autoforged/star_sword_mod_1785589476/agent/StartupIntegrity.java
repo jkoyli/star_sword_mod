@@ -126,6 +126,11 @@ public final class StartupIntegrity {
         if (attribution == null || !attribution.available()) {
             return Verdict.UNKNOWN;
         }
+        // 4-4：total=0 表示快照没看到任何 transformer（比"全干净"更可能是空/不可信快照），
+        // 不得输出 CLEAN；按 UNKNOWN/不完整处理（s3 随之 unavailable，不误报基线就绪）。
+        if (attribution.total() <= 0) {
+            return Verdict.UNKNOWN;
+        }
         return attribution.unknown() > 0 ? Verdict.UNCLEAN : Verdict.CLEAN;
     }
 

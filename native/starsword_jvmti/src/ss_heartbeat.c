@@ -478,10 +478,12 @@ static int ss_hb_write_sample(int stopped)
                  "order.premain=%s\n"
                  "cflh=%lld\n"
                  "java=%s\n"
+                 "peakTicks=%lld\n"
                  "state=%s\n",
                  ss_hb_pid(), ts, iso, channel, seat, selfguard, policy,
                  ss_policy_premain_first() ? "first" : "later", cflh,
                  s_cur_guard_ok ? "present" : "absent",
+                 s_ticks,
                  stopped ? "stopped" : "running");
     if (n < 0 || (size_t)n >= sizeof(buf)) {
         return -2;

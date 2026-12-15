@@ -82,6 +82,15 @@ final class EntryActivation {
             return false;
         }
         boolean wrote = false;
+        String previous = null;
+        try {
+            previous = System.getProperty(PROP_ENTRY);
+        } catch (Throwable ignored) {
+            // property read is best effort
+        }
+        if (previous != null && !previous.isBlank()) {
+            warn("entry.activate.duplicate tag=" + tag + " previous=" + previous);
+        }
 
         try {
             System.setProperty(PROP_ENTRY, tag);

@@ -167,6 +167,7 @@ public final class TransformerAttribution {
             Snapshot snapshot = new Snapshot(true, items.size(), platform, self, trusted,
                     unknown, elapsedMillis(start), items, "");
             AgentLog.infoAlways("attribution.snapshot " + snapshot.describe()
+                    + " state=" + (snapshot.total() <= 0 ? "incomplete" : "complete")
                     + " tookMs=" + snapshot.tookMs());
             for (Item item : items) {
                 if (item.kind() == Kind.UNKNOWN) {

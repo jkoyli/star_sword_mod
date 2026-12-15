@@ -155,6 +155,13 @@ static int s_f5_installed[10];
 static int s_getenv_installed;
 static int s_armed;
 static int s_arm_attempted;
+/* 退出/ disarm 后仍保留的运行期峰值（避免末态被误读为"从未生效"）。 */
+static int s_guard_disarmed;
+static int s_peak_hooks;
+static int s_peak_jvl_installed;
+static int s_peak_inj_installed;
+static long long s_peak_jvl_calls;
+static long long s_peak_inj_calls;
 static HANDLE s_status_thread;
 
 /* ---- 前向声明 ------------------------------------------------------------ */
@@ -1124,24 +1131,46 @@ void ss_guardhooks_write_status(void)
         hooks++;
     }
     inj_installed = (hooks >= 12) ? 1 : 0;
+    if (hooks > s_peak_hooks) {
+        s_peak_hooks = hooks;
+    }
+    if (jvl_native) {
+        s_peak_jvl_installed = 1;
+    }
+    if (inj_installed) {
+        s_peak_inj_installed = 1;
+    }
+    if (s_jvl_calls > s_peak_jvl_calls) {
+        s_peak_jvl_calls = s_jvl_calls;
+    }
+    if (s_inj_calls > s_peak_inj_calls) {
+        s_peak_inj_calls = s_inj_calls;
+    }
     fp = ss_fopen_utf8(path, "wb");
     if (fp == NULL) {
         return;
     }
-    fprintf(fp,
-            "jvmtilock: mode=%s native=%s slots=47 calls=%lld recorded=%lld denied=%lld "
-            "install=%s\n",
-            ss_mode_of("jvmtilock.mode", SS_DEFAULT_JVMTILOCK_MODE),
-            jvl_native ? "installed" : "not-installed",
-            s_jvl_calls, s_jvl_recorded, s_jvl_denied,
-            s_jvl_installed ? "ok" : (s_jvl_reason[0] != '\0' ? s_jvl_reason : "not-installed"));
-    fprintf(fp,
-            "injectguard: mode=%s native=%s points=12 injectApis=10 hooks=%d/12 "
-            "report=%lld deny=%lld unknown=%lld exempt=%lld outofscope=%lld install=%s\n",
-            ss_mode_of("injectguard", SS_DEFAULT_INJECTGUARD_MODE),
-            inj_installed ? "installed" : "not-installed",
-            hooks, s_inj_report, s_inj_deny, s_inj_unknown, s_inj_exempt, s_inj_outofscope,
-            inj_installed ? "ok" : "partial");
+    {
+        const char *state = (s_guard_disarmed || g_ss.shutting_down) ? "exited" : "running";
+        fprintf(fp,
+                "jvmtilock: mode=%s native=%s slots=47 calls=%lld recorded=%lld denied=%lld "
+                "install=%s state=%s peakNative=%s peakCalls=%lld\n",
+                ss_mode_of("jvmtilock.mode", SS_DEFAULT_JVMTILOCK_MODE),
+                jvl_native ? "installed" : "not-installed",
+                s_jvl_calls, s_jvl_recorded, s_jvl_denied,
+                s_jvl_installed ? "ok" : (s_jvl_reason[0] != '\0' ? s_jvl_reason : "not-installed"),
+                state, s_peak_jvl_installed ? "installed" : "not-installed", s_peak_jvl_calls);
+        fprintf(fp,
+                "injectguard: mode=%s native=%s points=12 injectApis=10 hooks=%d/12 "
+                "report=%lld deny=%lld unknown=%lld exempt=%lld outofscope=%lld install=%s "
+                "state=%s peakNative=%s peakHooks=%d peakCalls=%lld\n",
+                ss_mode_of("injectguard", SS_DEFAULT_INJECTGUARD_MODE),
+                inj_installed ? "installed" : "not-installed",
+                hooks, s_inj_report, s_inj_deny, s_inj_unknown, s_inj_exempt, s_inj_outofscope,
+                inj_installed ? "ok" : "partial",
+                state, s_peak_inj_installed ? "installed" : "not-installed",
+                s_peak_hooks, s_peak_inj_calls);
+    }
     fclose(fp);
 }
 
@@ -1276,6 +1305,7 @@ void ss_guardhooks_disarm(const char *reason)
         }
     }
     s_armed = 0;
+    s_guard_disarmed = 1;
     ss_guardhooks_write_status();
 }
 

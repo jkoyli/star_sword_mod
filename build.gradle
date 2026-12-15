@@ -573,3 +573,33 @@ builtAt      = ${new java.util.Date().format('yyyy-MM-dd HH:mm:ss')}
         }
     }
 }
+
+// 4-0b：双 jar 开发包（只写 build/，不触碰 dist/ 与版本号）。
+// 主 jar 内嵌 early companion；本任务把主 jar 与 star_sword_early.jar 并列放到
+// build/dev-dual/，供“首次启动即 ITS 早进场”的验证/分发方案使用。
+tasks.register('devDualJar') {
+    group = 'distribution'
+    description = '产出 build/dev-dual/ 双 jar 开发包（主 reobf jar + star_sword_early.jar），不改 dist/'
+    dependsOn 'reobfJar', ssEarlyJar
+    doLast {
+        def jarFile = ssResolveDistSource()
+        def earlyFile = ssEarlyJar.get().archiveFile.get().asFile
+        def dir = new File(buildDir, 'dev-dual')
+        dir.mkdirs()
+        def mainOut = new File(dir, "star_sword_mod-${project.version}.jar")
+        def earlyOut = new File(dir, 'star_sword_early.jar')
+        mainOut.bytes = jarFile.bytes
+        earlyOut.bytes = earlyFile.bytes
+        new File(dir, 'README.txt').setText("""star_sword ${project.version} 双 jar 开发包（gradlew devDualJar 生成，勿手改）
+主 jar : ${mainOut.name} (${mainOut.length()} B, sha256=${ssSha256Hex(mainOut.bytes)})
+早进场 : ${earlyOut.name} (${earlyOut.length()} B, sha256=${ssSha256Hex(earlyOut.bytes)})
+用途   : 两个 jar 一起放入 mods/：
+         1) 本次启动先由 star_sword_early.jar 经 ITS 早进场（无需等下一次启动）；
+         2) 主 jar 仍内嵌 /early/star_sword_early.jar，若只放主 jar，首次启动会走运行期 attach fallback，
+            并把 early companion 自部署到 mods/，下一次启动才早进场。
+开关   : -Dstar_sword.log=true 显式打开 ModLog；默认发布包静默。
+说明   : 本目录只用于开发/验证；发布包（dist/）变更需另行确认。生成于 ${new java.util.Date()}
+""", 'UTF-8')
+        logger.lifecycle("[devDualJar] ${projectDir.toPath().relativize(dir.toPath())}: ${mainOut.name} + ${earlyOut.name}")
+    }
+}

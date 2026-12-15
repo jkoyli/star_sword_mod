@@ -63,6 +63,8 @@ public final class ChannelMonitor {
     private final LongSupplier nativeAlive;
     private final BooleanSupplier agentAlive;
     private final LongSupplier modAlive;
+    /** 4-4：mod 通道是否已经进入 server tick；未 tick 前不把 mod 写成 dead/不写 critical。 */
+    private final BooleanSupplier modStarted;
     private final Path criticalFile;
     private final Path logFile;
     private final Consumer<String> logSink;
@@ -87,9 +89,16 @@ public final class ChannelMonitor {
 
     public ChannelMonitor(LongSupplier nativeAlive, BooleanSupplier agentAlive, LongSupplier modAlive,
                           Path criticalFile, Path logFile, Consumer<String> logSink) {
+        this(nativeAlive, agentAlive, modAlive, criticalFile, logFile, logSink, () -> true);
+    }
+
+    public ChannelMonitor(LongSupplier nativeAlive, BooleanSupplier agentAlive, LongSupplier modAlive,
+                          Path criticalFile, Path logFile, Consumer<String> logSink,
+                          BooleanSupplier modStarted) {
         this.nativeAlive = nativeAlive;
         this.agentAlive = agentAlive;
         this.modAlive = modAlive;
+        this.modStarted = modStarted == null ? () -> true : modStarted;
         this.criticalFile = criticalFile != null ? criticalFile : DEFAULT_CRITICAL_FILE;
         this.logFile = logFile;
         this.logSink = logSink;
@@ -108,9 +117,19 @@ public final class ChannelMonitor {
         long modNow = readLong(modAlive);
         boolean modOk = modNow != lastMod;
         lastMod = modNow;
+        boolean modPending = !modStarted.getAsBoolean();
 
         int aliveCount = (nativeOk ? 1 : 0) + (agentOk ? 1 : 0) + (modOk ? 1 : 0);
         if (aliveCount == 0) {
+            if (modPending) {
+                // server tick 之前 mod 通道尚未启动：不写 critical，更不能写 mod=dead。
+                lastAliveId = "mod-pending";
+                lastState = State.DEGRADED;
+                record("channel.critical.suppressed reason=mod-pending"
+                        + " alive=0/3 deadline=server-tick");
+                record("channel.degraded id=mod-pending alive=0/3 reason=not-yet-ticked");
+                return State.DEGRADED;
+            }
             lastAliveId = "";
             lastState = State.CRITICAL;
             String line = "at=" + Instant.now() + " pid=" + currentPid()

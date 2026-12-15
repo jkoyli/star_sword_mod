@@ -177,6 +177,7 @@ public final class MethodCancel implements ClassFileTransformer {
             if (loaded == null) {
                 AgentLog.info("methodcancel.pending class=" + target.getKey()
                         + " reason=notLoaded（等加载期指纹路径）");
+                AgentLog.infoAlways(pendingWaitLine(target.getKey()));
                 continue;
             }
             try {
@@ -209,6 +210,10 @@ public final class MethodCancel implements ClassFileTransformer {
         if (!baseline.ok()) {
             AgentLog.warn("methodcancel.skip class=" + entry.className()
                     + " reason=noBaseline:" + baseline.reason());
+            if (rejectedLogged.add(entry.className() + "#noBaseline")) {
+                AgentLog.warn(baselineStaleLine(entry.className(), entry.method(), entry.sha256(),
+                        baselineStaleActual(baseline), baseline.reason()));
+            }
             return;
         }
         String actualSha = S3Baseline.sha256Hex(baseline.classBytes());
@@ -216,6 +221,10 @@ public final class MethodCancel implements ClassFileTransformer {
             AgentLog.warn("methodcancel.skip class=" + entry.className()
                     + " method=" + method + " reason=sha-mismatch shaMatch=false"
                     + " expected=" + entry.sha256() + " actual=" + actualSha);
+            if (rejectedLogged.add(entry.className())) {
+                AgentLog.warn(shaMismatchStaleLine(entry.className(), method, entry.sha256(),
+                        actualSha));
+            }
             return;
         }
         S3QuarantinePatch.Result patch = S3QuarantinePatch.patchMethodReturnDefault(
@@ -270,6 +279,8 @@ public final class MethodCancel implements ClassFileTransformer {
                 AgentLog.warn("methodcancel.skip class=" + dot
                         + " reason=sha-mismatch shaMatch=false"
                         + " expected=" + entry.sha256() + " actual=" + actualSha);
+                AgentLog.warn(shaMismatchStaleLine(dot, entry.method(), entry.sha256(),
+                        actualSha));
             }
             return null;
         }
@@ -418,6 +429,56 @@ public final class MethodCancel implements ClassFileTransformer {
             }
         }
         return null;
+    }
+
+    // ===================== stale / pending 日志行（固定格式，供离线测试） =====================
+
+    /**
+     * 整类指纹不符时的 stale 行。字段顺序固定：
+     * {@code class / method / expected / actual / reason=sha-mismatch / classfileShaMatch=false}。
+     */
+    public static String shaMismatchStaleLine(String className, String method,
+                                              String expected, String actual) {
+        return "methodcancel.spec.stale class=" + className
+                + " method=" + method
+                + " expected=" + expected
+                + " actual=" + actual
+                + " reason=sha-mismatch classfileShaMatch=false";
+    }
+
+    /**
+     * 取不到基线（类不存在 / jar 缺失或被禁用 / 来源不可用 / 源码缺失 / applydump 未配置等）
+     * 时的 stale 行。字段顺序固定：
+     * {@code class / method / expected / actual / reason=<baseline.reason()> / action=skip}。
+     */
+    public static String baselineStaleLine(String className, String method, String expected,
+                                           String actual, String reason) {
+        return "methodcancel.spec.stale class=" + className
+                + " method=" + method
+                + " expected=" + expected
+                + " actual=" + actual
+                + " reason=" + reason
+                + " action=skip";
+    }
+
+    /** 基线失败时 stale 行的 actual 字段：拿不到整类字节就给 {@code none}，拿到则给 SHA-256。 */
+    public static String baselineStaleActual(S3Baseline.Result baseline) {
+        if (baseline == null || baseline.classBytes() == null) {
+            return "none";
+        }
+        return S3Baseline.sha256Hex(baseline.classBytes());
+    }
+
+    /**
+     * 运行期尚未加载的 spec 条目：不误报 stale，只说明“等类加载再判定”。
+     *
+     * <p>边界：spec 没有 {@code source=} 字段时，无法区分“稍后会加载”与“jar 已被禁用/缺失”，
+     * 因此这里只给可解释的等待行；若最终一直未加载，由 {@code methodcancel.pending} 与加载期
+     * 指纹路径共同兜底。
+     */
+    public static String pendingWaitLine(String className) {
+        return "methodcancel.spec.pending class=" + className
+                + " reason=notLoaded-until-class-load action=wait";
     }
 
     private void logDisabledOnce() {

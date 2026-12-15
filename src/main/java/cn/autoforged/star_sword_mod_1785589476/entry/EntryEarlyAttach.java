@@ -51,7 +51,7 @@ final class EntryEarlyAttach {
     static final String AGENT_RESOURCE = "agent/star_sword_agent.jar";
     static final String AGENT_JAR_NAME = "star_sword_agent.jar";
     static final long HELPER_TIMEOUT_MS = 30_000L;
-    static final String READY_WAIT_MS = "300000";
+    static final String READY_WAIT_MS = "30000";
 
     private static final AtomicBoolean STARTED = new AtomicBoolean();
 
@@ -67,6 +67,7 @@ final class EntryEarlyAttach {
                 return;
             }
             if (!STARTED.compareAndSet(false, true)) {
+                log("entry.prestart.duplicate reason=already-started tag=" + tag);
                 return;
             }
             if (startupNativeAlreadyPresent()) {

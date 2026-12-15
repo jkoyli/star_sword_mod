@@ -438,6 +438,9 @@ public class ModClientForgeEvents {
     public static void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
         Minecraft mc = Minecraft.getInstance();
+        // 4-1 F7：渲染入口生产探针（窗口对象/主渲染目标是否被替换；只报告计数）。
+        // 放在进世界判断之前：主菜单也有 ClientTickEvent，F7 的 report 计数在启动阶段即可落盘。
+        RenderGuardProbe.tick(mc);
         if (mc.player == null || mc.level == null) return;
 
         // 死亡页保证层：假死亡屏判定 + 我方守护线程（先于其它恢复动作）。

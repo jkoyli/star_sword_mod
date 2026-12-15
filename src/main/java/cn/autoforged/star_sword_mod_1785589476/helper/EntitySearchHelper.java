@@ -91,38 +91,28 @@ public final class EntitySearchHelper {
      * 保留只为"不删能力、只换入口"的约定。
      */
     public static void clearMobsInRadius(Level level, Player player, double radius) {
-        AABB area = player.getBoundingBox().inflate(radius);
-        List<LivingEntity> targets = level.getEntitiesOfClass(LivingEntity.class, area,
-                e -> e != player && e.isAlive() && !(e instanceof Player));
-
-        // 只有两项：「清场移除」决定摘不摘，「移除深度」决定用哪种摘法（VANILLA / LIST）。
-        // （旧的 Shift+C「移除模式」与「硬摘除」已并入移除深度，见 MechanicPlayerState#syncFromNbt 的迁移。）
+        // 清场移除规则与 StarSwordAttack.area 同一口径：
+        // clear_remove 决定摘不摘、remove_depth 决定摘法；玩家仅在 remove_including_players 开启时纳入。
         boolean remove = AttackOptions.clearRemove(player.getUUID());
         RemoveDepth depth = remove ? AttackOptions.removeDepth(player.getUUID()) : RemoveDepth.VANILLA;
-        net.minecraft.server.level.ServerLevel serverLevel =
-                level instanceof net.minecraft.server.level.ServerLevel sl ? sl : null;
+        boolean includePlayers = AttackOptions.removeIncludingPlayers(player.getUUID());
+        AABB area = player.getBoundingBox().inflate(radius);
+        List<LivingEntity> targets = level.getEntitiesOfClass(LivingEntity.class, area,
+                e -> e != player && e.isAlive() && (!(e instanceof Player) || includePlayers));
+
+        String gateBlocked = KillLockProfile.removalBlockedBy(remove, false, includePlayers);
         ModLog.attack("clearMobsInRadius shift 清场", player, null,
                 "radius=" + radius + " 目标数=" + targets.size()
-                        + " 移除=" + remove + " 深度=" + depth.label());
+                        + " 移除=" + remove + " 深度=" + depth.label()
+                        + " 玩家纳入=" + includePlayers
+                        + (gateBlocked == null ? "" : " blockedBy=" + gateBlocked));
         for (LivingEntity target : targets) {
-            ModLog.attack("clearMobsInRadius 逐目标调用 executeFullAttackWithHealthZero + "
-                            + (remove ? depth.label() : "不移除"),
+            ModLog.attack("clearMobsInRadius 逐目标清场（"
+                            + (target instanceof Player ? "玩家" : "生物") + "，"
+                            + (remove ? depth.label() : "不移除") + "）",
                     player, target);
-            // 清场语义：只伤害 + 移除，不做反射清零（allowZeroing=false）。
-            KillHelper.executeFullAttackWithHealthZero(target, player, level, false);
-            if (!remove) {
-                continue;
-            }
-            // 两档：VANILLA=普通 remove / LIST=字段级身份清扫（不调任何 remove 方法）。
-
-            // 记录档位：清场自带移除，死亡锁之后按同一档位继续；玩家中途关掉移除就不再移除。
-            KillHelper.setLockProfile(target,
-                    KillLockProfile.capture(player, false, remove, depth));
-            if (serverLevel != null && depth == RemoveDepth.LIST) {
-                EntityRemover.clearFromLists(target, serverLevel);
-            } else {
-                LootHelper.forceRemoveAndDrop(target, level);
-            }
+            StarSwordAttack.clearTarget("clearMobsInRadius", target, player, level,
+                    remove, depth, includePlayers);
         }
 
         clearGroundDrops(level, player, radius);

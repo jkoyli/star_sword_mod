@@ -38,6 +38,11 @@ import javax.annotation.Nullable;
  */
 public final class KillLockProfile {
 
+    /** 清场移除被总闸挡住（{@code attack_clear_remove} 关闭）。 */
+    public static final String BLOCKED_CLEAR_REMOVE_OFF = "clear-remove-off";
+    /** 目标是玩家、但 {@code attack_remove_including_players} 关闭，不纳入清场移除。 */
+    public static final String BLOCKED_PLAYER_REMOVE_OFF = "player-remove-off";
+
     /** 原调用是否使用"全部伤害类型"（A2）。 */
     public final boolean allDamageTypes;
     /** 原调用是否执行了反射清零。 */
@@ -46,17 +51,21 @@ public final class KillLockProfile {
     public final boolean remove;
     /** 若包含移除，用哪一档。 */
     public final RemoveDepth removeDepth;
+    /** 本次移除的目标是否是玩家（用于每 tick 重新核对 {@code attack_remove_including_players}）。 */
+    public final boolean playerTarget;
 
-    private KillLockProfile(boolean allDamageTypes, boolean zeroing, boolean remove, RemoveDepth removeDepth) {
+    private KillLockProfile(boolean allDamageTypes, boolean zeroing, boolean remove, RemoveDepth removeDepth,
+                            boolean playerTarget) {
         this.allDamageTypes = allDamageTypes;
         this.zeroing = zeroing;
         this.remove = remove;
         this.removeDepth = removeDepth == null ? RemoveDepth.LIST : removeDepth;
+        this.playerTarget = playerTarget;
     }
 
     /** 兜底档：只打星辉伤害，不清零、不移除。 */
     public static KillLockProfile starSwordOnly() {
-        return new KillLockProfile(false, false, false, RemoveDepth.LIST);
+        return new KillLockProfile(false, false, false, RemoveDepth.LIST, false);
     }
 
     /**
@@ -69,19 +78,46 @@ public final class KillLockProfile {
      */
     public static KillLockProfile capture(@Nullable Player owner, boolean zeroing,
                                           boolean remove, @Nullable RemoveDepth removeDepth) {
+        return capture(owner, zeroing, remove, removeDepth, false);
+    }
+
+    /**
+     * 带"目标是否玩家"的重载：玩家目标的移除档位还要每 tick 核对
+     * {@code attack_remove_including_players}（开关关掉就不再摘中玩家）。
+     */
+    public static KillLockProfile capture(@Nullable Player owner, boolean zeroing,
+                                          boolean remove, @Nullable RemoveDepth removeDepth,
+                                          boolean playerTarget) {
         java.util.UUID ownerId = owner == null ? null : owner.getUUID();
         return new KillLockProfile(
                 AttackOptions.allDamageTypes(ownerId),
                 zeroing,
                 remove,
-                removeDepth == null ? AttackOptions.removeDepth(ownerId) : removeDepth);
+                removeDepth == null ? AttackOptions.removeDepth(ownerId) : removeDepth,
+                playerTarget);
+    }
+
+    /**
+     * 清场移除规则（纯判定）：{@code clear_remove} 决定摘不摘，玩家是否纳入由
+     * {@code remove_including_players} 决定。返回 {@code null} 表示应执行移除；否则返回 blockedBy 条件 id。
+     */
+    public static String removalBlockedBy(boolean clearRemove, boolean playerTarget,
+                                          boolean includePlayers) {
+        if (!clearRemove) {
+            return BLOCKED_CLEAR_REMOVE_OFF;
+        }
+        if (playerTarget && !includePlayers) {
+            return BLOCKED_PLAYER_REMOVE_OFF;
+        }
+        return null;
     }
 
     /** 日志用短描述。 */
     public String describe() {
         return "伤害=" + (allDamageTypes ? "星辉+全部类型" : "仅星辉")
                 + " 反射清零=" + (zeroing ? "是" : "否")
-                + " 移除=" + (remove ? removeDepth.label() : "否");
+                + " 移除=" + (remove ? removeDepth.label() : "否")
+                + (playerTarget ? " 目标=玩家" : "");
     }
 
     /** 便捷：该锁是否还愿意对 {@code target} 做"移除"。 */
@@ -94,6 +130,11 @@ public final class KillLockProfile {
             return true;
         }
         // 玩家在线：中途关掉"清场移除"就不再移除；这点必须每 tick 重新读，不能只信加锁时的快照。
+        if (playerTarget) {
+            // 玩家目标还必须每 tick 核对 attack_remove_including_players，关掉即不再摘中玩家。
+            return AttackOptions.clearRemove(owner.getUUID())
+                    && AttackOptions.removeIncludingPlayers(owner.getUUID());
+        }
         return AttackOptions.clearRemove(owner.getUUID());
     }
 

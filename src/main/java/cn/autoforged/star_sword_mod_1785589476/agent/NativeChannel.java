@@ -398,6 +398,22 @@ public final class NativeChannel {
         try {
             BundledLibrary extracted = extractBundledLibrary(gameDir, self, System.getProperty("os.name"));
             if (extracted != null) {
+                // 4-1 F6-lib：生产加载前的 LibGuard 判定（report 默认只计数/记录事件；我方 DLL 走 E5 白名单）。
+                try {
+                    cn.autoforged.star_sword_mod_1785589476.guard.GuardSupport.Mode libMode =
+                            cn.autoforged.star_sword_mod_1785589476.guard.GuardSupport.policyMode(
+                                    "libguard",
+                                    cn.autoforged.star_sword_mod_1785589476.guard.GuardSupport.Mode.REPORT);
+                    cn.autoforged.star_sword_mod_1785589476.guard.LibGuard.Decision decision =
+                            cn.autoforged.star_sword_mod_1785589476.guard.LibGuard.check(
+                                    extracted.file.toPath(), libMode);
+                    if (!decision.allowed()) {
+                        log("[WARN] libguard 拒绝加载 " + extracted.file + " reason=" + decision.reason());
+                        return null;
+                    }
+                } catch (Throwable ignored) {
+                    // fail-open：判定异常不阻断自身原生库加载
+                }
                 return extracted.file;
             }
             if (self != null) {

@@ -1133,20 +1133,51 @@ public final class AgentStatus {
                 String nativeMode = matcher.group(1);
                 String request = matcher.group(2) == null ? nativeMode : matcher.group(2);
                 String reason = matcher.group(4);
+                String suffix = attachGuardWindowSuffix(line);
                 if ("1".equals(matcher.group(3))) {
                     if ("block".equals(request) && !"block".equals(nativeMode)) {
-                        return "block requested -> " + nativeMode + " " + reason;
+                        return "block requested -> " + nativeMode + " " + reason + suffix;
                     }
                     if (nativeMode.equals(mode)) {
-                        return mode + " armed";
+                        return mode + " armed" + suffix;
                     }
-                    return mode + "（native mode=" + nativeMode + " reason=" + reason + "）";
+                    return mode + "（native mode=" + nativeMode + " reason=" + reason + "）"
+                            + suffix;
                 }
-                return mode + " unavailable(" + reason + ")";
+                return mode + " unavailable(" + reason + ")" + suffix;
             }
             return mode + "（状态文件格式未识别：" + line + "）";
         } catch (Throwable t) {
             return mode + "（状态读取失败：" + t.getClass().getSimpleName() + "）";
+        }
+    }
+
+    /** 4-0a/4-3：把 native 状态里的 ready 窗口、等待耗时、退出末态与峰值原样展示。 */
+    private static String attachGuardWindowSuffix(String line) {
+        try {
+            java.util.regex.Matcher window = java.util.regex.Pattern
+                    .compile("window=(\\w+)").matcher(line);
+            java.util.regex.Matcher waited = java.util.regex.Pattern
+                    .compile("waitedMs=(\\d+)").matcher(line);
+            java.util.regex.Matcher wait = java.util.regex.Pattern
+                    .compile("waitMs=(-?\\d+)").matcher(line);
+            java.util.regex.Matcher state = java.util.regex.Pattern
+                    .compile("state=(\\w+)").matcher(line);
+            java.util.regex.Matcher peak = java.util.regex.Pattern
+                    .compile("peak=(\\w+)").matcher(line);
+            boolean hasWindow = window.find();
+            boolean hasState = state.find();
+            boolean hasPeak = peak.find();
+            if (!hasWindow && !hasState && !hasPeak) {
+                return "";
+            }
+            return " [window=" + (hasWindow ? window.group(1) : "?")
+                    + " waitedMs=" + (waited.find() ? waited.group(1) : "?")
+                    + "/waitMs=" + (wait.find() ? wait.group(1) : "?")
+                    + " state=" + (hasState ? state.group(1) : "?")
+                    + " peak=" + (hasPeak ? peak.group(1) : "?") + "]";
+        } catch (Throwable ignored) {
+            return "";
         }
     }
 

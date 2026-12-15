@@ -29,11 +29,18 @@ public final class EarlyCompanionDeployer {
     /** File name in the game's mods directory. */
     public static final String TARGET_NAME = "star_sword_early.jar";
 
+    private static final java.util.concurrent.atomic.AtomicBoolean DEPLOYED =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
     private EarlyCompanionDeployer() {
     }
 
     /** Best-effort; never throws. */
     public static void deployIfPresent() {
+        if (!DEPLOYED.compareAndSet(false, true)) {
+            notice("entry.companion.deploy.duplicate action=skip reason=already-attempted");
+            return;
+        }
         try {
             byte[] bytes;
             try (InputStream in = EarlyCompanionDeployer.class.getResourceAsStream(RESOURCE)) {
@@ -67,6 +74,7 @@ public final class EarlyCompanionDeployer {
                 } catch (Throwable ignored) {
                     // self-exemption registration is best effort
                 }
+                System.setProperty("star_sword.entry.companion", "present");
                 ModLog.log(ModLog.AGENT, "entry.companion.deploy action=present path=" + target
                         + " bytes=" + bytes.length);
                 return;
@@ -86,12 +94,43 @@ public final class EarlyCompanionDeployer {
             } catch (Throwable ignored) {
                 // self-exemption registration is best effort
             }
-            ModLog.log(ModLog.AGENT, "entry.companion.deploy action=" + (existed ? "updated" : "installed")
+            String action = existed ? "updated" : "installed";
+            System.setProperty("star_sword.entry.companion", action + "-next-launch");
+            ModLog.log(ModLog.AGENT, "entry.companion.deploy action=" + action
                     + " path=" + target + " bytes=" + bytes.length
                     + " note=active-next-launch");
+            // 4-0b：首次/更新分发必须明确告知玩家与日志阅读者：
+            // 本次启动仍走运行期 attach fallback，下一次启动才由 ITS 早进场。
+            notice("entry.companion.deploy action=" + action + " path=" + target
+                    + " bytes=" + bytes.length
+                    + " 本次启动=fallback/runtime-attach 下次启动=early-ITS-active"
+                    + " 提示=请重启游戏使其生效");
+            System.out.println("[star_sword] early companion deployed (" + action + "): " + target
+                    + " — 本次启动走运行期 attach fallback，下次启动才早进场生效；"
+                    + "若希望首次启动即早进场，请随发布包提供 star_sword_early.jar。");
         } catch (Throwable t) {
             ModLog.log(ModLog.AGENT, "entry.companion.deploy action=skip reason="
                     + t.getClass().getSimpleName());
+        }
+    }
+
+    /** 始终落盘到 logs/star_sword_entry.log + stderr（不依赖 ModLog 开关）。 */
+    private static void notice(String message) {
+        try {
+            java.nio.file.Path gameDir = PolicyStore.resolveGameDir();
+            java.nio.file.Path file = gameDir.resolve("logs/star_sword_entry.log");
+            java.nio.file.Path parent = file.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Files.writeString(file, "at=" + java.time.Instant.now() + " " + message
+                            + System.lineSeparator(), java.nio.charset.StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND,
+                    java.nio.file.StandardOpenOption.WRITE);
+            System.err.println("[star_sword:entry] " + message);
+        } catch (Throwable ignored) {
+            // diagnostics must never break startup
         }
     }
 }

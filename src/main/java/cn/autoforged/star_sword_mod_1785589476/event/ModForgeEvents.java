@@ -129,35 +129,45 @@ public class ModForgeEvents {
     /**
      * 危险区触发入口：面板开关 = 命令行的 {@code --confirm}，但触发判据一条都不少。
      *
-     * <p>判据顺序（任何一条不满足都只记日志、不执行）：
+     * <p>判据顺序（任何一条不满足都只记日志、不执行；日志统一带 {@code blockedBy=<条件id>}）：
      * <ol>
-     *   <li>对应开关开着（<b>默认全关</b>；全关时这里 0 动作、0 日志）；</li>
+     *   <li>对应开关开着（<b>默认全关</b>；全关时 0 动作，只按 40t 限频记
+     *       {@code dispatch.auto.blocked blockedBy=switches-off}）；</li>
      *   <li>服务端二次校验权限（不能只靠客户端置灰）；</li>
      *   <li><b>必须潜行攻击</b>——非潜行只记 {@code dispatch.auto.armed}（40t 限频）；</li>
      *   <li>目标筛选：玩家 / 我方受保护实体 / 平台类 / 我方类 ⇒ {@code dispatch.auto.skip reason=…}；</li>
      *   <li>限频：同玩家同类 30s 一次、每会话每玩家最多 {@code maxPerSession}（默认 3）次；</li>
      *   <li>执行一律交给 {@link DispatchEngine#enqueueForEntity}（server 主线程 + 每 tick 预算，不另起路径）。</li>
      * </ol>
+     * 「被哪一条件挡住」的判定统一收口到 {@link DispatchPolicy.Danger#blockedBy} 及其同组纯函数。
      */
     private static void maybeDangerousDispatch(ServerPlayer player, LivingEntity target, boolean sneaking) {
         boolean hollow = AttackOptions.dispatchHollow(player.getUUID());
         boolean swap = AttackOptions.dispatchSwapContainer(player.getUUID());
-        if (!hollow && !swap) {
-            // 默认全关 = 0 动作、0 日志：连"armed"都不打，避免把正常攻击刷成危险区噪声。
+        int actualOp = MechanicService.permissionLevel(player);
+        // 第一段条件链（开关/权限/潜行）由纯函数裁决；目标筛选在潜行门之后才求值，保持原有求值时机。
+        String blocked = DispatchPolicy.Danger.blockedBy(hollow || swap, actualOp,
+                DispatchPolicy.Danger.mustSneak(sneaking), null);
+        if (DispatchPolicy.Danger.BLOCKED_SWITCHES_OFF.equals(blocked)) {
+            // 默认全关 = 0 动作；但仍要能看出"被开关挡住"。40t 限频，绝不每 tick 刷屏。
+            ModLog.attackThrottled("dispatch.auto.blocked:" + player.getUUID() + ":switches-off",
+                    ModLog.TICK_INTERVAL,
+                    "dispatch.auto.blocked blockedBy=" + blocked, player, target,
+                    "hollow=" + hollow + " swap=" + swap);
             return;
         }
-        int actualOp = MechanicService.permissionLevel(player);
-        if (!DispatchPolicy.Danger.permitted(actualOp)) {
+        if (DispatchPolicy.Danger.BLOCKED_NO_PERMISSION.equals(blocked)) {
             ModLog.attackThrottled("dispatch.danger.op:" + player.getUUID(), ModLog.TICK_INTERVAL,
-                    "dispatch.auto.skip reason=no-permission（服务端二次校验）", player, target,
+                    "dispatch.auto.skip reason=no-permission（服务端二次校验） blockedBy=" + blocked,
+                    player, target,
                     "需要=" + DispatchPolicy.Danger.opLevel() + " 实际=" + actualOp);
             return;
         }
-        if (!DispatchPolicy.Danger.mustSneak(sneaking)) {
+        if (DispatchPolicy.Danger.BLOCKED_NOT_SNEAKING.equals(blocked)) {
             ModLog.attackThrottled("dispatch.auto.armed:" + player.getUUID(),
                     DispatchPolicy.Danger.ARMED_LOG_TICKS,
-                    "dispatch.auto.armed 已就绪：本次不是潜行攻击，不执行", player, target,
-                    "hollow=" + hollow + " swap=" + swap);
+                    "dispatch.auto.armed 已就绪：本次不是潜行攻击，不执行 blockedBy=" + blocked,
+                    player, target, "hollow=" + hollow + " swap=" + swap);
             return;
         }
         String className = target.getClass().getName();
@@ -165,8 +175,10 @@ public class ModForgeEvents {
                 && SwordGuard.isProtected(protectedPlayer);
         String skip = DispatchPolicy.Danger.skipReason(className, target instanceof Player,
                 protectedEntity);
-        if (skip != null) {
-            ModLog.attack("dispatch.auto.skip reason=" + skip, player, target, "class=" + className);
+        String targetBlocked = DispatchPolicy.Danger.blockedByTarget(skip);
+        if (targetBlocked != null) {
+            ModLog.attack("dispatch.auto.skip reason=" + skip + " blockedBy=" + targetBlocked,
+                    player, target, "class=" + className);
             return;
         }
         int maxPerSession = DispatchPolicy.Danger.maxPerSession();
@@ -175,22 +187,31 @@ public class ModForgeEvents {
             // 处置目标必须来自「最近命中」表：表里没有/不是这一下，就不动手。
             // （记录在上来就做了，这里对不上通常意味着记录被退服清理或别的入口覆盖过。）
             AttackTargets.Last recorded = AttackTargets.last(player.getUUID());
-            if (recorded == null || !recorded.targetId().equals(target.getUUID())) {
-                ModLog.attack("dispatch.auto.skip reason=stale-target", player, target,
+            String staleBlocked = DispatchPolicy.Danger.blockedByStaleTarget(
+                    recorded == null || !recorded.targetId().equals(target.getUUID()));
+            if (staleBlocked != null) {
+                ModLog.attack("dispatch.auto.skip reason=stale-target blockedBy=" + staleBlocked,
+                        player, target,
                         "class=" + className + " 记录=" + (recorded == null ? "none" : recorded.targetId()));
                 return;
             }
             String reject = DispatchPolicy.Danger.Budget.rejectReason(player.getUUID(), className,
                     now, maxPerSession);
-            if (reject != null) {
-                ModLog.attack("dispatch.auto.skip reason=" + reject, player, target,
+            String rejectBlocked = DispatchPolicy.Danger.blockedByRejectReason(reject);
+            if (rejectBlocked != null) {
+                ModLog.attack("dispatch.auto.skip reason=" + reject + " blockedBy=" + rejectBlocked,
+                        player, target,
                         "class=" + className + " 本会话已用="
                                 + DispatchPolicy.Danger.Budget.used(player.getUUID())
                                 + "/" + maxPerSession + " 窗口=" + DispatchPolicy.Danger.CLASS_WINDOW_MS + "ms");
             } else {
                 int job = DispatchEngine.enqueueForEntity("attack-sneak", target, false);
-                if (job > 0) {
+                String planBlocked = DispatchPolicy.Danger.blockedByPlan(job);
+                if (planBlocked == null) {
                     DispatchPolicy.Danger.Budget.commit(player.getUUID(), className, now);
+                } else {
+                    ModLog.attack("dispatch.auto.skip reason=plan-empty blockedBy=" + planBlocked,
+                            player, target, "class=" + className + " job=" + job);
                 }
             }
         }
@@ -200,9 +221,10 @@ public class ModForgeEvents {
             String swapKey = "swap:" + dimension;
             String reject = DispatchPolicy.Danger.Budget.rejectReason(player.getUUID(), swapKey,
                     now, maxPerSession);
-            if (reject != null) {
-                ModLog.attack("dispatch.auto.skip reason=" + reject, player, target,
-                        "target=swapcontainer dimension=" + dimension);
+            String rejectBlocked = DispatchPolicy.Danger.blockedByRejectReason(reject);
+            if (rejectBlocked != null) {
+                ModLog.attack("dispatch.auto.skip reason=" + reject + " blockedBy=" + rejectBlocked,
+                        player, target, "target=swapcontainer dimension=" + dimension);
             } else {
                 DispatchPolicy.Danger.Budget.commit(player.getUUID(), swapKey, now);
                 if (target.level() instanceof ServerLevel serverLevel) {
@@ -212,8 +234,9 @@ public class ModForgeEvents {
                                     + " detail=" + result.detail
                                     + "；共享结构，重启服务器恢复");
                 } else {
-                    ModLog.attack("dispatch.auto.skip reason=no-server-level", player, target,
-                            "dimension=" + dimension);
+                    String levelBlocked = DispatchPolicy.Danger.blockedByServerLevel(false);
+                    ModLog.attack("dispatch.auto.skip reason=no-server-level blockedBy=" + levelBlocked,
+                            player, target, "dimension=" + dimension);
                 }
             }
         }

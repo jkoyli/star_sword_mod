@@ -548,7 +548,9 @@ $pidM = 0
 if (Test-Path $m.Out) { $m2 = [regex]::Match((Get-Content $m.Out -Raw), 'PID=(\d+)'); if ($m2.Success) { $pidM = [int]$m2.Groups[1].Value } }
 Check (Wait-For { (Read-Log $m.Log) -match 'event=attachguard\.ready\.pending' } 10 'ready pending') 'case m log: audit armed while waiting for the ready file'
 $attachBefore = Invoke-Attach 'ready-late-before' $pidM 'mode=reclaim'
-Check ($attachBefore.Exit -eq 0) ("case m attach before promotion is allowed (audit; actual " + $attachBefore.Exit + ")")
+Check ($attachBefore.Exit -ne 0) ("case m external attach in ready-pending window is denied by tightened window (actual " + $attachBefore.Exit + ")")
+Check ((Read-Log $m.Log) -match 'event=attachguard\.pending\.blocked .*reason=ready-pending .*waitMs=\d+') 'case m log: pending window denial carries reason/waitMs/waitedMs'
+Check ((Read-Log $m.Log) -match 'event=attachguard\.ready\.pending .*window=open') 'case m log: ready.pending shows window=open + waitMs'
 [System.IO.File]::WriteAllText($m.Ready,
     ("ts=" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + "`nkey=" + $mKey + "`nmode=block`n"),
     (New-Object System.Text.UTF8Encoding($false)))

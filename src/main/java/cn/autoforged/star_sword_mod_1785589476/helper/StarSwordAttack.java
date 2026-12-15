@@ -9,6 +9,7 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -28,7 +29,8 @@ import java.util.List;
  *   <tr><td>{@link #projectileImpact}（右键投射物）</td><td>命中点 / 引爆点</td>
  *       <td>落点溅射（半径 {@code AttackOptions.projectileSplash(uuid)}）</td></tr>
  *   <tr><td>{@link #area}（Shift + 右键）</td><td>半径内**每个实体**的位置</td>
- *       <td>逐实体清场（{@code executeFullAttackWithHealthZero} + 移除），玩家只受攻击不剥实体</td></tr>
+ *       <td>逐实体清场（{@code executeFullAttackWithHealthZero} + 移除）；玩家只在
+ *       {@code attack_remove_including_players} 开启时跟随移除，且不做反射清零/归零</td></tr>
  * </table>
  *
  * <p>全部在服务端主线程执行（包处理器已 {@code enqueueWork}，物品 {@code use} 也在服务端）。
@@ -121,41 +123,65 @@ public final class StarSwordAttack {
         ModLog.attack("StarSwordAttack.area 范围清场逐个降彩雷", player, null,
                 "半径=" + radius + " 目标数=" + targets.size() + " 落雷=" + bolts);
 
-        // remove 三项相斥（remove_mode / clear_remove / clear_hard_remove），但**任一为真都触发移除**：
-        // 子项在父项关闭时依然独立生效。
-        // 只有两项：「清场移除」决定摘不摘，「移除深度」决定用哪种摘法。
+        // remove 两项：「清场移除」决定摘不摘，「移除深度」决定用哪种摘法（VANILLA / LIST）。
         // （旧的 Shift+C「移除模式」与「硬摘除」已并入移除深度，见 MechanicPlayerState#syncFromNbt 的迁移。）
+        // 玩家纳入：只有 attack_remove_including_players 开启时才跟随清场移除；开关关时玩家仍只受 AoE 伤害。
         boolean remove = AttackOptions.clearRemove(player.getUUID());
         RemoveDepth depth = remove ? AttackOptions.removeDepth(player.getUUID()) : RemoveDepth.VANILLA;
+        boolean includePlayers = AttackOptions.removeIncludingPlayers(player.getUUID());
+        String gateBlocked = KillLockProfile.removalBlockedBy(remove, false, includePlayers);
         ModLog.attack("StarSwordAttack.area 清场闸门", player, null,
-                "移除=" + remove + " 深度=" + depth.label());
+                "移除=" + remove + " 深度=" + depth.label() + " 玩家纳入=" + includePlayers
+                        + (gateBlocked == null ? "" : " blockedBy=" + gateBlocked));
         for (LivingEntity target : targets) {
-            if (target instanceof Player) {
-                // 玩家走原右键的 AoE 语义（普通全力一击），不做"归零 + 摘实体"：
-                // 对玩家摘实体会绕过防御层的重生/复活路径。清场也不做反射清零。
-                KillHelper.executeFullAttack(target, player, level, false);
-                continue;
-            }
-            // 清场语义：只伤害 + 移除，不做反射清零（allowZeroing=false）。
-            KillHelper.executeFullAttackWithHealthZero(target, player, level, false);
-            if (!remove) {
-                // 只杀不删：尸体交给原版死亡流程，不给 remove/硬摘除留下"被拦截"的机会。
-                continue;
-            }
-            // 两档：VANILLA=普通 remove / LIST=字段级身份清扫（不调任何 remove 方法）。
-            // 不允许绕过（移除总闸关）时强制 VANILLA。
-
-            // 记录档位：清场自带移除，死亡锁之后按同一档位继续；玩家中途关掉移除就不再移除。
-            KillHelper.setLockProfile(target,
-                    KillLockProfile.capture(player, false, remove, depth));
-            switch (depth) {
-                case LIST -> EntityRemover.clearFromLists(target, level);
-                default -> LootHelper.forceRemoveAndDrop(target, level);
-            }
+            clearTarget("StarSwordAttack.area", target, player, level, remove, depth, includePlayers);
         }
 
         // 收尾：按开关清掉落物 / 经验球（两个开关互相独立）。
         EntitySearchHelper.clearGroundDrops(level, player, radius);
+    }
+
+    /**
+     * 清场路径对单个目标的统一规则（{@link #area} 与 {@code EntitySearchHelper#clearMobsInRadius} 共用）：
+     * <ul>
+     *   <li>普通生物：{@code executeFullAttackWithHealthZero(allowZeroing=false)}（只伤害 + 移除）；</li>
+     *   <li>玩家：{@code executeFullAttack(allowZeroing=false)}（<b>不做反射清零、不做归零</b>）；</li>
+     *   <li>摘不摘由 {@code clear_remove} 决定、摘法由 {@code remove_depth} 决定；</li>
+     *   <li>玩家只有在 {@code attack_remove_including_players} 开启时才跟随清场移除；</li>
+     *   <li>移除仍走 {@link KillLockProfile} / {@link EntityRemover} / {@link LootHelper} 既有路径。</li>
+     * </ul>
+     */
+    public static void clearTarget(String caller, LivingEntity target, Player player, Level level,
+                                   boolean remove, RemoveDepth depth, boolean includePlayers) {
+        boolean playerTarget = target instanceof Player;
+        if (playerTarget) {
+            // 玩家保持普通 AoE 语义（不做反射清零/归零），也不调用 executeFullAttackWithHealthZero。
+            KillHelper.executeFullAttack(target, player, level, false);
+        } else {
+            // 清场语义：只伤害 + 移除，不做反射清零（allowZeroing=false）。
+            KillHelper.executeFullAttackWithHealthZero(target, player, level, false);
+        }
+        String blocked = KillLockProfile.removalBlockedBy(remove, playerTarget, includePlayers);
+        if (blocked != null) {
+            if (remove && playerTarget) {
+                ModLog.attack(caller + " 清场移除跳过玩家：attack_remove_including_players 关闭",
+                        player, target, "blockedBy=" + blocked + " 深度=" + depth.label());
+            }
+            return;
+        }
+        if (playerTarget) {
+            ModLog.attack(caller + " 清场移除纳入玩家：attack_remove_including_players 开启",
+                    player, target, "深度=" + depth.label());
+        }
+        // 记录档位：清场自带移除，死亡锁之后按同一档位继续；玩家中途关掉移除就不再移除。
+        KillHelper.setLockProfile(target,
+                KillLockProfile.capture(player, false, remove, depth, playerTarget));
+        // 两档：VANILLA=普通 remove / LIST=字段级身份清扫（不调任何 remove 方法）。
+        if (depth == RemoveDepth.LIST && level instanceof ServerLevel serverLevel) {
+            EntityRemover.clearFromLists(target, serverLevel);
+        } else {
+            LootHelper.forceRemoveAndDrop(target, level);
+        }
     }
 
     /**

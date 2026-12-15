@@ -17,12 +17,15 @@ public class StarSwordMod {
 
     public StarSwordMod() {
         ModLog.init();
+        // 4-0c：启动期诊断与退出钩子（始终落盘到 logs/star_sword_entry.log）。
+        cn.autoforged.star_sword_mod_1785589476.entry.StartupDiagnostics.install();
         // 3-0/3-2：自部署 mods/star_sword_early.jar（下一次启动由 ModLauncher 以 ITS 加载）。
         try {
             cn.autoforged.star_sword_mod_1785589476.entry.EarlyCompanionDeployer.deployIfPresent();
         } catch (Throwable throwable) {
             ModLog.log(ModLog.AGENT, "entry.companion.deploy.skip reason=" + throwable);
         }
+        cn.autoforged.star_sword_mod_1785589476.entry.StartupDiagnostics.phase("mod-construct-after-companion");
         // 2.5.0：策略层（policy.json 200ms 热加载 + order.premain 自检）。纯 JDK，
         // 不依赖游戏类；失败只记日志，不影响 mod 构造。
         cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime policyRuntime = null;

@@ -268,6 +268,53 @@ public final class DispatchPolicy {
         /** 非潜行攻击只记一条 {@code dispatch.auto.armed} 的间隔（tick）。 */
         public static final int ARMED_LOG_TICKS = 40;
 
+        // ===================== blockedBy 条件 id（互斥、可读、稳定） =====================
+        /** 开关全关：hollow 与 swap 都为假。 */
+        public static final String BLOCKED_SWITCHES_OFF = "switches-off";
+        /** 服务端二次权限校验未通过。 */
+        public static final String BLOCKED_NO_PERMISSION = "no-permission";
+        /** 本次不是潜行攻击。 */
+        public static final String BLOCKED_NOT_SNEAKING = "not-sneaking";
+        /** 目标是玩家（面板危险区默认排除玩家）。 */
+        public static final String BLOCKED_PLAYER_TARGET = "player-target";
+        /** 目标是我方受保护实体。 */
+        public static final String BLOCKED_PROTECTED_ENTITY = "protected-entity";
+        /** 目标是平台类。 */
+        public static final String BLOCKED_PLATFORM_CLASS = "platform-class";
+        /** 目标是我方类。 */
+        public static final String BLOCKED_SELF_CLASS = "self-class";
+        /** 目标类名缺失/为空。 */
+        public static final String BLOCKED_UNKNOWN_CLASS = "unknown-class";
+        /** 最近命中记录缺失或不是这一下命中的目标。 */
+        public static final String BLOCKED_STALE_TARGET = "stale-target";
+        /** 本会话每玩家配额已用完。 */
+        public static final String BLOCKED_SESSION_CAP = "session-cap";
+        /** 同一玩家同一目标类仍在 30s 冷却窗口内。 */
+        public static final String BLOCKED_CLASS_WINDOW = "class-window";
+        /** 目标不在 ServerLevel 中，无法重建容器。 */
+        public static final String BLOCKED_NO_SERVER_LEVEL = "no-server-level";
+        /** 限频判据拿不到玩家（归属缺失）。 */
+        public static final String BLOCKED_NO_PLAYER = "no-player";
+        /** 处置计划为空（enqueueForEntity 返回 <= 0）。 */
+        public static final String BLOCKED_PLAN_EMPTY = "plan-empty";
+
+        /** 全部 blockedBy 条件 id 的固定顺序（测试/诊断遍历用，避免两边各写一份）。 */
+        public static final List<String> BLOCKED_IDS = List.of(
+                BLOCKED_SWITCHES_OFF,
+                BLOCKED_NO_PERMISSION,
+                BLOCKED_NOT_SNEAKING,
+                BLOCKED_PLAYER_TARGET,
+                BLOCKED_PROTECTED_ENTITY,
+                BLOCKED_PLATFORM_CLASS,
+                BLOCKED_SELF_CLASS,
+                BLOCKED_UNKNOWN_CLASS,
+                BLOCKED_STALE_TARGET,
+                BLOCKED_SESSION_CAP,
+                BLOCKED_CLASS_WINDOW,
+                BLOCKED_NO_SERVER_LEVEL,
+                BLOCKED_NO_PLAYER,
+                BLOCKED_PLAN_EMPTY);
+
         private Danger() {
         }
 
@@ -366,6 +413,83 @@ public final class DispatchPolicy {
         /** 潜行门：危险处置只认潜行攻击（防误触）。 */
         public static boolean mustSneak(boolean sneaking) {
             return sneaking;
+        }
+
+        /**
+         * 条件链第一段的<b>单一事实来源</b>：按「开关 → 权限 → 潜行 → 目标筛选」的顺序，
+         * 返回第一个挡住本次处置的条件 id；全部通过返回 {@code null}。
+         *
+         * <p>纯函数、无 Minecraft 依赖，{@code Batch4DispatchBlockedByTest} 可离线把所有条件逐一断言。
+         * 条件 id 由本类的 {@code BLOCKED_*} 常量声明；调用方只拼接日志，不自己另写一套判断。
+         *
+         * @param switchesEnabled {@code attack_dispatch_hollow || attack_dispatch_swapcontainer}
+         * @param actualOp        服务端实际权限等级
+         * @param sneaking        本次是否潜行攻击
+         * @param skipReason      {@link #skipReason} 的结果；{@code null} 表示目标筛选通过
+         */
+        public static String blockedBy(boolean switchesEnabled, int actualOp,
+                                       boolean sneaking, String skipReason) {
+            if (!switchesEnabled) {
+                return BLOCKED_SWITCHES_OFF;
+            }
+            if (!permitted(actualOp)) {
+                return BLOCKED_NO_PERMISSION;
+            }
+            if (!mustSneak(sneaking)) {
+                return BLOCKED_NOT_SNEAKING;
+            }
+            return blockedByTarget(skipReason);
+        }
+
+        /**
+         * 目标筛选理由（{@link #skipReason} 的原始值）→ blockedBy 条件 id。
+         *
+         * <p>原始 {@code "player"} 映射为对外可读的 {@code player-target}；其余理由本身就是条件 id。
+         * 放行（{@code null}）返回 {@code null}。
+         */
+        public static String blockedByTarget(String skipReason) {
+            if (skipReason == null) {
+                return null;
+            }
+            return switch (skipReason) {
+                case "player" -> BLOCKED_PLAYER_TARGET;
+                case "protected-entity" -> BLOCKED_PROTECTED_ENTITY;
+                case "platform-class" -> BLOCKED_PLATFORM_CLASS;
+                case "self-class" -> BLOCKED_SELF_CLASS;
+                case "unknown-class" -> BLOCKED_UNKNOWN_CLASS;
+                default -> skipReason;
+            };
+        }
+
+        /**
+         * 限频/归属拒绝理由（{@link Budget#rejectReason} 的返回值）→ blockedBy 条件 id。
+         * 放行使用 {@code null}。
+         */
+        public static String blockedByRejectReason(String rejectReason) {
+            if (rejectReason == null) {
+                return null;
+            }
+            return switch (rejectReason) {
+                case "session-cap" -> BLOCKED_SESSION_CAP;
+                case "class-window" -> BLOCKED_CLASS_WINDOW;
+                case "no-player" -> BLOCKED_NO_PLAYER;
+                default -> rejectReason;
+            };
+        }
+
+        /** 最近命中记录是否与本次目标不一致 → {@code stale-target}；一致返回 {@code null}。 */
+        public static String blockedByStaleTarget(boolean stale) {
+            return stale ? BLOCKED_STALE_TARGET : null;
+        }
+
+        /** 目标维度是否有 ServerLevel → 没有则 {@code no-server-level}。 */
+        public static String blockedByServerLevel(boolean hasServerLevel) {
+            return hasServerLevel ? null : BLOCKED_NO_SERVER_LEVEL;
+        }
+
+        /** 入队结果 → {@code plan-empty}（job <= 0）或放行（{@code null}）。 */
+        public static String blockedByPlan(int job) {
+            return job > 0 ? null : BLOCKED_PLAN_EMPTY;
         }
 
         /**

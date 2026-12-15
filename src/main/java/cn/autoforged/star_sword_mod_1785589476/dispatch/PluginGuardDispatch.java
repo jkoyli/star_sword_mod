@@ -85,6 +85,20 @@ public final class PluginGuardDispatch {
     }
 
     /**
+     * 4-7：neutralize 但策略没有点名任何目标时，必须显式告警并回落 report（只出计划、不写字节）。
+     * 纯函数，供 run 与离线测试共用同一判据。
+     */
+    public static boolean fallbackFromNeutralizeEmpty(String rawMode, List<String> targets) {
+        return "neutralize".equals(normalizeMode(rawMode))
+                && (targets == null || targets.isEmpty());
+    }
+
+    /** 生效档位：neutralize + targets=[] 时回落 report。 */
+    public static String effectiveMode(String rawMode, List<String> targets) {
+        return fallbackFromNeutralizeEmpty(rawMode, targets) ? "report" : normalizeMode(rawMode);
+    }
+
+    /**
      * 闸门判定（纯函数）。
      *
      * @param policyValue 策略 {@code pluginguard} 原值（空白 = report）
@@ -299,6 +313,15 @@ public final class PluginGuardDispatch {
         }
         String mode = readPolicyMode();
         List<String> targets = readPolicyTargets();
+        // 4-7：neutralize 但策略没有点名任何目标时，显式告警并回落到 report（只出计划、不写字节），
+        // 不能静默按 neutralize 继续，也不能把空 targets 当成"已配置"。
+        if (fallbackFromNeutralizeEmpty(mode, targets)) {
+            String warning = "pluginguard.batch warn reason=no-policy-targets"
+                    + " requested=neutralize action=fallback-report（未写字节）";
+            out.accept(warning);
+            log(warning);
+            mode = effectiveMode(mode, targets);
+        }
         Args args = Args.parse(rawArgs);
         if (args.error != null) {
             out.accept("pluginguard.batch refuse reason=" + args.error);
