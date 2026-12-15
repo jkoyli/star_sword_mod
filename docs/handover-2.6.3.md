@@ -189,3 +189,38 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **4-8**：`methodcancel.spec.stale` 覆盖 sha-mismatch 与基线失败（expected/actual/reason）；未加载条目保留 pending/wait 不误报 stale；是否扩展可选 `source=` 字段待用户确认。
 - **验证**：离线测试全 PASS（Batch4Wiring 27、InjectGuardPath 89、DispatchBlockedBy 77、MethodCancelStale 29、StartupIntegrity 41、P4NativeGuard 107、MechanicDangerous 111、PolicyCore 584、PluginGuard 111、WhitelistDecoupling 11）；jar `--self-test` 210/210；native DLL `build-batch4` sha256 `fcbdbb96...`，selfcheck 648/53/101 OK。
 - **遗留/下一批（批次 5 建议）**：① F4/F6 生产扫描目前以 mods/ 未受信任 jar 的已加载类为范围、只出 report 计数，enforce 需接入 agent 加载期 transformer（F4 需拿到平台类后变换字节）；② `ServiceTableAdapter` 只摘服务表条目，未撤销 TransformStore 已注册 transformer；③ 4-0a 仍存在 ready-pending 窗口（已收紧+可见，非零窗口是自身引导所致）；④ methodcancel spec 加可选 `source=` 字段以区分缺失 jar；⑤ attachguard ready 等待/状态字段可加进 selftest 更多断言；⑥ 真实客户端只验证到主菜单/世界加载与 F7 计数，未做 adversary 场景。
+
+## 15. 2026-12-16 批次 5（分段时机验证 + native TLS 崩溃修复）
+
+- 详细记录、时间线、命令与证据路径见 [`timing-adversary-verify.md`](timing-adversary-verify.md)；对手为
+  `!Forever_Night_Sword-r300.jar`（sha256 `e21d72c2…`，只读副本在 `build/timing-verify/adversary/`，未入库）。
+- **验证状态摘要（本次实测，非历史数字）**：
+  - 服务端真实 Forge 47.4.29：纯我方 1a/1a'/1b/1c 全 DONE（首启 fallback + companion 部署；二次/双 jar
+    首启 ITS `entry.selected=its+helper`，helper 约 4.0–4.1 s）；对手同场修复后 run4/5/6 全 DONE。
+  - **抢跑结论**：对手 ITS 在服务端与客户端都先于我方 ITS 执行（`mods/` 目录名序 `!` < `s`，且其
+    initialize 收尾后我方 activate 才发生）；对手 `ILaunchPluginService` 在类加载期先改写
+    `Entity/LivingEntity/Player/ServerPlayer/SynchedEntityData`，我方 Java agent 在 FMLLoadComplete 后
+    `retransform` 同一批类（我方输入比纯我方基线多 198–1,386 B），我方 1/1/1/9/4 处注入仍被应用。
+    落后点是**服务层顺序 + Java 注入挂载时机**（设计内后手），不是 helper/启动参数失败。
+  - **默认拦截**：`attachguard=block`、`jvmtilock.mode=error`、`injectguard=deny` 保持武装；我方 agent
+    走 `pending.bootstrap.allow` → `promoted`；对手 r300 在 mods jar 下 `ownJarPath()=null` **不发起
+    attach**（故“拦对手 agent”未取到）；真实客户端同场 OmniMobs agent 自附加被 `attachguard.pending.blocked`
+    拒绝两次。服务端 `injectguard.deny=0`，客户端 `deny=25/26`（`get_env` 调用方 `lwjgl.dll`，记录为默认口径副作用）。
+  - **分段 4 回退**：首启只主 jar、删除 companion、`agent-jar-missing`、`helper-timeout:30030ms`、对手先启
+    （我方 fallback 运行期 attach）均实测可见；重复进场/重复部署告警未构造出触发（SKIP）。
+  - **`methodcancel` spec stale**：客户端 r285 spec 对 r300 的 `ModNetwork.class`（`b22c8a77…` ≠
+    `59ee5c0a…`）触发 `methodcancel.spec.stale … action=skip`，按预期告警，不计入抢跑失败。
+- **发现并修复的缺陷（FAIL→PASS）**：旧 DLL `build-batch4/fcbdbb96` 在对手同场、保留配置的第 2/3 次
+  服务端启动中，`starsword_jvmti.dll` 于 `ss_inject_denied+0x33`（`mov (%rax,%rsi,8)`，TEB
+  `ThreadLocalStoragePointer`）发生 0xC0000005 崩溃（2/2，无 hs_err，WER 定位）；根因是
+  `ss_guardhooks.c` 在运行期 LoadLibrary 的 MinGW DLL 中使用 `__thread` 静态 TLS。已改为 Windows TLS API
+  （`TlsAlloc/TlsGetValue/TlsSetValue`）并把 `java.home` 缓存改为进程级一次初始化；新 DLL
+  `native/starsword_jvmti/build-timing` sha256 `69964dad977c…`（491,799 B），主 jar 已内嵌同哈希。
+  回归：native selfcheck 648 / check-defaults 53 / injectguard 43 / jvmtilock 38 / attachguard 101 全 OK；
+  jar `--self-test` 210/210；服务端对手同场 run4/5/6 连续 3 次 DONE。对照：我方单独（保留配置）DONE、
+  对手单独 DONE。
+- **仅测量改动的代码**：`EntryActivation.activate` 增加一行 `[star_sword:timing] at=… nano=…` stdout
+  诊断（不改行为/默认值）；其余为本批次报告与工具脚本 `tools/timing-server.ps1`。`dist/`、版本号、tag 未动。
+- **未验证/下一批（优先级见报告 §9.4）**：客户端 in-world 对手矩阵；`setHealth/getHealth` 注入的
+  运行时行为与最终字节共存性（需最终字节 dump）；对手“改写调用点”专项；重复进场告警夹具；premain
+  发布形态仍待用户确认；helper 超时迟到回写 `entry.fallback` 的语义竞态已记录、本批未改。

@@ -106,6 +106,19 @@ final class EntryActivation {
             warn("write marker failed: " + t);
         }
 
+        // Timing verification (measurement only): emit one timestamped line to the
+        // process stdout so the entry point can be ordered against other services'
+        // stdout output in the same launch. No behaviour change.
+        try {
+            System.out.println("[star_sword:timing] at=" + Instant.now()
+                    + " nano=" + System.nanoTime()
+                    + " event=entry.activate tag=" + tag
+                    + " order.premain=" + ORDER_FIRST
+                    + " pid=" + currentPid());
+        } catch (Throwable ignored) {
+            // diagnostic only
+        }
+
         startPolicy();
         // 3-0/3-2：服务层最早时机启动 T-1 helper 预启动（不要求改启动器参数）。
         // 异步执行；失败只写 entry.fallback，由运行期 attach 兜底。

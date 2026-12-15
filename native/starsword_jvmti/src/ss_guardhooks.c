@@ -40,11 +40,75 @@
 #define SS_CALLER_ADDR() (__builtin_return_address(0))
 #endif
 
-#if defined(_MSC_VER)
-#define SS_TLS __declspec(thread)
-#else
-#define SS_TLS __thread
-#endif
+/* NOTE: no module-static TLS (__thread / __declspec(thread)) in this file.
+ * This DLL is loaded at runtime via the JVMTI attach path (LoadLibrary); the
+ * PE static TLS block is not reliably available on every thread that existed
+ * before the load (JIT/compiler threads etc.), and the first hooked call from
+ * such a thread faults on the TLS load itself. Observed 2026-12-16:
+ * 0xc0000005 at ss_inject_denied entry in a real Forge server with an
+ * adversary mod. The per-thread recursion guard and self-thread flag now use
+ * the Windows TLS API (allocated lazily, zero-initialised for every thread).
+ */
+static volatile DWORD s_tls_depth_slot = TLS_OUT_OF_INDEXES;
+static volatile DWORD s_tls_self_slot = TLS_OUT_OF_INDEXES;
+
+static void ss_tls_slot_init(volatile DWORD *slot)
+{
+    DWORD index;
+
+    if (*slot != TLS_OUT_OF_INDEXES) {
+        return;
+    }
+    index = TlsAlloc();
+    if (index == TLS_OUT_OF_INDEXES) {
+        return;
+    }
+    if (InterlockedCompareExchange((LONG volatile *)slot, (LONG)index,
+                                   (LONG)TLS_OUT_OF_INDEXES) != (LONG)TLS_OUT_OF_INDEXES) {
+        TlsFree(index);
+    }
+}
+
+static int ss_tls_slot_get(volatile DWORD *slot)
+{
+    if (*slot == TLS_OUT_OF_INDEXES) {
+        ss_tls_slot_init(slot);
+    }
+    if (*slot == TLS_OUT_OF_INDEXES) {
+        return 0;
+    }
+    return (int)(INT_PTR)TlsGetValue(*slot);
+}
+
+static void ss_tls_slot_set(volatile DWORD *slot, int value)
+{
+    if (*slot == TLS_OUT_OF_INDEXES) {
+        ss_tls_slot_init(slot);
+    }
+    if (*slot != TLS_OUT_OF_INDEXES) {
+        (void)TlsSetValue(*slot, (LPVOID)(INT_PTR)value);
+    }
+}
+
+static int ss_tls_depth_get(void)
+{
+    return ss_tls_slot_get(&s_tls_depth_slot);
+}
+
+static void ss_tls_depth_set(int value)
+{
+    ss_tls_slot_set(&s_tls_depth_slot, value);
+}
+
+static int ss_tls_self_get(void)
+{
+    return ss_tls_slot_get(&s_tls_self_slot);
+}
+
+static void ss_tls_self_set(int value)
+{
+    ss_tls_slot_set(&s_tls_self_slot, value);
+}
 
 /* ---- 默认值（与 Java PolicyCatalog 一致；不改任何默认档位） ---------------- */
 #define SS_DEFAULT_JVMTILOCK_MODE "error"
@@ -137,9 +201,7 @@ static volatile long long s_inj_unknown;
 static volatile long long s_inj_exempt;
 static volatile long long s_inj_outofscope;
 
-/* ---- TLS：递归保护 + E4 我方线程标记 ------------------------------------- */
-static SS_TLS int s_tls_depth;
-static SS_TLS int s_tls_self_thread;
+/* ---- 递归保护 + E4 我方线程标记：见文件顶部 TLS 说明（Windows TLS API）---- */
 
 /* ---- F5 代码 hook 站点 ---------------------------------------------------- */
 typedef struct ss_f5_spec {
@@ -230,32 +292,39 @@ static void ss_guard_base_name(const char *path, char *out, size_t cap)
     ss_guard_lower(out);
 }
 
-/* 由 jvm.dll 路径推导 java.home（...\bin\server\jvm.dll -> ...），用于 E6 平台判定。 */
+/* 由 jvm.dll 路径推导 java.home（...\bin\server\jvm.dll -> ...），用于 E6 平台判定。
+ * 与线程无关的进程级常量；不再使用 TLS（见文件顶部说明），首次调用时计算一次。 */
+static char s_guard_java_home[SS_MAX_PATH];
+static volatile LONG s_guard_java_home_state; /* 0=未初始化 1=初始化中 2=完成 */
+
 static const char *ss_guard_java_home(void)
 {
-    static SS_TLS char home[SS_MAX_PATH];
-    static SS_TLS int ready;
     wchar_t wpath[SS_MAX_PATH];
     char path[SS_MAX_PATH];
     HMODULE jvm = NULL;
     DWORD n = 0;
     int strip = 0;
 
-    if (ready) {
-        return home;
+    if (s_guard_java_home_state == 2) {
+        return s_guard_java_home;
     }
-    ready = 1;
-    home[0] = '\0';
+    if (InterlockedCompareExchange(&s_guard_java_home_state, 1, 0) != 0) {
+        while (s_guard_java_home_state != 2) {
+            SwitchToThread();
+        }
+        return s_guard_java_home;
+    }
+    s_guard_java_home[0] = '\0';
     jvm = GetModuleHandleA("jvm.dll");
     if (jvm == NULL) {
-        return home;
+        goto done;
     }
     n = GetModuleFileNameW(jvm, wpath, (DWORD)(sizeof(wpath) / sizeof(wpath[0])));
     if (n == 0 || n >= (DWORD)(sizeof(wpath) / sizeof(wpath[0]))) {
-        return home;
+        goto done;
     }
     if (WideCharToMultiByte(CP_UTF8, 0, wpath, (int)n, path, (int)sizeof(path), NULL, NULL) <= 0) {
-        return home;
+        goto done;
     }
     path[sizeof(path) - 1] = '\0';
     for (strip = 0; strip < 3; strip++) {
@@ -266,13 +335,15 @@ static const char *ss_guard_java_home(void)
                                                                : (last_slash > last_fwd ? last_slash
                                                                                         : last_fwd));
         if (cut == NULL || cut == path) {
-            return home;
+            goto done;
         }
         *cut = '\0';
     }
-    ss_strlcpy(home, path, sizeof(home));
-    ss_guard_lower(home);
-    return home;
+    ss_strlcpy(s_guard_java_home, path, sizeof(s_guard_java_home));
+    ss_guard_lower(s_guard_java_home);
+done:
+    InterlockedExchange(&s_guard_java_home_state, 2);
+    return s_guard_java_home;
 }
 
 static int ss_guard_under_java_home(const char *lower_path)
@@ -526,44 +597,44 @@ static int ss_jvl_decide(jvmtiEnv *env, int slot, void *caller_addr)
     if (slot < 0 || slot >= SS_JVL_COUNT) {
         return 0;
     }
-    if (s_tls_depth != 0) {
+    if (ss_tls_depth_get() != 0) {
         return 0;
     }
-    s_tls_depth = 1;
+    ss_tls_depth_set(1);
     mode = ss_mode_of("jvmtilock.mode", SS_DEFAULT_JVMTILOCK_MODE);
     ss_strlcpy(lower_mode, mode, sizeof(lower_mode));
     ss_guard_lower(lower_mode);
     if (ss_mode_is_off(lower_mode)) {
-        s_tls_depth = 0;
+        ss_tls_depth_set(0);
         return 0;
     }
     /* E1/E2/E4：我方 native env / 我方线程永远豁免。 */
-    if (env == g_ss.jvmti || s_tls_self_thread) {
-        s_tls_depth = 0;
+    if (env == g_ss.jvmti || ss_tls_self_get() != 0) {
+        ss_tls_depth_set(0);
         return 0;
     }
     verdict = ss_classify_addr(caller_addr, desc, sizeof(desc));
     if (verdict == 0 || verdict == 1 || verdict == 2) {
         /* 我方模块 / 平台 / 身份未知：豁免或 fail-open，不记录、不拒绝。 */
-        s_tls_depth = 0;
+        ss_tls_depth_set(0);
         return 0;
     }
     if (strcmp(lower_mode, "report") == 0 || lower_mode[0] == '\0') {
         (void)ss_atomic_inc64(&s_jvl_recorded);
         ss_jvl_log_report(slot, desc, "report");
-        s_tls_depth = 0;
+        ss_tls_depth_set(0);
         return 0;
     }
     if (strcmp(lower_mode, "silent") == 0) {
         (void)ss_atomic_inc64(&s_jvl_denied);
-        s_tls_depth = 0;
+        ss_tls_depth_set(0);
         deny = 1;
         return deny;
     }
     /* error（以及任何未知档位）：返回错误并记日志。 */
     (void)ss_atomic_inc64(&s_jvl_denied);
     ss_jvl_log_report(slot, desc, "error");
-    s_tls_depth = 0;
+    ss_tls_depth_set(0);
     return 1;
 }
 
@@ -791,20 +862,20 @@ static int ss_inject_denied(const char *point, void *caller_addr)
     int deny = 0;
 
     (void)ss_atomic_inc64(&s_inj_calls);
-    if (s_tls_depth != 0) {
+    if (ss_tls_depth_get() != 0) {
         return 0;
     }
-    s_tls_depth = 1;
+    ss_tls_depth_set(1);
     /* E4：登记过的我方线程永远豁免。 */
-    if (s_tls_self_thread) {
+    if (ss_tls_self_get() != 0) {
         (void)ss_atomic_inc64(&s_inj_exempt);
-        s_tls_depth = 0;
+        ss_tls_depth_set(0);
         return 0;
     }
     mode = ss_mode_of("injectguard", SS_DEFAULT_INJECTGUARD_MODE);
     verdict = ss_classify_addr(caller_addr, desc, sizeof(desc));
     (void)ss_inject_decide(point, verdict, desc, mode, &deny);
-    s_tls_depth = 0;
+    ss_tls_depth_set(0);
     return deny;
 }
 
@@ -871,13 +942,13 @@ int ss_guardhooks_on_agent_attach(const char *options, const char **verdict)
     if (verdict != NULL) {
         *verdict = "unknown";
     }
-    if (s_tls_depth != 0) {
+    if (ss_tls_depth_get() != 0) {
         return 0;
     }
-    s_tls_depth = 1;
-    if (s_tls_self_thread) {
+    ss_tls_depth_set(1);
+    if (ss_tls_self_get() != 0) {
         (void)ss_atomic_inc64(&s_inj_exempt);
-        s_tls_depth = 0;
+        ss_tls_depth_set(0);
         if (verdict != NULL) {
             *verdict = "self";
         }
@@ -901,7 +972,7 @@ int ss_guardhooks_on_agent_attach(const char *options, const char **verdict)
         default: *verdict = "off"; break;
         }
     }
-    s_tls_depth = 0;
+    ss_tls_depth_set(0);
     return deny;
 }
 
@@ -1392,7 +1463,7 @@ SS_GUARD_EXPORT int ss_guard_selftest_hookfail(void)
 
 SS_GUARD_EXPORT void ss_guard_selftest_mark_self_thread(int on)
 {
-    s_tls_self_thread = on ? 1 : 0;
+    ss_tls_self_set(on ? 1 : 0);
 }
 
 #else /* !_WIN32 */
