@@ -213,3 +213,46 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\mc-client-verify.ps1 `
    解决桥类可见性（当前 `exitblock skip … not visible from this loader`）；
 3. 发布形态是否接受 `-javaagent`/`-agentpath`（这是唯一早于 pig2 的 ITS/clinit 的层；pig2 的 `f07` 会检测
    外部启动 agent，必须先用上述预处理把 `f03` 等关掉，否则它的重启会把我们的 agent 参数丢掉）。
+
+## 8. 追加（2026-12-16）：ServiceLoader 实例化顺序 / ITDS 实测与“军备竞赛”评估
+
+### 8.1 两个关键实测（专用服，证据在 `build/timing-verify/runs/`，不入库）
+
+- `its-order-probe2`：两个探针 ITS jar `!zzz_probe.jar`（文件系统序在前，模块 `zzz.probe`）与
+  `aaa_probe.jar`（文件系统序在后，模块 `aaa.probe`）。结果：
+  - provider **静态初始化（实例化阶段）**顺序 = `STATIC A`（`aaa_probe`）→ `STATIC Z`（`!zzz_probe`）
+    —— **不是文件/候选顺序**，与模块名序一致；
+  - `Found transformer services : [mixin,fml,probe_z,probe_a,star_sword_earlyentry]` —— onLoad/initialize
+    顺序仍是 `serviceLookup` HashMap（服务 `name()`）序。
+  - 说明：`!`/`!!`/`!!!` 前缀会被自动模块名剥掉（`!zzz` 仍是 `zzz.probe`），且不改变服务 `name()`，
+    因此**既不能改实例化顺序，也不能改 onLoad/initialize 顺序**；且两个探针同包 `probe` 时模块层直接
+    `ResolutionException`（split package），这是“改名多出一份 early jar”的同类风险。
+- `itds-classpath-probe2`：把 `star_sword_early.jar` 追加到专用服 `win_args.txt` 的 `-p`（module path，
+  `--add-modules ALL-MODULE-PATH` 已开），mods 只留主 jar + 探针。结果：`EarlyDiscoveryHook.earlyInitialization`
+  **没有被调用**（无 `[star_sword:timing] tag=itds`、无 marker、无 `entry=itds`；探针/普通 ITS 正常，Done）。
+  所以“把 early jar 放上 `-p` 就得到比 ITS 更早的 ITDS 入口”在本机未成立，需要更多 boot 层接线后才能用；
+  `mods/` 里的 ITDS 本来就不被发现（既有结论）。实验后 `win_args.txt` 与 `mods/` 已恢复。
+
+### 8.2 对六个选项的评估（约束：不硬编码对手类名/方法名）
+
+| 选项 | 是否真实有效 | 说明 |
+| --- | --- | --- |
+| 1. 改名加 `!`/`!!`/`!!!` | **无效** | 实例化序跟模块名（`aaa` 先于 `zzz`）而非文件序；`!` 被模块名剥掉；服务名不变 → HashMap 序不变；还破坏 `SelfExempt` 固定名/`EarlyCompanionDeployer`、产生双 ITS/split package 风险 |
+| 2. 抢 ServiceLoader 实例化顺序 | 方向对但**当前不可靠** | 重启确实发生在 ITS `clinit`（早于 onLoad/initialize）；但实例化序不可靠地受我们控制（需改模块名排序，非通用），且我们的 provider `clinit` 目前无动作；要利用需把“通用防护”放进 `clinit` |
+| 3. ITDS `earlyInitialization` | 理论早于 ITS，本机**未打通** | 源码顺序确实早于 ITS 实例化；但 our ITDS 只在 boot layer 被发现，`mods/` 不加载，`-p` 试验也没触发；`System.setProperty("Pig2.hukkatsu","true")` 是点名对手指纹（且跳过 f07/f04 改变行为），违反“不硬编码对手类/方法”的约束，不建议 |
+| 4. ITS 阶段 helper attach | **来不及** | helper 启动+attach 是百毫秒~秒级，pig2 的 clinit 重启是即时；只能当重启后的兜底（当前 `RUNTIME_ATTACH` 行为） |
+| 5. 抢先自重启 | 原理可行，**最后选项** | 新进程可用我们的 premain（最早层）；但 UX 与对手一样差、需要通用触发条件（不能点名）并保留参数、还要防它二次重启 |
+| 6. Native/JVMTI | **有效，成本最高** | `-agentpath` 启动最早，CFLH/MethodEntry 可做与类加载器无关的通用拦截；运行期 attach 太晚 |
+
+**不硬编码对手、真正通用的方向**：在启动参数层（`-agentpath` 或 `-javaagent` premain，先于
+ModLauncher/ITS 实例化）装一个**通用启动窗口防火墙**：在 ITS 实例化/启动窗口内，对来源属于
+`mods/`（非平台/非我方）的代码阻断“启动外部进程”和“退出/halt JVM”——
+（a）SecurityManager 窗口（只重写 `checkExec`/`checkExit`，其余放行；JDK 17 可用但已 deprecated；
+反射调用最终也走这两个检查，因此可覆盖 pig2 的反射 `exit/halt` 与 ProcessBuilder.start）；
+（b）native CFLH 在类加载期对 `ProcessBuilder.start`/`Runtime.exec`/`System.exit`/`Runtime.halt`
+做按来源的通用改写/拦截，不受类加载器副本与桥类可见性影响。
+两者都不需要知道对手的类名/方法名，且对双副本、任意对手通用。前提仍是愿意加启动参数（pig2 的
+`f07` 会检测外部 agent，但防火墙先装好后它的 `f03` 进程启动会被拦、`f95/f97` 退出也会被拦，不会重启/退出）。
+现有 `exitblock=block` 不够：默认是 `log`、桥类 `AgentHooks` 在 ModLauncher 模组加载器不可见
+（`exitblock skip … not visible from this loader`）、且只改 `exit/halt` 调用点、不覆盖 `ProcessBuilder.start`/反射。
+以上均属新功能/发布形态决定，本批没有改默认口径或源码。
