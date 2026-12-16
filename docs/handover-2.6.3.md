@@ -376,3 +376,11 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   **改动只在源码/dev-dual**（early 28,922 B `eea279ad…`、main 3,759,390 B `4e1e94c1…`），未改已发布 v2.6.3
   tag/Release（early 仍 `eef5da…`）；要交付需新版本。详见
   [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md) §13。
+- **追加（2026-12-16 晚，世界图标自动截图 `lwjgl.dll` 崩溃复现）**：v2.6.3 两包 + r300 + pig2 新建世界时
+  两次在 `GameRenderer.takeAutoScreenshot` 写 64×64 `icon.png` 时崩于 `lwjgl.dll+0x1318`
+  （hs_err pid 3944/2140）。“复跑同一世界不崩”是因为 `tryTakeScreenshotIfNeeded` 把 0 字节 `icon.png` 也视为
+  已存在；删除 icon 后，用 `saves/ss_icon_probe`（世界 7 副本）+ QuickPlay + `-PostWorldSec 45` 可 2/2 复现
+  （`build/client-run/iconprobe-release-r300-long*`）。当前 dev-dual IWP 两包同样步骤 2/2 未崩
+  （`iconprobe-iwp-r300-long*`），无 r300 也未崩；样本小、未定因，不能据此断言 IWP 修复。详见
+  [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md) §14。客户端 mods 已恢复为 release 两包 +
+  r300/pig2 启用，测试世界副本已删除。

@@ -472,3 +472,29 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\pig2-default\tools\mc-
     `ss-early-prestart` 线程；最终 IWP+activation 两轮 prestart=ok。该 prestart 线程竞态是独立遗留问题，
     运行期 agent attach 兜底仍在；不要把它误读成 guard 未先手。
   - 发布状态：当前 v2.6.3 tag/Release 未包含 IWP（early 仍为 25,849 B `eef5da…`），需要新版本发布。
+
+## 14. 2026-12-16 晚追加：世界图标自动截图 lwjgl 崩溃（新世界触发、可复现、未定因）
+
+- **两份日志同一签名**：20:01（pid 3944，世界 `新的世界 (6)`）与 20:45（pid 2140，世界 `新的世界 (7)`）均在
+  加入世界后 2–3 秒崩在 `lwjgl.dll+0x1318`；hs_err Java 栈：
+  `STBImageWrite.nstbi_write_png_to_func` ← `NativeImage.writeToChannel` ← `NativeImage.writeToFile` ←
+  `GameRenderer.lambda$takeAutoScreenshot$68`，读地址 `0xffffffffffffffff`。两次世界 `icon.png` 都是 0 字节；
+  两次都是 v2.6.3 发布两包（early `eef5da…`、main `0e847f…`）+ r300 + pig2；**都不是 IWP 构建**（没有
+  `EarlyWindowHook`/IWP 服务；guard 仍在 ITS provider clinit 安装）。
+- **为什么“复跑同一世界”不崩**：Minecraft 1.20.1 `GameRenderer.tryTakeScreenshotIfNeeded()`（本机 sources：
+  `GameRenderer.java:1025-1043`）只在 `!hasWorldScreenshot` 且本地世界时、`icon.png` **不是普通文件**才调用
+  `takeAutoScreenshot`；0 字节的 icon.png 仍是普通文件，所以下次进入不再重试。**只有新建世界（或删掉 icon.png）
+  才会再次触发**。
+- **复现**（`build/client-run/iconprobe-release-r300-long`、`...-2`，不入库）：把 `新的世界 (7)` 复制成
+  `saves/ss_icon_probe` 并删除其 `icon.png`，用 harness 的 `-QuickPlay ss_icon_probe`（`-PostWorldSec 45`，
+  世界启动后要等足够久；`-PostWorldSec 10` 的早退样本可能看不到崩溃）。v2.6.3 两包 + r300 + pig2：
+  exit=1、hs_err（pid 26488/15228）、icon 0 字节，**2/2 复现**。该复现证明它不是“只能靠手动新建世界”；
+  **之前“复跑同一世界不崩”不构成“该崩溃不存在”的证据**。
+- **对照中观察到的差异（小样本，未定因果）**：同一 `ss_icon_probe` 复现步骤下，换成当前 dev-dual 两包
+  （仅 early companion 变化：新增 IWP Hook/Premain；main 源码自 tag 未改）后，r300 + pig2 两次均未崩、图标
+  生成（`build/client-run/iconprobe-iwp-r300-long`/`-2`，icon 6,003/6,742 B）；无 r300 一次也未崩
+  （`iconprobe-iwp-nor300-long`，icon 6,523 B）。两组各 2 次，样本小，不能据此断言 IWP 修复了该原生崩溃；
+  只能说**崩溃与“旧 early 包/其启动时序”或两者交互相关，而非仅由 r300 单独决定**（r300 在 IWP 对照里仍加载）。
+  旧 early + 无 r300 的对照因 pig2 先重启（`SELF-RESTART=True`，hs_err 来自重启子进程）而不成立，未取到。
+- **状态**：未改产品代码、未实现 workaround；该崩溃仍未归因到具体代码。需要更多新世界样本/变体（不同 early
+  时序、guard on/off、去掉 pig2）才能定位。用户端当前客户端已恢复为 release 两包 + r300/pig2 启用状态。
