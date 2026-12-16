@@ -16,7 +16,7 @@
 | `native/` | ✅ | JVMTI + native 通道：`starsword_jvmti/`（C 源码 + selfcheck/selftest）、`patch/`（离线补丁生成）、`selftest/`（合成夹具） |
 | `tools/` | ✅（`build/`、`ref/out/` 除外） | `jvmti-attach/`（进程外 attach 器，纯 JDK）、`preview/`（贴图/特效预览 PNG）、`ref/`（调色/烘焙脚本）、`original/`（原始贴图） |
 | `docs/` | ✅ | 设计与交接文档；`docs/archive/` 放历史全文 |
-| `dist/` | ✅ | **发布产物**：`star_sword_mod-<ver>.JAR` + `.sha256` 记录 + `README.md` 版本表 |
+| `dist/` | ✅ | **发布产物**：`star_sword_mod-<ver>.JAR` + `.sha256` 记录、随附的 `star_sword_early.jar` + `.sha256`、`README.md` 版本表/附件清单 |
 | `config/` | ✅ | 机制配置 JSON（`*_mechanics.json` / `.state.json`） |
 | `gradle/` | ✅ | wrapper + `offline-pins.gradle`；`gradle/local-maven/` 被忽略（离线依赖本地仓） |
 | `.github/workflows/` | ✅ | CI：`build.yml`（JDK 17 + Gradle build） |
@@ -54,13 +54,17 @@
 # 开发包（小写 .jar）：build/libs/star_sword_mod-<ver>.jar
 .\build.ps1 clean build
 
-# 发布包（大写 .JAR + 内嵌 DLL + sha256 记录）
-.\gradlew.bat distJar "-PssNativeLib=native\starsword_jvmti\build-260\starsword_jvmti.dll" `
+# 发布包（大写 .JAR + 内嵌 DLL + sha256 记录；同时自动把主包内嵌的
+# early/star_sword_early.jar 落到 dist/star_sword_early.jar + .sha256，逐字节一致）
+.\gradlew.bat distJar "-PssNativeLib=native\starsword_jvmti\build-timing\starsword_jvmti.dll" `
   -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
 ```
 
 - 版本号只改 `gradle.properties` 的 `mod_version`（当前 `2.6.3`）。
 - `distJar` 默认**要求 jar 内确实有 DLL**；确需无 DLL 的调试包时加 `-PssAllowNoNative=1`。
+- `distJar` 会校验主包内嵌 `early/star_sword_early.jar` 与本次 `earlyJar` 产物一致，并原样写出
+  `dist/star_sword_early.jar`（固定名、无版本后缀）+ `dist/star_sword_early.jar.sha256`；
+  不要手工复制，避免与主包漂移。`devDualJar` 仍只写 `build/dev-dual/`。
 - 必须用 **JDK 17**：`build.ps1` 会自动探测并设置 `JAVA_HOME`，也可用环境变量 `STAR_SWORD_JDK17` 指定。
   仓库默认**不写死** `org.gradle.java.home`（保持可移植）；直接调用 `gradlew` 时请先设置 `JAVA_HOME`，
   或在 `gradle.properties` 里取消注释 `org.gradle.java.home`。
@@ -73,13 +77,17 @@ git tag v2.6.3
 git push origin v2.6.3
 ```
 
-`.github/workflows/release.yml` 会被 `v*` 标签触发，自动创建 GitHub Release 并上传
-`dist/star_sword_mod-*.JAR` 与 `.sha256`。下载页：<https://github.com/jkoyli/star_sword_mod/releases>。
+`.github/workflows/release.yml` 会被 `v*` 标签触发，从 tag 推导版本（`v2.6.3` → `2.6.3`）并校验
+与 `gradle.properties` 的 `mod_version` 一致，只上传当前版本的四个附件：
+`dist/star_sword_mod-<ver>.JAR`、`dist/star_sword_mod-<ver>.sha256`、`dist/star_sword_early.jar`、
+`dist/star_sword_early.jar.sha256`（**不再用 `dist/star_sword_mod-*` 通配**，不会挂历史版本包）。
+下载页：<https://github.com/jkoyli/star_sword_mod/releases>。
 
 ## 5. 版本与产物现状（2026-12-14）
 
 - `gradle.properties`：`mod_version=2.6.3`。
-- `dist/`：保留 2.3.27 起的发布包；当前版 `star_sword_mod-2.6.3.JAR` + `.sha256`
+- `dist/`：保留 2.3.27 起的发布包；当前版 `star_sword_mod-2.6.3.JAR` + `.sha256`，以及随附的
+  `star_sword_early.jar` + `.sha256`（与主包内嵌 `early/star_sword_early.jar` 逐字节一致）
   （2.6.0 已撤回，`dist/star_sword_mod-2.6.0.JAR` 仅作历史残留，勿分发）。
 - `build/libs/`：当前保留 2.3.30–2.6.3 的开发包（小写 `.jar`），与 `dist/` 的大写 `.JAR` 不要互相改名。
 

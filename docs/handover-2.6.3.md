@@ -16,6 +16,7 @@
 | --- | --- |
 | 版本 | `2.6.3`（`gradle.properties`） |
 | 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,756,744 B（2026-12-16 11:19 原地重打；含早进场 AMN/clinit、EarlyExecGuard 默认开启、TLS 修复 native、F1/F5 等） |
+| 随附早进场包 | `dist/star_sword_early.jar` 25,849 B · sha256 `eef5da84447239e16fe1746f6c4cc87df6cfbbb7155920ea213792657321b541`（与主包内嵌 `early/star_sword_early.jar` 逐字节一致；`distJar` 自动产出） |
 | SHA-256 | `0e847fb6add2dad67081c00cef5f14d76a08c81a0b4a03040326eaaa9ed5bd67` |
 | 内嵌 DLL | 491,799 B · `69964dad977c2b82fccec8e0cfe189be798824066fef6cef93c7467df6776130`（`build-timing`：TLS 修复 + F1/F5 native hook） |
 | 构建 | 真 `reobfJar`；`--self-test` 210/210；`PolicyEditorTest` 236/236；native selfcheck 648 项 |
@@ -156,6 +157,24 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   `69964dad977c2b82fccec8e0cfe189be798824066fef6cef93c7467df6776130`（`build-timing`，含 TLS 修复）；
   内嵌 early companion 25,849 B / `eef5da84447239e16fe1746f6c4cc87df6cfbbb7155920ea213792657321b541`
   （`Automatic-Module-Name: star.sword.early.a`）；`--self-test` 210/210。
+- **打包（2026-12-16 发布包随附 star_sword_early.jar + Release 按 tag 上传）**：`distJar` 改为从主 JAR
+  内嵌 `early/star_sword_early.jar` 原样取出并校验与本次 `earlyJar` 一致，自动写出
+  `dist/star_sword_early.jar`（固定名）+ `dist/star_sword_early.jar.sha256`；主包仍内嵌该 early jar，
+  单主 jar 自动部署/首启 fallback 行为不变。`release.yml` 改为从 tag 推导版本并校验 `mod_version`，
+  `fail_on_unmatched_files: true` 保留，只上传当前 tag 的 4 个附件，不再用 `dist/star_sword_mod-*` 通配。
+  文档同步：根 `README.md` 安装步骤、`dist/README.md` 2.6.3 附件清单、`docs/workspace-map.md` §4。
+  **验证（2026-12-16 实际输出）**：离线 `compileJava jar reobfJar distJar`（`-PssNativeLib=native\starsword_jvmti\build-timing\starsword_jvmti.dll`）BUILD SUCCESSFUL；
+  主包 3,756,744 B / `0e847fb6add2dad67081c00cef5f14d76a08c81a0b4a03040326eaaa9ed5bd67`，early 包 25,849 B /
+  `eef5da84447239e16fe1746f6c4cc87df6cfbbb7155920ea213792657321b541`；主包内嵌 `early/star_sword_early.jar` 解包与
+  `dist/star_sword_early.jar` 逐字节一致（`byteEqual=True`）；early MANIFEST 含 `Automatic-Module-Name: star.sword.early.a`，
+  `META-INF/services/cpw.mods.modlauncher.api.ITransformationService` 声明 `cn.autoforged.star_sword_early.EarlyEntryService`；
+  `--self-test` 210/210；`EntryLayerTest` 106/106、`EarlyExecGuardTest` 30/30、`SeatGuardTest` 48。
+  本地按 tag `v2.6.3` 模拟 release 推导：只匹配 `star_sword_mod-2.6.3.JAR`、`star_sword_mod-2.6.3.sha256`、
+  `star_sword_early.jar`、`star_sword_early.jar.sha256` 四项（旧通配会匹配 19 个历史文件）。
+  真实 Forge 47.4.29 专用服（`build\timing-verify\server`）：双 jar → `logs/star_sword_early.marker` `entry=its`、
+  `entry.selected=its`（证据 `build\release-verify\run-dual\server-logs\`）；仅主 jar → 自动部署 companion
+  `本次启动=fallback/runtime-attach`、`entry.selected=runtime-attach`、无 marker（`build\release-verify\run-main-only\server-logs\`）。
+  服务器 mods/ 已恢复运行前内容（含对手 jar，仅本机 `build/`，不入库）。
 - **边界/未做**：不真机、不改版本号、不打 tag；F2/F4/F6/F7 未动；不承诺 MPatch/JCplrMsg 或任意改类执行已被根治。
 ## 12. 2026-12-15 批次 2（声明→state→组件）
 
@@ -181,7 +200,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 
 - 详细条目、字段与命令见 [`batch4.md`](batch4.md)；默认档位全部未变（attachguard=block、jvmtilock.mode=error、injectguard=deny、exitblock=log、tier=1、threadguard=off、其余 report）。
 - **4-0a**：ready-pending 窗口收紧为"仅放行我方 Java agent 引导（`star_sword_agent*.jar` / early/agent 路径），其它外部 attach 一律拒绝"；`READY_WAIT_MS` 300000→30000；`attachguard.ready.pending` 带 `window=open/waitMs=`，`promoted` 带 `tookMs=`，`status` 新增 `state/peak/peakArmed/waitMs/waitedMs/window`，AgentStatus 展示。仍在超时/自检失败时保留 audit fail-open（有逐条日志与 reason，避免误拒自己人）。
-- **4-0b**：首次/更新部署 companion 时始终提示"本次 fallback、下次 early-ITS 生效"；新增 `devDualJar` 任务产出 `build/dev-dual/` 双 jar（主 jar + star_sword_early.jar），未改 `dist/` 与版本号。发布包是否随包提供第二个 jar 待用户确认。
+- **4-0b**：首次/更新部署 companion 时始终提示"本次 fallback、下次 early-ITS 生效"；新增 `devDualJar` 任务产出 `build/dev-dual/` 双 jar（主 jar + star_sword_early.jar），未改 `dist/` 与版本号。发布包是否随包提供第二个 jar 待用户确认。（2026-12-16 用户已确认：发布包随附 `star_sword_early.jar`，见 §11 末条）
 - **4-0c**：新增 `entry/StartupDiagnostics`（退出钩子写 `logs/star_sword_entry.log`：`mod.phase`、`jvm.shutdown.start`）；EntryEarlyAttach/EntryActivation/EarlyCompanionDeployer 增加重复/并行路径日志。
 - **4-0d**：真实 Forge 客户端（HMCL 1.20.1-Forge）两次启动验证：`build/client-run/batch4-client2`（进世界、overlaySeen、CLIENT ALIVE）与 `batch4-client3`（主菜单存活 101s）。`logs/star_sword_guards.status` 实测 `render registered=2 clean=150`、`probe ticks=16`、`libguard checked=1 self=1`；`logs/star_sword_mod_1785589476.log` 由发布 jar + `-Dstar_sword.log=true` 写出；`star_sword_entry.log`、`attachguard.status`、`guards-native.status`、`heartbeat` 字段均已实测出现。
 - **4-1**：`GuardProbe` 接 GuardService 每 5s：F6 FieldWriteGuard/Mixinguard(F4)/ThreadGuard(默认 off，仅外来 mod 栈线程)/RenderGuard；客户端 `RenderGuardProbe` 采样 window/mainRenderTarget；`NativeChannel` 加载内嵌库前调 `LibGuard.check`；`ServiceTableAdapter` 在 `serviceGuard=enforce` 时反射摘除 ModLauncher `serviceLookup`/`plugins` 条目（TransformStore 已注册链不撤销）；Java 守卫计数落盘 `logs/star_sword_guards.status`。

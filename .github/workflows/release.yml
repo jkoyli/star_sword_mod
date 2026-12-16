@@ -1,6 +1,8 @@
 name: Release
 
-# 正式下载入口：推 v* 标签即创建 GitHub Release，并把 dist/ 里的发布包作为附件上传。
+# 正式下载入口：推 v* 标签即创建 GitHub Release，并按标签版本上传当前版本附件。
+# 只上传当前 tag 对应的主包/校验 + 随附的 star_sword_early.jar 及其校验，
+# 不再用 dist/star_sword_mod-* 通配（否则会把 dist 里的历史版本包一起挂进本次 Release）。
 # 下载页：https://github.com/jkoyli/star_sword_mod/releases
 on:
   push:
@@ -17,11 +19,56 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Derive version from tag
+        id: version
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          case "$tag" in
+            v*) version="${tag#v}" ;;
+            *) echo "tag must start with 'v': $tag" >&2; exit 1 ;;
+          esac
+          if [ -z "$version" ]; then
+            echo "cannot derive version from tag: $tag" >&2
+            exit 1
+          fi
+          prop_version="$(sed -n 's/^[[:space:]]*mod_version[[:space:]]*=[[:space:]]*//p' gradle.properties | tr -d '\r' | head -n1)"
+          if [ "$prop_version" != "$version" ]; then
+            echo "tag version '$version' != gradle.properties mod_version '$prop_version'" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release tag $tag -> version $version"
+
+      - name: Verify current-version files exist
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          files=(
+            "dist/star_sword_mod-${VERSION}.JAR"
+            "dist/star_sword_mod-${VERSION}.sha256"
+            "dist/star_sword_early.jar"
+            "dist/star_sword_early.jar.sha256"
+          )
+          for f in "${files[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "missing expected release file: $f" >&2
+              exit 1
+            fi
+            echo "ok: $f"
+          done
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            dist/star_sword_mod-*.JAR
-            dist/star_sword_mod-*.sha256
+            dist/star_sword_mod-${{ steps.version.outputs.version }}.JAR
+            dist/star_sword_mod-${{ steps.version.outputs.version }}.sha256
+            dist/star_sword_early.jar
+            dist/star_sword_early.jar.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

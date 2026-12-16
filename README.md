@@ -29,14 +29,15 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 | 项 | 值 |
 | --- | --- |
 | 当前版本 | **2.6.3**（`gradle.properties` 的 `mod_version`） |
-| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.6.3.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.3.JAR)（内嵌 native DLL，含 native CFLH；策略编辑器请双击 `dist/policy-editor.cmd`） |
+| 正式下载 | [**GitHub Releases**](https://github.com/jkoyli/star_sword_mod/releases) · 直链 [`star_sword_mod-2.6.3.JAR`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.3.JAR) + [`star_sword_early.jar`](https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_early.jar)（两个 jar 一起放 `mods/`；主包内嵌 native DLL，含 native CFLH；策略编辑器请双击 `dist/policy-editor.cmd`） |
 | 运行环境 | Minecraft 1.20.1 · Forge 47.x · JDK 17 |
 | 构建 | Gradle 8.14.x（wrapper 已带）+ JDK 17 |
 | 许可 | All Rights Reserved（见 [许可与声明](#许可与声明)） |
 
-**下载**：优先用 [Releases](https://github.com/jkoyli/star_sword_mod/releases)（每个版本附 jar 与 `.sha256`）；
-仓库 [`dist/`](dist/README.md) 保留发布包副本与校验表，仅供核对。`dist/` 里是发布包（大写 `.JAR`），
-`build/libs/` 里是本地开发包（小写 `.jar`），两者不要互相改名。
+**下载**：优先用 [Releases](https://github.com/jkoyli/star_sword_mod/releases)（每个版本附主包
+`star_sword_mod-<ver>.JAR`、随附的 `star_sword_early.jar` 及各自 `.sha256`）；Release 只上传当前 tag
+版本的附件。仓库 [`dist/`](dist/README.md) 保留发布包副本与校验表，仅供核对。`dist/` 里是发布包（主包大写 `.JAR`，
+早进场伴随包固定名 `star_sword_early.jar`），`build/libs/` 里是本地开发包（小写 `.jar`），两者不要互相改名。
 
 ## 2.6.3：假死屏闭环 / 第三档 / 拦截面 / 控制面
 
@@ -216,9 +217,13 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 ## 安装
 
 1. Minecraft **1.20.1** + **Forge 47.x**，装 **JDK 17**；
-2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.6.3.JAR`，放进 `mods/`；
+2. 从 [Releases](https://github.com/jkoyli/star_sword_mod/releases) 下载 `star_sword_mod-2.6.3.JAR` 与
+   `star_sword_early.jar`，**一同放进 `mods/`**（`star_sword_early.jar` 文件名不要改，不要加版本后缀）；
 3. 客户端与服务端都要装（单人游戏只需客户端）；
-4. 断根相关命令与开关见 [`docs/sever-commands.md`](docs/sever-commands.md)。
+4. 只放主 jar 也能运行：主包内嵌同一份 `early/star_sword_early.jar`，首次启动会自动部署 companion
+   并走运行期 attach fallback（`entry.fallback`），**下一次启动才由 ITS 早进场**；两个 jar 一起放则首启即 ITS 早进场
+   （`logs/star_sword_early.marker` 存在 / `entry.selected=its`）。主包内嵌副本与随附 jar 是同一构建产物（sha256 相同）；
+5. 断根相关命令与开关见 [`docs/sever-commands.md`](docs/sever-commands.md)。
 
 ## 构建
 
@@ -239,7 +244,8 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 .\build.ps1 --offline build
 
 # 发布包：dist/star_sword_mod-<ver>.JAR + .sha256（自动注入 native DLL）
-.\gradlew.bat distJar "-PssNativeLib=native\starsword_jvmti\build-260\starsword_jvmti.dll" -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+# 同时自动把主包内嵌的 early/star_sword_early.jar 落到 dist/star_sword_early.jar + .sha256
+.\gradlew.bat distJar "-PssNativeLib=native\starsword_jvmti\build-timing\starsword_jvmti.dll" -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
 ```
 
 > **构建入口以这两条为准**：`compileJava` 只验编译；`jar reobfJar` 才出可安装产物。

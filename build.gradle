@@ -492,6 +492,24 @@ def ssSha256Hex = { byte[] bytes ->
 
 def ssNativeEntry = "starsword/native/${ssNativePlatform}/starsword_jvmti.dll"
 
+// 读取 zip/jar 内某个条目的字节；不存在返回 null。用于把主 JAR 内嵌的
+// early/star_sword_early.jar 原样取出落到 dist/，保证发布包与主包逐字节一致。
+def ssZipEntryBytes = { File zipFile, String entryName ->
+    def zip = new java.util.zip.ZipFile(zipFile)
+    try {
+        def entry = zip.getEntry(entryName)
+        if (entry == null) { return null }
+        def stream = zip.getInputStream(entry)
+        try {
+            return stream.bytes
+        } finally {
+            stream.close()
+        }
+    } finally {
+        zip.close()
+    }
+}
+
 tasks.register('stageNative') {
     group = 'build'
     description = '把原生 JVMTI 库复制到 jar 资源目录 starsword/native/<platform>/'
@@ -531,8 +549,8 @@ def ssResolveDistSource = {
 
 tasks.register('distJar') {
     group = 'distribution'
-    description = '产出 dist/star_sword_mod-<ver>.JAR（大写扩展名、含内嵌 DLL、取自 reobfJar）+ sha256 记录'
-    dependsOn 'reobfJar'
+    description = '产出 dist/star_sword_mod-<ver>.JAR（大写扩展名、含内嵌 DLL、取自 reobfJar）+ sha256 记录，并把内嵌 early/star_sword_early.jar 落到 dist/star_sword_early.jar'
+    dependsOn 'reobfJar', ssEarlyJar
     doLast {
         def jarFile = ssResolveDistSource()
         def distDir = new File(projectDir, 'dist')
@@ -573,6 +591,37 @@ builtAt      = ${new java.util.Date().format('yyyy-MM-dd HH:mm:ss')}
         logger.lifecycle("[distJar] dist/${out.name} (${out.length()} B, sha256=" + jarSha.substring(0, 12)
                 + '…) native=' + (hasNative ? nativeSha.substring(0, 12) + '…' : 'absent'))
 
+        // 发布包随附 star_sword_early.jar：直接从主 JAR 内嵌的
+        // early/star_sword_early.jar 取出，保证与主包逐字节一致（同一次构建产物）；
+        // 文件名固定为 star_sword_early.jar（AMN、自豁免、EarlyCompanionDeployer 依赖它）。
+        def earlyOut = new File(distDir, 'star_sword_early.jar')
+        def embeddedEarly = ssZipEntryBytes(out, 'early/star_sword_early.jar')
+        if (embeddedEarly == null) {
+            throw new GradleException('dist jar 缺少内嵌 early/star_sword_early.jar；检查 processResources/earlyJar。')
+        }
+        def earlySource = ssEarlyJar.get().archiveFile.get().asFile
+        if (!java.util.Arrays.equals(embeddedEarly, earlySource.bytes)) {
+            throw new GradleException('主 JAR 内嵌 early/star_sword_early.jar 与本次 earlyJar 产物不一致；拒绝生成 dist 伴随包。')
+        }
+        earlyOut.bytes = embeddedEarly
+        def earlySha = ssSha256Hex(embeddedEarly)
+        def earlyRecord = """# star_sword 早进场伴随包记录（gradlew distJar 生成，勿手改）
+version     = ${project.version}
+jar         = dist/${earlyOut.name}
+jarBytes    = ${earlyOut.length()}
+jarSha256   = ${earlySha}
+embeddedIn  = dist/${out.name}!/early/star_sword_early.jar
+automaticModuleName = star.sword.early.a
+builtAt     = ${new java.util.Date().format('yyyy-MM-dd HH:mm:ss')}
+"""
+        // 显式 UTF-8：Gradle 在 Windows 上默认用平台编码（GBK）写文件，会导致记录乱码。
+        new File(distDir, 'star_sword_early.jar.sha256').setText(earlyRecord, 'UTF-8')
+        logger.lifecycle("[distJar] dist/${earlyOut.name} (${earlyOut.length()} B, sha256="
+                + earlySha.substring(0, 12) + '…)')
+        if (earlyOut.length() != (embeddedEarly.length as long)) {
+            throw new GradleException('dist/star_sword_early.jar 写入后大小不符。')
+        }
+
         if (!hasNative && !ssAllowNoNative) {
             throw new GradleException('dist jar 缺少 ' + ssNativeEntry
                     + '；先修 native 库再打包（或加 -PssAllowNoNative=1 生成调试包）。')
@@ -595,7 +644,15 @@ tasks.register('devDualJar') {
         def mainOut = new File(dir, "star_sword_mod-${project.version}.jar")
         def earlyOut = new File(dir, 'star_sword_early.jar')
         mainOut.bytes = jarFile.bytes
-        earlyOut.bytes = earlyFile.bytes
+        // 与 distJar 一致：以主 jar 内嵌的 early/star_sword_early.jar 为准。
+        def embeddedEarly = ssZipEntryBytes(mainOut, 'early/star_sword_early.jar')
+        if (embeddedEarly == null) {
+            throw new GradleException('主 jar 缺少内嵌 early/star_sword_early.jar；检查 processResources/earlyJar。')
+        }
+        if (!java.util.Arrays.equals(embeddedEarly, earlyFile.bytes)) {
+            throw new GradleException('主 jar 内嵌 early/star_sword_early.jar 与本次 earlyJar 产物不一致。')
+        }
+        earlyOut.bytes = embeddedEarly
         new File(dir, 'README.txt').setText("""star_sword ${project.version} 双 jar 开发包（gradlew devDualJar 生成，勿手改）
 主 jar : ${mainOut.name} (${mainOut.length()} B, sha256=${ssSha256Hex(mainOut.bytes)})
 早进场 : ${earlyOut.name} (${earlyOut.length()} B, sha256=${ssSha256Hex(earlyOut.bytes)})

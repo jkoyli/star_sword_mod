@@ -21,19 +21,42 @@
 
 > 扩展名说明：本目录的发布包由 `gradlew distJar` 生成为大写 `.JAR`，
 > 已内嵌 DLL；`build/libs/` 里的是小写 `.jar` 生产/开发包，两者不要互相改名。
+> 早进场伴随包固定名为 `star_sword_early.jar`（无版本后缀），与主包内嵌的
+> `early/star_sword_early.jar` 逐字节一致；`distJar` 会自动生成它。
+
+## 2.6.3 附件清单（双 jar）
+
+| 文件 | 大小 | SHA-256 | 用途 |
+|---|---|---|---|
+| [`star_sword_mod-2.6.3.JAR`](star_sword_mod-2.6.3.JAR) | 3,756,744 B | `0e847fb6add2dad67081c00cef5f14d76a08c81a0b4a03040326eaaa9ed5bd67` | 主模组包（大写 `.JAR`，内嵌 native DLL、agent 与 `early/star_sword_early.jar`） |
+| [`star_sword_early.jar`](star_sword_early.jar) | 25,849 B | `eef5da84447239e16fe1746f6c4cc87df6cfbbb7155920ea213792657321b541` | 早进场 companion（ITS 服务 `EarlyEntryService`；`Automatic-Module-Name: star.sword.early.a`；无 `mods.toml`）。**必须与主包一同放入 `mods/` 才能首启即 ITS 早进场** |
+| `star_sword_mod-2.6.3.sha256` | 416 B | — | 主包机器可读记录（大小 / jar sha / 内嵌 DLL sha） |
+| `star_sword_early.jar.sha256` | 384 B | — | 早进场包机器可读记录（大小 / jar sha / 内嵌位置） |
+
+GitHub Release 只上传当前 tag 版本的四项：`star_sword_mod-2.6.3.JAR`、
+`star_sword_mod-2.6.3.sha256`、`star_sword_early.jar`、`star_sword_early.jar.sha256`
+（`.github/workflows/release.yml` 从 tag 推导版本，不再使用 `dist/star_sword_mod-*` 通配）。
+
+**两个 jar 一起放 `mods/` 才首启即早进场**：`logs/star_sword_early.marker` 存在、`entry.selected=its`。
+只放主 jar 时主包仍内嵌同一份 companion 并会自动部署到 `mods/`，但首次启动走运行期 attach fallback
+（`entry.fallback`），下一次启动才 ITS 早进场。主包内嵌副本与随附 jar 同 sha256，均来自同一次 `distJar` 构建。
 
 ## 直接下载
 
 - Releases 页面：<https://github.com/jkoyli/star_sword_mod/releases>
-- 最新版直链：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.3.JAR>
-- 仓库内副本：[`star_sword_mod-2.6.3.JAR`](star_sword_mod-2.6.3.JAR)
+- 最新版直链：
+  - 主包：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_mod-2.6.3.JAR>
+  - 早进场包：<https://github.com/jkoyli/star_sword_mod/releases/latest/download/star_sword_early.jar>
+- 仓库内副本：[`star_sword_mod-2.6.3.JAR`](star_sword_mod-2.6.3.JAR)、[`star_sword_early.jar`](star_sword_early.jar)
 
 ## 安装
 
 1. Minecraft 1.20.1 + Forge 47.x；
-2. 把 jar 放进 `mods/`（客户端与服务端都要装；单人游戏装客户端即可）；
-3. 断根相关指令/开关见 [`docs/sever-commands.md`](../docs/sever-commands.md)；
-4. 同一份 jar 可双击打开**策略编辑器**（需要 JDK 17 + `javaw`；也可 `javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir <dir>`）。
+2. 把 `star_sword_mod-2.6.3.JAR` 与 `star_sword_early.jar` **一同**放进 `mods/`
+   （客户端与服务端都要装；单人游戏装客户端即可）。`star_sword_early.jar` 保持固定文件名，不要加版本后缀；
+3. 只放主 jar 也可用：首次启动自动部署 companion 并走运行期 attach fallback，下一次启动才 ITS 早进场；
+4. 断根相关指令/开关见 [`docs/sever-commands.md`](../docs/sever-commands.md)；
+5. 同一份主 jar 可双击打开**策略编辑器**（需要 JDK 17 + `javaw`；也可 `javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir <dir>`）。
    编辑器只读写 `config/star_sword/*`，不碰 `mods/*.jar`；策略/开关表见 [`docs/policy.md`](../docs/policy.md)。
 
 ## 管理员处置（dispatch，2.4.0）
@@ -77,8 +100,10 @@
 
 - 本目录只放发布用构建产物，源码构建见仓库根 [`README.md`](../README.md)。
 - 每个版本的 SHA-256 以本表为准；校验命令（PowerShell）：
-  `Get-FileHash -Algorithm SHA256 .\star_sword_mod-2.6.3.JAR`
+  `Get-FileHash -Algorithm SHA256 .\star_sword_mod-2.6.3.JAR`、
+  `Get-FileHash -Algorithm SHA256 .\star_sword_early.jar`
 - 各版本的 `.sha256` 是机器可读记录（jar 大小 / jar sha / 内嵌 DLL sha），
-  与上表冲突时以对应版本的文件为准（当前版为 `star_sword_mod-2.6.3.sha256`）。
+  与上表冲突时以对应版本的文件为准（当前版为 `star_sword_mod-2.6.3.sha256`）；
+  早进场包对应 `star_sword_early.jar.sha256`（大小 / sha / 内嵌位置，当前版与主包内嵌副本一致）。
 - 目录结构、可再生成文件、清理命令见 [`docs/workspace-map.md`](../docs/workspace-map.md)。
 
