@@ -34,6 +34,20 @@
 6. 对手重启用例（pig2mod 2.8.3）：`MyXformService.<clinit>` → `MyCheck.check1()` → `f10()` → `f03()`
    （ProcessBuilder 起新进程 + `Runtime.halt(0)`）；它在 provider **实例化**阶段就触发，早于任何
    `onLoad/initialize`。r300 的 ITS 在 `onLoad` 才有可观测动作（目录/模块/服务名序见上）。
+7. **（2026-12-16 实测定论）实例化序 = 模块名 HashMap 桶序，不是字典序**：
+   - 源码链（JDK 17）：`Module.defineModules` 用 `HashMap<String,Module> nameToModule`（容量按本层模块数
+     `numModules/0.75+1` 再 tableSizeFor）→ `ModuleLayer.getServicesCatalog()` 迭代 `nameToModule.values()`
+     注册 `ServicesCatalog`（每个服务一个 CopyOnWriteArrayList）→ `ServiceLoader.load(serviceLayer, …)`
+     按该列表顺序实例化 provider。故顺序 = 模块名 spread-hash 的**桶号升序**（同桶按插入序）。
+   - 实验 1 实测（`build/timing-verify/runs/`，不入库）：`aaa_probe.jar`(AMN `zzz.mod`) + `!zzz_probe.jar`
+     (AMN `aaa.mod`)：`STATIC` 顺序 = `Z(aaa.mod)` → `A(zzz.mod)`，与文件名序相反；重复 2 次一致
+     （`amn-order-run1/2`，run3 另加 `mmm.mod` 得 `aaa.mod → zzz.mod → mmm.mod`，即桶序 2→3→7，
+     排除字典序 `aaa, mmm, zzz`）。
+   - 选名实测（`amn2-E-P`、`amn2-E-R`、`amn2-E-P-R`）：模块名 `star.sword.early.a`（spread&31=0，容量
+     4/8/16/32 均为桶 0）与 `pig2mod`（桶 4@cap8）、`Forever.Night.Sword.r300`（桶 6@cap8）同场时，
+     `STATIC E` 均先于 P、R 出现（含 2 模块 cap4 场景，E 与 pig2mod 同为桶 0 时按插入序 E 在前）。
+   - 注意：容量随 SERVICE 层模块数（即带 ITS 服务的 mods jar 数）变化，对手可增删模块改变容量/同桶插入序，
+     属军备竞赛；完整防护仍需实验 2 的 clinit 内通用动作。
 
 ## 2. 下一会话要检查/可能要改的硬编码名称清单
 
@@ -43,11 +57,11 @@
 
 | 固定项 | 位置 | 作用 / 改名时的影响 |
 | --- | --- | --- |
-| `star_sword_early.jar`（jar 文件名 / 内嵌资源名） | `build.gradle:395`（`archiveFileName`）、`:427`（主 jar 内嵌重命名）、`:578-598`（`devDualJar`）；`EarlyCompanionDeployer.java:28`（`RESOURCE="/early/star_sword_early.jar"`）、`:30`（`TARGET_NAME`）；`SelfExempt.java:45`（`SELF_EARLY_JAR`）；docs/tools 56/9 处引用 | 部署器每轮按固定名写 `mods/star_sword_early.jar`；`SelfExempt.isSelfJar` 按“主 jar 同目录 + 固定名”判定 W2/E1；`build.gradle` 的打包/内嵌/双 jar 开发包；`tools/EntryLayerTest.java`（10 处）、`SeatGuardTest.java`、`P4TransformTest.java`、`Batch4WiringTest.java`、`tools/check-premain.ps1`、`tools/watchdog/StarSwordWatchdog.ps1`、`policyeditor/Diagnostics.java`、`EditorSelfTest.java`、`StarSwordMod.java:22` 注释 |
+| `star_sword_early.jar`（jar 文件名 / 内嵌资源名） | `build.gradle:395`（`archiveFileName`）、`:433`（主 jar 内嵌重命名）、`:584-604`（`devDualJar`）；`EarlyCompanionDeployer.java:28`（`RESOURCE="/early/star_sword_early.jar"`）、`:30`（`TARGET_NAME`）；`SelfExempt.java:45`（`SELF_EARLY_JAR`）；另有 `tools/supervisor/check-premain.ps1`、`tools/watchdog/StarSwordWatchdog.ps1`、`policyeditor/Diagnostics.java`、`EditorSelfTest.java`、`StarSwordMod.java:22` 注释等引用（多为 marker 路径而非 jar 名） | 部署器每轮按固定名写 `mods/star_sword_early.jar`；`SelfExempt.isSelfJar` 按“主 jar 同目录 + 固定名”判定 W2/E1；`build.gradle` 的打包/内嵌/双 jar 开发包。硬编码 `star_sword_early.jar` 的 `.java` 测试仅 `EarlyCompanionDeployer`/`SelfExempt` 与 `SeatGuardTest`（`star_sword_earlyentry`）；`EntryLayerTest` 引用 marker 名与 `EarlyEntryService` 类名，`P4TransformTest` 引用主 jar 内 `entry.EarlyEntryService`，`Batch4WiringTest` 无 early 引用 |
 | 服务 `name()` = `star_sword_earlyentry` | `src/early/.../EarlyEntryService.java:27`，`src/main/.../entry/EarlyEntryService.java:27`（两份同名类；以 early 包为准） | 决定 **onLoad/initialize 的 HashMap 顺序**；不是实例化序。改它会影响 `Found transformer services` 列表与日志/测试/文档引用 |
 | 包前缀 `cn.autoforged.star_sword_early.` | `SelfExempt.java:43`（`SELF_PACKAGE_EARLY`）、`EarlyEntryService` 等 | E3 自身类判定；也是模块层 split package 的判据（不能与别的 jar 共享） |
-| 自动模块名（当前由文件名派生 `star.sword.early`） | `build.gradle` earlyJar manifest 目前只有 `Implementation-Title/Version`，**没有 `Automatic-Module-Name`** | 若要控制模块名：加 `Automatic-Module-Name`（不改文件名）；或改 jar 文件名（牵动上一行全部固定名） |
-| 服务注册文件 | `src/early/resources/META-INF/services/…`（`ITransformationService` → `EarlyEntryService`，`ITransformerDiscoveryService` → `EarlyDiscoveryHook`） | 加/去服务文件会改变是否被 ITS/ITDS 发现 |
+| 自动模块名 | `build.gradle` earlyJar manifest：**已加** `Automatic-Module-Name: star.sword.early.a`（原先由文件名派生 `star.sword.early`） | 控制 provider 实例化序（见 §1.7）；选 `star.sword.early.a` 是因它在容量 4/8/16/32 下均落桶 0；不改 jar 文件名，`SelfExempt`/部署器不受影响。实测 `java --module-path … --list-modules` 显示 `star.sword.early.a`，真实专用服运行无 `ResolutionException`（`amn-real-early-r300`） |
+| 服务注册文件 | `early-resources/META-INF/services/…`（**不是** `src/early/resources`）（`ITransformationService` → `EarlyEntryService`，`ITransformerDiscoveryService` → `EarlyDiscoveryHook`） | 加/去服务文件会改变是否被 ITS/ITDS 发现 |
 | 自豁免的 SHA 兜底 | `SelfExempt.isSelfJar` 末尾 `SELF_SHA.contains(sha)`（`SelfExempt.java`） | 实测 `order-bang-adv` 里 `!!star_sword_early.jar` 仍 `admission.allow … reason=W2`（按 SHA），但路径式 `SELF_EARLY_JAR` 检查会失效；别把“W2 没坏”当成“改名无损” |
 | 主 jar 名 / 部署 | `EarlyCompanionDeployer` 写固定名；`EntryEarlyAttach.findMainJar` 找 `star_sword_mod-*` | 主 jar 改动不在本主题内；但改名 early 后主 jar 会再生成固定名副本（本轮实测） |
 | 版本/发布 | `gradle.properties` 2.6.3；`dist/` 未动；不打 tag | 本批及后续实验都不得改 `dist/` 历史包、版本号、tag |
@@ -57,6 +71,14 @@
 > 改名前先跑全量离线测试（见 §4）。
 
 ## 3. 建议的下一步实验（后续会话按此做）
+
+> **进度（2026-12-16 本次会话）**：实验 1 已完成，结论见 §1.7：实例化序看**模块名 HashMap 桶序**（非文件名、
+> 非字典序）；已在 `build.gradle` 的 earlyJar manifest 加 `Automatic-Module-Name: star.sword.early.a`，
+> 文件名不变。验证：`earlyJar` 重建、`compileJava jar reobfJar` 成功；`EntryLayerTest`（104 checks）、
+> `SeatGuardTest`（48 checks）、主 jar `--self-test`（210 checks）全 PASS；真实专用服（新 early + r300 + 新主
+> jar）到达 Done，`entry.selected=its`、helper ok、`admission.allow …star_sword_early.jar reason=W2`、无
+> `ResolutionException`（`build/timing-verify/runs/amn-real-early-r300/`，不入库）。**实验 2 尚未开始**
+> （需用户确认 SecurityManager 通用防护的默认口径/窗口策略）。`dist/`、版本号、tag 均未动。
 
 **实验 1（关键，先做）——实例化序到底看什么**：
 - 目的：确认 provider 实例化序 = 模块名序（而不是文件名/候选序/哈希偶然）。

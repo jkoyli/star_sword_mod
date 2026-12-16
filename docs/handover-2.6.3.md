@@ -254,3 +254,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **后续会话参考准备**：早进场顺序（ServiceLoader 实例化序 / 模块名 / provider clinit 通用防护 / ITDS 未触发 / 硬编码名称清单）见
   [`early-entry-order-prep.md`](early-entry-order-prep.md)。结论：Native/JVMTI 需要启动参数；无参数路线若要早于对手，
   先做模块名（`Automatic-Module-Name`）探针确认，再把通用“启动窗口 exec/exit 防火墙”放进 provider `clinit`（不点名对手）。
+- **追加（2026-12-16，实验 1 完成）**：探针实测 provider 实例化序 = `ModuleLayer.nameToModule`（HashMap）values 序，
+  即**模块名哈希桶序**（容量随 SERVICE 层模块数变化），不是文件名序也不是字典序。`build.gradle` earlyJar manifest 已加
+  `Automatic-Module-Name: star.sword.early.a`（容量 4/8/16/32 均桶 0），jar 文件名不变；探针场（`amn2-E-P` / `E-R` /
+  `E-P-R`）与真实专用服（`amn-real-early-r300`）均验证通过，`dist/` 未动。实验 2（clinit 内通用防护）未开始。

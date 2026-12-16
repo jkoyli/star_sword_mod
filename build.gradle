@@ -400,7 +400,13 @@ def ssEarlyJar = tasks.register('earlyJar', Jar) {
         include 'META-INF/services/*'
     }
     manifest {
-        attributes('Implementation-Title': 'star_sword_early', 'Implementation-Version': project.version)
+        // 早进场顺序：ModLauncher 的 SERVICE 层 provider 实例化序 =
+        // ModuleLayer.nameToModule(HashMap) 的 values() 序，即按模块名哈希桶序而非文件名序。
+        // 该名字在 SERVICE 层 2..23 个模块的容量（4/8/16/32）下均落在桶 0，
+        // 可抢在常见对手 ITS 模块之前；不改 jar 文件名。
+        attributes('Implementation-Title': 'star_sword_early',
+                'Implementation-Version': project.version,
+                'Automatic-Module-Name': 'star.sword.early.a')
     }
 }
 
