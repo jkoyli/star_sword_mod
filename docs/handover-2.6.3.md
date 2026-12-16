@@ -20,7 +20,7 @@
 | SHA-256 | `0e847fb6add2dad67081c00cef5f14d76a08c81a0b4a03040326eaaa9ed5bd67` |
 | 内嵌 DLL | 491,799 B · `69964dad977c2b82fccec8e0cfe189be798824066fef6cef93c7467df6776130`（`build-timing`：TLS 修复 + F1/F5 native hook） |
 | 构建 | 真 `reobfJar`；`--self-test` 210/210；`PolicyEditorTest` 236/236；native selfcheck 648 项 |
-| tag | **未创建、未推送**（`v*` 会触发 GitHub Release，需人工确认） |
+| tag | `v2.6.3` 已打并推送（2026-12-16）；GitHub Release：<https://github.com/jkoyli/star_sword_mod/releases/tag/v2.6.3>（workflow 只上传当前版本 4 个附件） |
 
 近期提交：
 
@@ -175,6 +175,10 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   `entry.selected=its`（证据 `build\release-verify\run-dual\server-logs\`）；仅主 jar → 自动部署 companion
   `本次启动=fallback/runtime-attach`、`entry.selected=runtime-attach`、无 marker（`build\release-verify\run-main-only\server-logs\`）。
   服务器 mods/ 已恢复运行前内容（含对手 jar，仅本机 `build/`，不入库）。
+  **tag/Release**：提交 `42317fe` 已推送 `origin/main`；`v2.6.3` 标签已推送，Release 工作流完成，
+  附件恰为 4 项（`star_sword_mod-2.6.3.JAR` 3,756,744 B、`star_sword_mod-2.6.3.sha256` 416 B、
+  `star_sword_early.jar` 25,849 B、`star_sword_early.jar.sha256` 384 B），无历史版本包：
+  <https://github.com/jkoyli/star_sword_mod/releases/tag/v2.6.3>。
 - **边界/未做**：不真机、不改版本号、不打 tag；F2/F4/F6/F7 未动；不承诺 MPatch/JCplrMsg 或任意改类执行已被根治。
 ## 12. 2026-12-15 批次 2（声明→state→组件）
 
