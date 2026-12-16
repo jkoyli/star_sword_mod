@@ -28,9 +28,13 @@
    （`--add-modules ALL-MODULE-PATH` 已开）也**没有触发** `earlyInitialization`
    （`itds-classpath-probe2`：无 `tag=itds`/无 marker）。要利用“早于 ITS 实例化”的 ITDS 入口，需先解决
    boot 层放置（未解决）。
-5. **现状**：`EarlyEntryService`（`cn.autoforged.star_sword_early`）没有静态初始化动作；激活
-   `EntryActivation.activate` 在 `initialize()`（在全部 provider 实例化之后）；`EntryEarlyAttach` 的 T-1 helper
-   在 `activate` 里启动（attach 需百毫秒~秒级，**赶不上**对手在 ITS `clinit` 里的即时重启）。
+5. **现状（2026-12-16 起）**：`EarlyEntryService` 的**静态初始化**会先装 `EarlyExecGuard`（仅
+   `-Dstar_sword.earlyguard=on`），再调用 `EntryActivation.activateOnce`，在 provider **实例化阶段**就写
+   marker/属性并启动 `EntryEarlyAttach` 的 T-1 helper 预启动；`initialize()` 只在尚未进场时兜底
+   （`activateOnce` 幂等，不重复写、不重复起 helper、不打 duplicate 告警）。`src/early` 与 `src/main` 两份
+   同名实现同步。历史：此前激活只在 `initialize()`（全部 provider 实例化之后），会被对手在
+   `onLoad/initialize` 前摘席位而丢失。T-1 helper 的 attach 本身仍需百毫秒~秒级（**赶不上**对手在
+   ITS `clinit` 里的即时重启）；即时阻断靠同层 clinit 的 SecurityManager 窗口。
 6. 对手重启用例（pig2mod 2.8.3）：`MyXformService.<clinit>` → `MyCheck.check1()` → `f10()` → `f03()`
    （ProcessBuilder 起新进程 + `Runtime.halt(0)`）；它在 provider **实例化**阶段就触发，早于任何
    `onLoad/initialize`。r300 的 ITS 在 `onLoad` 才有可观测动作（目录/模块/服务名序见上）。
@@ -78,9 +82,13 @@
 > `EarlyEntryService`/`EarlyDiscoveryHook` 静态初始化安装与卸下，开关 `-Dstar_sword.earlyguard=on`，
 > 窗口 `-Dstar_sword.earlyguard.windowSec`（默认 120s，0=不自动卸下），被拦截调用栈写
 > `logs/star_sword_early_guard.log`；详见 [`boot-timing.md`](boot-timing.md) §11。验证：新
-> `EarlyExecGuardTest` 25/25；`EntryLayerTest` 104、`SeatGuardTest` 48、`P4TransformTest` 107、
-> `Batch4WiringTest` 27、`SelfGuardTest` 101、主 jar `--self-test` 全 PASS；专用服与客户端回归见 §3 实验 2
-> 结果。`dist/`、版本号、tag 均未动。
+> `EarlyExecGuardTest` 25/25；`EntryLayerTest` 106（新增 clinit 写 marker 断言）、`SeatGuardTest` 48、
+> `P4TransformTest` 107、`Batch4WiringTest` 27、`SelfGuardTest` 101、主 jar `--self-test` 210/210 全 PASS；
+> 专用服与客户端回归见 §3 实验 2 结果。`dist/`、版本号、tag 均未动。
+> 后续（同一日）：marker/属性/T-1 helper 预启动已前移到 `EarlyEntryService` 的 `clinit`（`activateOnce` 幂等，
+> `initialize` 兜底），`src/early` 与 `src/main` 同名实现同步；实测 pig2 客户端即使摘掉 ITS 席位，
+> marker/`entry.selected=its`/helper `prestart=ok` 仍产生（`build/client-run/clinit-pig2-1`），
+> 服务端 r300 场景 `[star_sword:timing]` 早于 r300 首次 `onLoad` 输出（`build/timing-verify/runs/clinit-activation-r300`）。
 
 **实验 1（关键，先做）——实例化序到底看什么**：
 - 目的：确认 provider 实例化序 = 模块名序（而不是文件名/候选序/哈希偶然）。
@@ -120,8 +128,9 @@
 - 窗口结束：`-Dstar_sword.earlyguard.windowSec=<秒>`（默认 120；0=不自动卸下），到点自动
   `System.setSecurityManager(null)`；`checkExec/checkExit` 内也判到期；已有其它 SecurityManager 时放弃安装。
 - 离线：`tools/EarlyExecGuardTest.java` 25/25（默认关闭、开关解析、我方 exec/exit 放行、模拟 mods 来源
-  被拦、日志含调用栈、幂等、卸下、自动到期、off/earlyentry=off 不安装）；`EntryLayerTest` 104、
-  `SeatGuardTest` 48、`P4TransformTest` 107、`Batch4WiringTest` 27、`SelfGuardTest` 101 均 PASS
+  被拦、日志含调用栈、幂等、卸下、自动到期、off/earlyentry=off 不安装）；`EntryLayerTest` 106
+  （新增 provider clinit 写 marker 断言）、`SeatGuardTest` 48、
+  `P4TransformTest` 107、`Batch4WiringTest` 27、`SelfGuardTest` 101 均 PASS
   （仓库内无 `SelfExemptSelfTest` 类，`SelfExempt` 相关离线覆盖由 `SelfGuardTest`/`P4TransformTest` 承担）。
 - 专用服（`build/timing-verify/runs/guard-on-*`，不入库）：窗口开启时 r300 场景到达 Done、`entry.selected=its`、
   helper prestart ok、无被拦调用；pig2mod 场景 pig2 的 ITS 因 `MyLib2.checkForgeVersion()` 版本门在 clinit
@@ -132,12 +141,22 @@
     （见下方边界），第二次无崩溃。
   - r300 + 我方：无 `blocked` 记录，`entry.selected=its`、helper 预启动 ok、无重启/崩溃。
   - 无对手、窗口开启：存活到监控结束，无重启/崩溃。
-- **已知边界（本轮新发现）**：pig2 场景中 pig2 在 clinit 摘掉了我方 ITS 席位，导致本轮**没有**
-  marker/`entry.selected=its`/helper 预启动，运行期走 `runtime-attach` 兜底仍成功附加；若要在席位被摘前
-  完成动作，需要把 marker/helper 预启动也前移到 `clinit`（本轮未做，留作后续）。
-- **未决异常**：第一次 pig2 客户端运行在 +74s 出现 C2 编译器线程崩溃
-  （`EXCEPTION_ACCESS_VIOLATION`，编译 `MethodHandleImpl$CountingWrapper::maybeStopCounting`）；
-  第二次 pig2、r300、基线均未复现，归因未定（宿主 JDK/环境偶发），不计入通过项。
+- **席位被摘场景（已修复）**：pig2 在 clinit 后摘掉我方 ITS 席位时，原先的 `initialize` 不执行，导致 marker/
+  `entry.selected=its`/helper 预启动缺失；现已把这三项前移到 `EarlyEntryService.clinit`（`activateOnce` 幂等，
+  `initialize` 仅兜底）。同一 pig2 客户端场景复测（`build/client-run/clinit-pig2-1`）：marker
+  `entry=its`/`entry.selected=its`、`entry.prestart=ok`（helper 启动+attach 完成）、guard `install.ok`、
+  pig2 `MyCheckB#f01` 多次 exec 被拦、无自重启、进程存活到监控结束；agent 仍记录 `RUNTIME_ATTACH`（说明
+  ITS 席位确实被摘，早进场靠 clinit + helper 保留）。`in-world=False`（本次未传 QuickPlay），
+  harness 的 `PASS(wrapper checks)` 为 False；核心启动/顺序/重启项为 PASS。
+- **hs_err 分析（首次 pig2 客户端，+74s）**：`build/client-run/guard-on-pig2-client1/hs_err_pid9740.log`
+  （另有 `replay_pid9740.log`）：`EXCEPTION_ACCESS_VIOLATION`，`Problematic frame: V [jvm.dll+0x34c2d9]`，
+  线程 `C2 CompilerThread0`，编译任务是纯 JDK 的 `java.lang.invoke.MethodHandleImpl$CountingWrapper::maybeStopCounting`
+  （25 bytes）；崩溃栈全部是 jvm.dll 帧，无 `starsword_jvmti.dll`/pig2 帧。hs_err 的 Events 显示
+  56.1–57.5s 有一波 redefined class（pig2 的 `MyCheckB`/`MyXformer2`/`MyLib2`、`ChangYuanFaZhe…`、我们的
+  early 类、`kakiku.MyAgent/MyLib3` 等；随后加载 `MyNative…dll`），与 C2 崩溃（74.5s）相隔约 17s。
+  结论：直接崩溃点是**宿主 JDK 的 C2 编译器（jvm.dll）**，不是我们的 native 库；是否由对手的大规模
+  retransform/自附加 agent 波间接诱发尚未证实；第二次 pig2、r300、基线均未复现。保留 replay 文件供后续
+  用 `-XX:ReplayCompiles` 复现/提 JDK bug 用，不计入通过项。
 
 **实验 3（ITDS，若仍想走更早的纯 Java 层）**：先确认 ModLauncher boot 层如何纳入我们的 jar
 （当前 `-p` 追加未触发；可能需要放进 bootstraplauncher 的 MC-BOOTSTRAP 层/启动 classpath 的正确位置，

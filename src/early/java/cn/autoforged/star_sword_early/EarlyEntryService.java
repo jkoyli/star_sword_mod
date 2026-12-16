@@ -23,6 +23,12 @@ import java.util.Set;
  */
 public final class EarlyEntryService implements ITransformationService {
 
+    /** ModLauncher 服务标识（日志 / 诊断用）。 */
+    public static final String NAME = "star_sword_earlyentry";
+
+    /** 写进 {@code star_sword.earlyentry} / marker 的入口标识。 */
+    public static final String ENTRY = "its";
+
     static {
         // 实验 2：实例化（clinit）是所有 ITS onLoad/initialize 与对手 clinit 之前的最早纯 Java 时机。
         // 默认关闭（-Dstar_sword.earlyguard=on 才启用）；任何异常都不得阻断启动。
@@ -31,13 +37,15 @@ public final class EarlyEntryService implements ITransformationService {
         } catch (Throwable t) {
             EntryActivation.warn("early guard clinit failed: " + t);
         }
+        // 早进场不依赖 onLoad/initialize：对手可能在 provider 实例化后、onLoad/initialize 前
+        // 摘掉我方 ITS 席位（实测 pig2mod），因此 marker / 属性 / T-1 helper 预启动提前到 clinit。
+        // 按当前口径，-Dstar_sword.earlyentry=off 时 activateOnce 为 no-op。
+        try {
+            EntryActivation.activateOnce(ENTRY, null);
+        } catch (Throwable t) {
+            EntryActivation.warn("ITS clinit activate failed: " + t);
+        }
     }
-
-    /** ModLauncher 服务标识（日志 / 诊断用）。 */
-    public static final String NAME = "star_sword_earlyentry";
-
-    /** 写进 {@code star_sword.earlyentry} / marker 的入口标识。 */
-    public static final String ENTRY = "its";
 
     @Override
     public String name() {
@@ -59,7 +67,8 @@ public final class EarlyEntryService implements ITransformationService {
             if (EntryActivation.isOff()) {
                 return;
             }
-            EntryActivation.activate(ENTRY, null);
+            // clinit 已经进场时这里静默跳过（activateOnce）；仅在 clinit 未完成时兜底。
+            EntryActivation.activateOnce(ENTRY, null);
         } catch (Throwable t) {
             EntryActivation.warn("ITS initialize failed: " + t);
         }

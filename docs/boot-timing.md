@@ -146,6 +146,13 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
   模块数变化）。`star_sword_early.jar` 的 manifest 现显式写 `Automatic-Module-Name: star.sword.early.a`
   （容量 4/8/16/32 均落桶 0），不改 jar 文件名；选名依据与探针证据见
   [`early-entry-order-prep.md`](early-entry-order-prep.md) §1.7/§3。
+- **早进场前移（实验 2 后续，2026-12-16）**：`EarlyEntryService` 的 `clinit` 在装 guard 后还会调用
+  `EntryActivation.activateOnce`（`src/early` / `src/main` 两份实现同步；`initialize` 仅在未进场时兜底），
+  因此 marker、`star_sword.earlyentry`/`order.premain` 属性与 `EntryEarlyAttach` 的 T-1 helper 预启动都在
+  **provider 实例化阶段**完成，不再依赖 `onLoad/initialize`；`activateOnce` 幂等（已进场则静默跳过，
+  不重复写 marker、不重复起 helper、不打 duplicate 告警）。实测：pig2 客户端摘掉我方 ITS 席位后仍产生
+  marker/`entry.selected=its`/helper `prestart=ok`（`build/client-run/clinit-pig2-1`）；r300 服务端
+  `[star_sword:timing]` 早于 r300 首次 `onLoad` 输出（`build/timing-verify/runs/clinit-activation-r300`）。
 - **通用防护（默认关闭）**：`-Dstar_sword.earlyguard=on` 时才在 `EarlyEntryService` /
   `EarlyDiscoveryHook` 的静态初始化（provider 实例化阶段，早于 `onLoad/initialize` 与对手 `clinit`）
   安装一个 SecurityManager 窗口：
@@ -161,11 +168,17 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 - **实测边界**（2026-12-16，证据在 `build/` 不入库）：
   - 专用服（pig2mod 2.8.3 + r300 + 我方，窗口开启）：pig2 的 ITS 因 `MyLib2.checkForgeVersion()`
     版本门在 `clinit` 就失败，服务端**未执行**其重启/退出逻辑；我方 `entry.selected=its`、helper ok。
-  - 客户端（pig2mod + 我方，窗口开启，2 次）：我方 provider 先实例化并装好窗口，pig2 的
-    `MyCheckB.f01` 两次 `exec` 被拦（`blocked=exec`），**无自重启**；但 pig2 在 `clinit` 摘掉了我方 ITS 席位，
-    本次没有 marker/`entry.selected=its`/helper 预启动，运行期按 `runtime-attach` 兜底仍成功附加。
+  - 客户端（pig2mod + 我方，窗口开启）：我方 provider 先实例化并装好窗口，pig2 的
+    `MyCheckB.f01` 多次 `exec` 被拦（`blocked=exec`），**无自重启**；pig2 在 `clinit` 后仍摘掉我方 ITS 席位，
+    早期（`guard-on-pig2-client1/2`）因此没有 marker/`entry.selected=its`/helper 预启动，运行期按
+    `runtime-attach` 兜底附加；把这三项前移到 `EarlyEntryService.clinit` 后复测
+    （`clinit-pig2-1`）marker/`entry.selected=its`/helper `prestart=ok` 均已产生（仍用 `runtime-attach` 作
+    Java agent 通道），验证“席位被摘也保留早进场”。（两次均为 `in-world=False`，因未传 QuickPlay；
+    harness `PASS(wrapper checks)=False`，核心启动/顺序/重启项 PASS。）
   - 客户端（r300 + 我方，窗口开启）：无 `blocked` 记录，`entry.selected=its`、helper 预启动 ok，无重启/崩溃。
   - 客户端（无对手、窗口开启）：存活到监控结束，无重启/崩溃。
   - 第一次 pig2 客户端运行在 +74 s 出现一次 C2 编译器线程 `hs_err`（`EXCEPTION_ACCESS_VIOLATION`，
-    编译 `MethodHandleImpl$CountingWrapper::maybeStopCounting`），第二次 pig2、r300、基线均未复现；
-    归因未定（宿主 JDK/环境偶发），不作为本功能通过项。
+    编译 `MethodHandleImpl$CountingWrapper::maybeStopCounting`）；崩溃栈全是 `jvm.dll` 帧（无我方 native/pig2
+    帧），hs_err 的 Events 显示此前 56.1–57.5 s 有一波他人类 redefinition（含 pig2/第三方/我方 early 类）；
+    第二次 pig2、r300、基线均未复现；直接原因是宿主 JDK C2 编译器，是否被对手 retransform 波间接诱发未证实。
+    详见 [`early-entry-order-prep.md`](early-entry-order-prep.md) §3 的 hs_err 分析（保留 `replay_pid9740.log`）。

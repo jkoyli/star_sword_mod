@@ -74,7 +74,7 @@ r300 的进场通道（与 r285 同构，本次静态复核）：
 | 层 | 入口 | 本次实测最早时间（服务端 s1c，相对启动） |
 | --- | --- | --- |
 | ① premain | 仅在显式 `-agentpath`/`-javaagent` 启动参数时；本次未用 | 不适用 |
-| ② ITS（`mods/star_sword_early.jar`） | `EarlyEntryService.initialize` → `EntryActivation.activate` 写 marker、`order.premain=first`、起 T-1 helper | **启动后 3.32 s**（`star_sword:timing` / marker） |
+| ② ITS（`mods/star_sword_early.jar`） | `EarlyEntryService.clinit` → `EntryActivation.activateOnce`（2026-12-16 起；此前在 `initialize`）写 marker、`order.premain=first`、起 T-1 helper | **启动后 3.32 s**（历史测量；`star_sword:timing` / marker；后续 `clinit-activation-r300` 复测仍约 3.4 s 且早于 r300 首次 `onLoad`） |
 | ②b T-1 helper | 子进程 `Attacher --lib` 调 `loadAgentPath` 装 native | spawn +0.09 s；`entry.prestart=ok` +4.03 s |
 | ③ native agent | `Agent_OnLoad/Attach`：attachguard/jvmtilock/injectguard/admission/deathtrap/seatguard | native `agent.start` 启动后 3.97 s（helper 内） |
 | ④ mod | `StarSwordMod.<init>` | 启动后 15.2 s（mod-construct-start） |
@@ -112,7 +112,8 @@ r300 的进场通道（与 r285 同构，本次静态复核）：
   **读时间戳的边界**：wrapper 在输出突发时按行读取有 0.2–0.5 s 积压，绝对读时间不等于写出时间；
   **同一 stdout 文件里的行顺序才是权威顺序**。我方每个时间点另有 `at=`（ISO-8601，100 ns）与
   `nano=`（`System.nanoTime()`）自记，对手只有 `System.out` 行（无自记时间）。
-- **计时诊断行**（唯一新增的测量输出）：`EntryActivation.activate` 写完 marker 后打印
+- **计时诊断行**（唯一新增的测量输出；2026-12-16 起由 `EarlyEntryService.clinit` 调用
+  `EntryActivation.activateOnce` 时更早打印，`activate` 本身的打印逻辑未变）：`EntryActivation.activate` 写完 marker 后打印
   `[star_sword:timing] at=<Instant> nano=<nanoTime> event=entry.activate tag=its order.premain=first pid=<pid>`，
   让“我方 ITS 激活”与对手 `System.out` 行出现在**同一 stdout 流**里做顺序对比；不改变任何行为/默认值。
 - **客户端实例**：HMCL 1.20.1-Forge（Forge 47.4.23，HMCL 3.16.3，真实 `launch.bat` 命令行），

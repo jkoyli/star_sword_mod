@@ -341,7 +341,15 @@ public final class EntryLayerTest {
         check("ITDS sets order.premain=first",
                 "first".equals(System.getProperty(PROP_ORDER)));
 
+        // clinit 早进场：provider 实例化时（initialize 之前）就写 marker（pig2mod 可能在 onLoad/initialize 前摘席位）。
+        System.clearProperty(PROP_ENTRY);
+        System.clearProperty(PROP_ORDER);
+        Files.deleteIfExists(marker);
         Class<?> itsType = Class.forName(ENTRY_PKG + "EarlyEntryService", true, loader);
+        check("ITS clinit writes marker before initialize", Files.exists(marker));
+        String clinitMarker = Files.exists(marker)
+                ? Files.readString(marker, StandardCharsets.UTF_8) : "";
+        check("ITS clinit marker entry=its", clinitMarker.contains("entry=its"));
         Object its = itsType.getConstructor().newInstance();
         check("ITS class loadable", itsType != null);
         check("ITS name", "star_sword_earlyentry".equals(noArg(its, "name")));

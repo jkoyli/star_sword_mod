@@ -77,6 +77,27 @@ final class EntryActivation {
      * @param gameDirArg 由服务接口传入的游戏目录；{@code null}/空时用 {@link #PROP_GAME_DIR}
      * @return 是否真正执行（off 或参数非法时返回 {@code false}）
      */
+    /**
+     * 幂等进场：本 JVM 已经进场过（{@code star_sword.earlyentry} 非空）就静默跳过。
+     * 供 provider {@code clinit} 与后置的 {@code initialize} 共用：谁先到谁激活，不重复写 marker /
+     * 不重复起 T-1 helper、也不打 duplicate 告警。
+     */
+    static boolean activateOnce(String tag, String gameDirArg) {
+        if (tag == null || tag.isBlank() || isOff()) {
+            return false;
+        }
+        String previous = null;
+        try {
+            previous = System.getProperty(PROP_ENTRY);
+        } catch (Throwable ignored) {
+            // property read is best effort
+        }
+        if (previous != null && !previous.isBlank()) {
+            return false;
+        }
+        return activate(tag, gameDirArg);
+    }
+
     static boolean activate(String tag, String gameDirArg) {
         if (tag == null || tag.isBlank() || isOff()) {
             return false;

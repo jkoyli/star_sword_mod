@@ -266,3 +266,16 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   `entry.selected=its`、helper ok；专用服与 `EntryLayerTest`/`SeatGuardTest`/`P4TransformTest`/`Batch4WiringTest`/
   `SelfGuardTest`/`--self-test` 均 PASS。首次 pig2 客户端 +74s 的 C2 编译器 `hs_err` 未复现，归因未定；
   详见 [`early-entry-order-prep.md`](early-entry-order-prep.md) §3 与 [`boot-timing.md`](boot-timing.md) §11。`dist/` 未动。
+
+- **追加（2026-12-16，marker/helper 前移到 clinit + hs_err 分析）**：`EarlyEntryService.clinit` 现在先装 guard（显式开关时）
+  再调用 `EntryActivation.activateOnce`（`src/early` 与 `src/main` 两份同步；`initialize` 仅在未进场时兜底；`activateOnce`
+  幂等，不重复写 marker/起 helper/告警），因此对手在 `onLoad/initialize` 前摘掉我方 ITS 席位也不丢早进场。离线：
+  `EntryLayerTest` 106/106（新增 clinit 写 marker 断言）、`EarlyExecGuardTest` 25/25、主 jar `--self-test` 210/210、
+  `StartupTimingCheckTest` 14 OK。实机：客户端 pig2 + 我方（`build/client-run/clinit-pig2-1`）席位被摘仍产生
+  marker/`entry.selected=its`/`entry.prestart=ok`，pig2 `MyCheckB#f01` 多次 exec 被拦，无自重启；服务端 r300
+  （`build/timing-verify/runs/clinit-activation-r300`）`[star_sword:timing]` 早于 r300 首次 onLoad 输出。hs_err 分析：
+  首次 pig2 客户端 +74s 的崩溃线程是宿主 JDK `C2 CompilerThread0`、fault 在 `jvm.dll+0x34c2d9`、编译纯 JDK
+  `MethodHandleImpl$CountingWrapper::maybeStopCounting`，崩溃栈无我方 native/pig2 帧；hs_err Events 显示 56.1–57.5s
+  有一波他人 redefinition（含 pig2/第三方/我方 early 类）；第二次 pig2、r300、基线未复现。保留 `replay_pid9740.log`；
+  详见 [`early-entry-order-prep.md`](early-entry-order-prep.md) §3 与 [`boot-timing.md`](boot-timing.md) §11。
+  `dist/`、版本号、tag 未动；客户端 mods 已恢复（pig2mod/r300 为 `.disabled`，early jar 为 17773 B 原包）。

@@ -29,6 +29,16 @@ public final class EarlyEntryService implements ITransformationService {
     /** 写进 {@code star_sword.earlyentry} / marker 的入口标识。 */
     public static final String ENTRY = "its";
 
+    static {
+        // 与 src/early 的同名实现保持一致：provider 实例化（clinit）时就激活 marker/属性/T-1 预启动，
+        // 不依赖 onLoad/initialize（对手可能在实例化后、initialize 前摘掉我方 ITS 席位）。
+        try {
+            EntryActivation.activateOnce(ENTRY, null);
+        } catch (Throwable t) {
+            EntryActivation.warn("ITS clinit activate failed: " + t);
+        }
+    }
+
     @Override
     public String name() {
         try {
@@ -49,7 +59,8 @@ public final class EarlyEntryService implements ITransformationService {
             if (EntryActivation.isOff()) {
                 return;
             }
-            EntryActivation.activate(ENTRY, null);
+            // clinit 已经进场时这里静默跳过（activateOnce）；仅在 clinit 未完成时兜底。
+            EntryActivation.activateOnce(ENTRY, null);
         } catch (Throwable t) {
             EntryActivation.warn("ITS initialize failed: " + t);
         }
