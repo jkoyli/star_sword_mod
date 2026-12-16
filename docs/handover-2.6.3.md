@@ -356,3 +356,12 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   或启动器/安装器做 pre-ITS agent（唯一能保证 guard 先装，但改启动形态）；或升级 JDK 验证 B。
 - 未取到/未验证：`releasepair-pig2-2` 的父进程 `debug-1.log.gz` 被后续轮转覆盖（发现行已现场读取）；
   只放主包的首启形态、in-world、长稳、Windows WER/事件查看器、minidump 未取；测试后 mods/config 已恢复。
+- **追加（2026-12-16 晚，可选 premain 路径实现）**：`star_sword_early.jar` 增加
+  `Premain-Class: cn.autoforged.star_sword_early.EarlyPremain`；带
+  `-javaagent:<gameDir>/mods/star_sword_early.jar` 时 EarlyExecGuard 在 ModLauncher/ITS 之前安装，不受
+  provider 随机顺序影响。实机 `premain-pig2-1/2`（当前 dev-dual 两包 + pig2）：`install.ok` 在进程启动
+  （11:36:13.906 / 11:38:39.366），pig2 `MyCheckB#f01` exec 被拦、无自重启、marker/prestart ok；
+  无参数默认仍 8 次 5 次 pig2 先（不可靠）。`EarlyExecGuardTest` 32/32、`EntryLayerTest` 106/106、
+  主 jar `--self-test` 210/210。**改动只在源码/dev-dual**；v2.6.3 tag/Release（主包 `0e847f…`、early
+  `eef5da…`）未动、未覆盖；要发布 premain 修复需新版本并确认是否把该参数作为默认安装说明。
+  详见 [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md) §11 与 [`boot-timing.md`](boot-timing.md) §11。

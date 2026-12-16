@@ -243,7 +243,7 @@ A 的两个原因都不是可安全地“改一行”的缺陷：
   因此不会再因我方 jar 触发重启。**风险/边界**：这是避开 pig2 的检测，不是让 guard 必然先安装；
   若 pig2 被别的 ITS（如 r300）触发，顺序竞争仍在。需要改构建、可能影响 `PluginJarScanner` 对
   `META-INF/services` 的解析，未在本次实现或验证。
-- **方案 2（真正的 pre-ITS guard）**：由启动器/安装器在 JVM 启动时以 `-javaagent`/`-agentpath`
+- **方案 2（真正的 pre-ITS guard；2026-12-16 晚已实现为可选，见 §11）**：由启动器/安装器在 JVM 启动时以 `-javaagent`/`-agentpath`
   加载一个 premain，在 ModLauncher 之前安装 guard。这是唯一能覆盖“pig2 先实例化”的路线。
   **代价**：必须改启动参数/安装器；pig2 的 `f07` 会检查外部 agent，从而再次尝试重启，但此时 guard
   已安装，可以拦下它的 `exec/exit`。需要用户确认是否接受此发布形态。
@@ -332,3 +332,29 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\pig2-default\tools\mc-
    但顺序相同）。
 4. 旧主包没有内嵌 companion，无法通过“重启前自动部署”补救；安装说明必须明确**两个 jar 都是当前
    构建产物**（README 已写明；本轮实测再次证明旧包会绕过 guard）。
+
+## 11. 2026-12-16 晚：方案 2 已实现为可选 premain（源码；未改 v2.6.3 发布包）
+
+- **实现**：`src/early/java/cn/autoforged/star_sword_early/EarlyPremain.java` + `build.gradle` earlyJar manifest
+  增加 `Premain-Class: cn.autoforged.star_sword_early.EarlyPremain`。启动参数加
+  `-javaagent:<gameDir>/mods/star_sword_early.jar` 时，`EarlyExecGuard` 在 ModLauncher/ITS 之前安装；
+  `-Dstar_sword.earlyguard=off`（或 `star_sword.earlyentry=off`）仍可关。该 jar 同时仍可作为 ITS 被
+  service layer 加载；provider 的 clinit 会看到已有 SecurityManager，记 `install.skip reason=existing-security-manager`
+  并继续写 marker/起 helper。
+- **实机验证（`build/client-run/premain-pig2-1`、`premain-pig2-2`，不入库）**：当前 `build/dev-dual` 两包
+  （early jar 26,723 B / sha256 `cefa1fead956a4e4144d772fc2a25380f7b376f95dc624e873cc425426ff36a8`，带
+  `Premain-Class`；主 jar sha256 `42b9f75f…`）+ pig2，`-javaagent:<gameDir>/mods/star_sword_early.jar`，
+  无其他参数：
+  - guard 在进程启动即 `install.ok windowSec=forever`（11:36:13.906 / 11:38:39.366），远早于 marker
+    （11:36:23.753 / 11:38:43.269）；
+  - pig2 `MyCheckB#f01` 的 exec 被拦（11:36:17.448 / 11:38:43.428 及后续多次），`SELF-RESTART=False`，
+    存活 +127s / +126s；marker `entry=its`、helper `prestart=ok`；两次 `in-world=False`（未传 QuickPlay），
+    harness `PASS(wrapper checks)=False`，核心启动/拦截项 PASS；
+  - 后期 `ServiceTableGuard` 的反射 ServiceLoader 再次触发了 pig2 的 clinit（`MyXformService.<clinit>` →
+    `f03` → `f01`），同样被 premain 的 guard 拦下（同一 pid 的 `blocked=exec` 栈）。
+- **结论**：无参数的 default 形态仍是 8 次 5 次 pig2 先（§3），无法保证；**要可靠阻止重启，必须在每次
+  JVM 启动时带 `-javaagent:<gameDir>/mods/star_sword_early.jar`**（客户端 HMCL/启动器 JVM 参数；服务端
+  `user_jvm_args.txt`）。它只是把 guard 的安装提前到 ModLauncher 之前，不依赖对手类名/方法名。
+- **发布状态**：v2.6.3 已打 tag 并有 GitHub Release（`0e847f…` 主包 + `eef5da…` early；不含 premain）；
+  本改动只在新源码/dev-dual，**不要覆盖已发布 tag/资产**；若要把可靠的 premain 路径交付用户，需要新版本
+  （例如 2.6.4）并同步 dist/README/安装说明/启动参数生成引导（待用户决定）。

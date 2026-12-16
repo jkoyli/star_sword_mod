@@ -180,9 +180,11 @@
 或通过 Forge 的 ITDS 通道）。在能触发 `earlyInitialization` 之前不要基于它设计；触发后同样只能做
 通用防护（不能写 `Pig2.hukkatsu` 这类对手指纹）。
 
-**实验 4（启动参数路线，备选）**：`-agentpath`/`-javaagent` premain 装通用防火墙（见
-`pig2mod-2.8.3-attempt.md` §8）；用户已明确 **Native/JVMTI 需要启动参数**，因此该路线要用户先确认
-发布形态；pig2 的 `f07` 会检测外部 agent，但防火墙先装好后其 `f03` 进程启动与 `f95/f97` 退出都会被拦。
+**实验 4（启动参数路线；2026-12-16 晚已实现为可选）**：`star_sword_early.jar` 加 `Premain-Class`，
+`-javaagent:<gameDir>/mods/star_sword_early.jar` 在 ModLauncher 前安装 EarlyExecGuard；实测
+`premain-pig2-1/2` 两次 guard 均在进程启动安装、pig2 的 exec 被拦、无重启、marker/prestart ok
+（见 `docs/pig2-default-restart-crash.md` §11）。无参数默认仍受 provider 随机顺序影响（8 次 5 次 pig2 先）；
+要可靠必须使用启动参数；是否把该参数作为下一版默认发布形态待用户决定。
 
 ## 4. 改动/验收注意事项
 

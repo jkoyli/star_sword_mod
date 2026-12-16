@@ -90,6 +90,14 @@ public final class EarlyExecGuardTest {
             check("default guard can be disarmed",
                     System.getSecurityManager() == null && !EarlyExecGuard.isInstalled());
 
+            // 1b) Java agent premain entry installs the same default guard.
+            EarlyPremain.premain(null);
+            check("premain installs guard",
+                    EarlyExecGuard.isInstalled() && System.getSecurityManager() != null);
+            EarlyExecGuard.disarm("test-premain");
+            check("premain guard can be disarmed",
+                    System.getSecurityManager() == null && !EarlyExecGuard.isInstalled());
+
             // 2) switch parsing (off/false/0/no disable; on/true/1 enable).
             System.setProperty(EarlyExecGuard.PROP_ENABLED, "on");
             check("enabled=on", EarlyExecGuard.enabled());

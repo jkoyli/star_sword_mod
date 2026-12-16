@@ -148,14 +148,21 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
   实测 5 次 pig2 先、3 次 guard 先；
   根因与证据见 [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md)，
   早先“桶序”结论见 [`early-entry-order-prep.md`](early-entry-order-prep.md) §1.7（已标注更正）。
-- **早进场前移（实验 2 后续，2026-12-16）**：`EarlyEntryService` 的 `clinit` 在装 guard 后还会调用
+- **可靠先手（可选 premain；2026-12-16 晚已实现并验证）**：`star_sword_early.jar` manifest 增加
+  `Premain-Class: cn.autoforged.star_sword_early.EarlyPremain`。JVM 启动参数加
+  `-javaagent:<gameDir>/mods/star_sword_early.jar` 时，guard 在 ModLauncher 之前安装，不再依赖
+  SERVICE 层 provider 的随机实例化序；之后 `EarlyEntryService.<clinit>` 的 `installIfEnabled` 会因
+  已有 SecurityManager 记 `install.skip reason=existing-security-manager`。实测（当前 dev-dual 两包 + pig2，
+  两次）：`premain-pig2-1/2` guard 在进程启动即 `install.ok`（11:36:13.906 / 11:38:39.366），早于
+  marker（11:36:23.753 / 11:38:43.269）；pig2 `MyCheckB#f01` 的 exec 被拦、无重启、存活到 +126/127s、
+  marker/prestart ok。**无参数默认仍是随机顺序（8 次 5 次 pig2 先）；要可靠必须先手参数。**- **早进场前移（实验 2 后续，2026-12-16）**：`EarlyEntryService` 的 `clinit` 在装 guard 后还会调用
   `EntryActivation.activateOnce`（`src/early` / `src/main` 两份实现同步；`initialize` 仅在未进场时兜底），
   因此 marker、`star_sword.earlyentry`/`order.premain` 属性与 `EntryEarlyAttach` 的 T-1 helper 预启动都在
   **provider 实例化阶段**完成，不再依赖 `onLoad/initialize`；`activateOnce` 幂等（已进场则静默跳过，
   不重复写 marker、不重复起 helper、不打 duplicate 告警）。实测：pig2 客户端摘掉我方 ITS 席位后仍产生
   marker/`entry.selected=its`/helper `prestart=ok`（`build/client-run/clinit-pig2-1`）；r300 服务端
   `[star_sword:timing]` 早于 r300 首次 `onLoad` 输出（`build/timing-verify/runs/clinit-activation-r300`）。
-- **通用防护（默认开启）**：默认在 `EarlyEntryService` / `EarlyDiscoveryHook` 的静态初始化里安装
+- **通用防护（默认开启；无参数时只能在 provider 被实例化后安装）**：默认在 `EarlyEntryService` / `EarlyDiscoveryHook` 的静态初始化里安装
   SecurityManager 窗口（provider 实例化阶段，早于 `onLoad/initialize` 与对手 `clinit`）；
   `-Dstar_sword.earlyguard=off`（/`false`/`0`/`no`）或 `star_sword.earlyentry=off` 时不安装：
   - 只覆写 `checkExec` / `checkExit`，其余权限检查全部放行；对“调用来源 code source 位于 `mods/` 且

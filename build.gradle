@@ -404,9 +404,11 @@ def ssEarlyJar = tasks.register('earlyJar', Jar) {
         // Configuration.modules() 决定，而该集合是 Set.of(...)，每个 JVM 随机迭代；
         // module name / HashMap 桶序不能保证我方先于对手。保留 AMN 仅用于稳定模块名与诊断，
         // 不再把它当顺序保证。实测与根因见 docs/pig2-default-restart-crash.md。
+        // Premain-Class：可作为 -javaagent 在 ModLauncher / ITS 之前安装 EarlyExecGuard。
         attributes('Implementation-Title': 'star_sword_early',
                 'Implementation-Version': project.version,
-                'Automatic-Module-Name': 'star.sword.early.a')
+                'Automatic-Module-Name': 'star.sword.early.a',
+                'Premain-Class': 'cn.autoforged.star_sword_early.EarlyPremain')
     }
 }
 
