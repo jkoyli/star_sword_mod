@@ -279,3 +279,13 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   有一波他人 redefinition（含 pig2/第三方/我方 early 类）；第二次 pig2、r300、基线未复现。保留 `replay_pid9740.log`；
   详见 [`early-entry-order-prep.md`](early-entry-order-prep.md) §3 与 [`boot-timing.md`](boot-timing.md) §11。
   `dist/`、版本号、tag 未动；客户端 mods 已恢复（pig2mod/r300 为 `.disabled`，early jar 为 17773 B 原包）。
+
+- **追加（2026-12-16，席位战与三方客户端）**：`SeatGuardRuntime`（默认 `readd-own`）对 pig2 不可用：pig2 在
+  `MyXformService.name()/onLoad()`（其间 `invalidOtherXformService()` 换 `serviceLookup` 表）就摘掉我方席位，而
+  seatguard 在 `StarSwordMod` 构造才捕获 → `seatguard.capture.fail reason=no-own-seat`；即使事后补回，ModLauncher
+  也不会重跑 `onLoad/initialize/transformers`（早进场已靠 clinit）。三方客户端（pig2+r300+我方，
+  `build/client-run/threeway-pig2-r300-1`）实测：pig2 摘了 r300 的 ITS+LPS，r300 日志“哨兵登记位被摘——已把自家
+  服务补回服务表/护盾登记位被摘——已把自家实例补回插件表”，首轮巡逻“处理器：别家增强处理器在岗（不抢桌，只补席）
+  ｜服务表：外来服务席位 1 个（pig2xform；Core 共存模式开=不清）”；未出现 r300 删除/注销我方模组，也未删他人 jar。
+  r300 清理外来席位/监听/CFT 需 `core_coexist=off` + `shield|allreturn`（源码 `YongyeGuard`/`EventBusGate`/
+  `YongyeStasisLock`），默认只报告。详见 [`pig2mod-2.8.3-attempt.md`](pig2mod-2.8.3-attempt.md) §9。

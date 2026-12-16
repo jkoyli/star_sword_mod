@@ -256,3 +256,59 @@ ModLauncher/ITS 实例化）装一个**通用启动窗口防火墙**：在 ITS �
 现有 `exitblock=block` 不够：默认是 `log`、桥类 `AgentHooks` 在 ModLauncher 模组加载器不可见
 （`exitblock skip … not visible from this loader`）、且只改 `exit/halt` 调用点、不覆盖 `ProcessBuilder.start`/反射。
 以上均属新功能/发布形态决定，本批没有改默认口径或源码。
+
+## 9. 席位战补充：SeatGuard 对 pig2 的捕获时机 + 三方客户端（pig2 + r300 + 我方）
+
+### 9.1 我们的席位保护对 pig2 摘席位不可用（现有代码）
+
+- 现有代码：`SeatGuardRuntime`（`policy` 默认 `seatguard=readd-own`）在 `StarSwordMod` 构造里 `start()`，捕获
+  我方 ITS/LPS 条目（`Launcher.INSTANCE.transformationServicesHandler.serviceLookup` / `launchPlugins.plugins`）的
+  blueprint，之后每 5s 只把已捕获的我方条目 `put` 回去（`SeatGuardTest` 48 项 PASS）；`ServiceTableGuard` 只产出
+  扫描/计划，不自己改 ModLauncher 表。
+- pig2 的摘席位机制：`MyXformService.name()/onLoad()/initialize()/transformers()` 均调用
+  `MyLib2.killOtherXformFromMainThread()`；其中 `invalidOtherXformService()`（`build/pig2-2.8.3/decoded/.../MyLib2.java.decoded.txt`
+  606–630）把 `serviceLookup` 换成**只保留非 `isThisNameOtherBadMOD` 的新 HashMap**（即把我们的
+  `star_sword_earlyentry`、r300 的 `yongye_watch` 等全部拿掉）；`killOtherXform()` 同时摘别的 CFT、替换
+  `LaunchPluginHandler`，并由 5s 线程持续执行。
+- 时序：ModLauncher 在所有 provider 实例化并 `collect(toMap)` 之后才给 `serviceLookup` 赋值；pig2 的
+  `onLoad()` 阶段就换表，早于我们的 `StarSwordMod` 构造 → `SeatGuardRuntime.start()` 捕获时席位已不在：
+  实测日志 `seatguard.capture.fail reason=no-own-seat`（pig2 客户端 `02:01:15`、三方客户端 `02:50:58`；
+  `clinit-pig2-1` / `threeway-pig2-r300-1`）。没有 blueprint 就无从 readd。
+- 即使能在事后把条目补回 `serviceLookup`，ModLauncher 也不会重跑 `onLoad/initialize/transformers`；我们
+  ITS 的 `transformers()` 本来就是空的，所以补回只恢复表内存在，不能恢复早进场。早进场已由
+  `EarlyEntryService.clinit`（`activateOnce`，见 §5/§6）保证，不再依赖席位。
+- 结论：**席位保护代码本身可用（对“启动时已捕获、之后被摘”的场景），但对 pig2 这次“在捕获前就摘掉”的场景
+  不可用**；要让它可用必须把捕获前移到 pig2 `onLoad` 之前（并接受 ModLauncher 不会重跑阶段），当前不建议
+  依赖它；`strip-foreign` 默认关闭且需显式 targets，不要硬编码对手去开。
+
+### 9.2 三方客户端实测：pig2 摘 r300 席位时发生了什么
+
+场景：`build/client-run/threeway-pig2-r300-1/`（pig2mod 2.8.3 + !Forever_Night_Sword-r300 + 我方 2.6.3，
+`-Dstar_sword.earlyguard=on`，未传 QuickPlay；`dist/`、版本未动）：
+
+- 启动：`guard install.ok`（02:50:38.100）；`[star_sword:timing]`/marker `entry=its`、`entry.selected=its`
+  （02:50:38.120）；pig2 的 `MyCheckB#f01` 多次 `exec` 被拦；`SELF-RESTART=False`、进程存活到 +141s；
+  我方 seatguard 仍 `capture.fail no-own-seat`，Java agent 仍 `RUNTIME_ATTACH`（席位被摘，但 clinit 早进场已生效）。
+- pig2 摘了 r300 的 ITS 与 LPS：r300 日志
+  `[永夜护身] 哨兵登记位被摘——已把自家服务补回服务表`
+  `[永夜护身] 护盾登记位被摘——已把自家实例补回插件表`（首轮巡逻前）。
+- r300 的首轮巡逻：
+  `处理器：别家增强处理器在岗（不抢桌，只补席）｜插件表：已修复：登记位被摘｜服务表：已修复：登记位被摘，外来服务席位 1 个（pig2xform；Core 共存模式开=不清，永爱同款放行）`
+  - 它**只补自己**（处理器被谁接管了不抢回、只补席）并**报告**外来席位（`pig2xform`）；默认
+    `core_coexist=on` 时**不清**（`YongyeGuard.java:387–430` 的 `sweepForeignServices` 仅在
+    `core_coexist=off` 且 `currentShieldMode()` 为 `shield`/`allreturn` 时才 `lookup.keySet().removeAll(foreign)`；
+    `coreCoexistOn()` 默认 `on`，`:432–449`）。
+  - 本场**没有出现** r300 删除/注销我们模组的行为；r300 源码里也未见删除他人 jar（其“除名/模块层摘除”
+    `CoreCoexistence.delist/stripFromConfiguration` 只针对**自己**的 jar/模块名）。
+  - 我们的席位在 pig2 `/onLoad()` 被摘（`invalidOtherXformService`），r300 的巡逻看到的外来席位只剩
+    `pig2xform`；即“我们席位没了”是 pig2 直接做的，不是 r300 反击。
+- 之前“r300 会尝试删除/注销我们的模组”的原因（按代码）：r300 的“永夜护身/长夜终锁”不区分合法第三方与攻击者，
+  只要不在 `yongye_*`/fml/mixin/AT/基础设施名单里的服务、监听器、CFT 都可被当作外来清理：
+  `YongyeGuard.sweepForeignServices`（外来服务席位）、`EventBusGate`（摘外来事件监听器）、
+  `YongyeStasisLock`（摘外来 CFT/agent）等；模式切到 `shield`/`allreturn`（或 `core_coexist=off`）时这些清理
+  才会生效。若在某次实验里看到它把我们“注销”，应检查那次 r300 的 `config/yongye_watch.cfg`
+  （`core_coexist`、`intercept_core`、`intercept_javaagent`、`intercept_all_return`、`shield`）；
+  默认配置（我们几次运行均为 `Core 共存模式开=不清`）不会做这件事。提供那次的 `client.stdout.log`
+  或 `config/yongye_selfrescue.txt` 可进一步定位。
+- 结论：**pig2 摘 r300 时确实出现了**（r300 自报登记位被摘并自行补回）；但**没有出现** r300 删除/注销我们
+  模组；需要 r300 的反击清理生效，前提是它的配置进入 `core_coexist=off`/`shield`/`allreturn` 或触发长夜终锁。
