@@ -12,33 +12,35 @@ import java.time.Instant;
 import java.util.Locale;
 
 /**
- * <b>启动窗口通用防护（实验 2）</b>：默认关闭，显式 {@code -Dstar_sword.earlyguard=on} 启用。
+ * <b>启动/运行期通用防护（实验 2）</b>：<b>默认开启</b>，显式 {@code -Dstar_sword.earlyguard=off}
+ *（及 {@code false}/{@code 0}/{@code no}）可关闭；{@code -Dstar_sword.earlyentry=off} 时也不安装。
  *
  * <p>目的：在 provider 实例化（{@code clinit}）阶段先于其他 ITS 装上，对“调用来源属于
  * {@code mods/} 且非我方”的代码阻断<b>启动外部进程</b>（{@code ProcessBuilder.start} /
  * {@code Runtime.exec}）与<b>退出 JVM</b>（{@code System.exit} / {@code Runtime.exit/halt}），
- * 用于对抗在 ITS {@code clinit} 里“重启进程 + halt”的对手。不点名任何对手类/方法：
- * 判据只有“调用来源（mods 目录、非我方包）+ 行为（exec/exit）”。
+ * 用于对抗在 ITS {@code clinit} 里“重启进程 + halt”的对手，以及运行期“关闭实例”。不点名任何对手类/方法：
+ * 判据只有“调用来源（mods 目录、非我方包）+ 行为（exec/exit）”。不读取信任列表；所有非我方的 mods
+ * 来源都按“未知模组”处理。
  *
  * <p>实现：{@link SecurityManager} 窗口（JDK 17 可用、已 deprecated）。仅覆写
  * {@code checkExec}/{@code checkExit}；{@code checkPermission} 全部放行，其余检查走父类默认
  * （默认实现最终调用 {@code checkPermission}，同样放行）。窗口在
- * {@code -Dstar_sword.earlyguard.windowSec=<秒>}（默认 {@value #DEFAULT_WINDOW_SEC}；0=不自动卸下）
- * 后自动卸下；也可显式 {@link #disarm(String)}。
+ * {@code -Dstar_sword.earlyguard.windowSec=<秒>}（默认 {@value #DEFAULT_WINDOW_SEC}；0=不自动卸下，
+ * 即默认整局保持）后自动卸下；也可显式 {@link #disarm(String)}。
  *
  * <p>约束：本类只 import 纯 JDK，不 import {@code net.minecraft*} / {@code net.minecraftforge*}；
- * 所有入口 try/catch，任何异常都不能阻断启动。默认关闭时不安装、不改变默认口径。
+ * 所有入口 try/catch，任何异常都不能阻断启动。默认开启；{@code -Dstar_sword.earlyguard=off} 时不安装。
  */
 @SuppressWarnings("removal")
 final class EarlyExecGuard {
 
-    /** 显式开关：{@code on}/{@code true}/{@code 1} 启用；缺省/off 关闭。 */
+    /** 开关：缺省开启；{@code off}/{@code false}/{@code 0}/{@code no} 关闭。 */
     static final String PROP_ENABLED = "star_sword.earlyguard";
 
-    /** 窗口时长（秒）；缺省 {@value #DEFAULT_WINDOW_SEC}，0 表示不自动卸下。 */
+    /** 窗口时长（秒）；缺省 {@value #DEFAULT_WINDOW_SEC}（0 = 不自动卸下，整局保持）。 */
     static final String PROP_WINDOW_SEC = "star_sword.earlyguard.windowSec";
 
-    static final int DEFAULT_WINDOW_SEC = 120;
+    static final int DEFAULT_WINDOW_SEC = 0;
 
     /** 被拦调用栈日志（相对游戏目录）。 */
     static final String LOG_RELATIVE = "logs/star_sword_early_guard.log";
@@ -66,12 +68,15 @@ final class EarlyExecGuard {
         try {
             String value = System.getProperty(PROP_ENABLED);
             if (value == null) {
-                return false;
+                return true;
             }
             String v = value.trim().toLowerCase(Locale.ROOT);
-            return "on".equals(v) || "true".equals(v) || "1".equals(v);
+            if (v.isEmpty()) {
+                return true;
+            }
+            return !("off".equals(v) || "false".equals(v) || "0".equals(v) || "no".equals(v));
         } catch (Throwable ignored) {
-            return false;
+            return true;
         }
     }
 
@@ -109,7 +114,7 @@ final class EarlyExecGuard {
     // ===================== 安装 / 卸下 =====================
 
     /**
-     * 若 {@code -Dstar_sword.earlyguard=on} 且 earlyentry 未 off，则安装窗口。
+     * 默认安装窗口；{@code -Dstar_sword.earlyguard=off} 或 {@code star_sword.earlyentry=off} 时不安装。
      * 幂等；已有其它 SecurityManager 时放弃安装（不覆盖、不削弱既有安全策略）。
      */
     static void installIfEnabled() {

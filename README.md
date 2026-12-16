@@ -330,7 +330,7 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 | 策略来源/缺失/字段回落日志 | 42 | `java -cp "build\tools-test;build\classes\java\main" PolicySourceTest` |
 | 控制表 pid 归属/快照监听 | 4 | `java -cp "build\tools-test;build\classes\java\main" ControlOwnershipTest` |
 | 启动时序/pluginsSeen 自检 | 14 | `java -cp "build\tools-test;build\classes\java\main" StartupTimingCheckTest` |
-| 早进场 clinit 窗口防护（`EarlyExecGuard`，默认关闭） | 25 | `javac -encoding UTF-8 -d build\tools-test -cp build\classes\java\early tools\EarlyExecGuardTest.java` → `java -cp "build\tools-test;build\classes\java\early" cn.autoforged.star_sword_early.EarlyExecGuardTest` |
+| 早进场 clinit 窗口防护（`EarlyExecGuard`，默认开启、`off` 可关） | 30 | `javac -encoding UTF-8 -d build\tools-test -cp build\classes\java\early tools\EarlyExecGuardTest.java` → `java -cp "build\tools-test;build\classes\java\early" cn.autoforged.star_sword_early.EarlyExecGuardTest` |
 
 完整清单与真机验收项见 [`docs/handover-2.6.3.md`](docs/handover-2.6.3.md) §3 与
 [`native/README.md`](native/README.md)。

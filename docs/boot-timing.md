@@ -139,7 +139,7 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 5. **P4 常驻拦截面**：F2 每 5s、F1 47 槽、F3/F4 在 CFLH/事件调用点、F5/F6/F7 在各自入口；
    全部 fail-open，全部有开关与计数。
 
-## 11. 早进场顺序与启动窗口防护（实验 2，默认关闭）
+## 11. 早进场顺序与启动窗口防护（实验 2，默认开启、可关）
 
 - **实例化序**：ModLauncher 的 SERVICE 层 provider 实例化序不是文件名序、也不是字母序，而是
   `ModuleLayer.nameToModule`（`HashMap`）的 `values()` 序，即**模块名哈希桶序**（容量随 SERVICE 层
@@ -153,14 +153,14 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
   不重复写 marker、不重复起 helper、不打 duplicate 告警）。实测：pig2 客户端摘掉我方 ITS 席位后仍产生
   marker/`entry.selected=its`/helper `prestart=ok`（`build/client-run/clinit-pig2-1`）；r300 服务端
   `[star_sword:timing]` 早于 r300 首次 `onLoad` 输出（`build/timing-verify/runs/clinit-activation-r300`）。
-- **通用防护（默认关闭）**：`-Dstar_sword.earlyguard=on` 时才在 `EarlyEntryService` /
-  `EarlyDiscoveryHook` 的静态初始化（provider 实例化阶段，早于 `onLoad/initialize` 与对手 `clinit`）
-  安装一个 SecurityManager 窗口：
+- **通用防护（默认开启）**：默认在 `EarlyEntryService` / `EarlyDiscoveryHook` 的静态初始化里安装
+  SecurityManager 窗口（provider 实例化阶段，早于 `onLoad/initialize` 与对手 `clinit`）；
+  `-Dstar_sword.earlyguard=off`（/`false`/`0`/`no`）或 `star_sword.earlyentry=off` 时不安装：
   - 只覆写 `checkExec` / `checkExit`，其余权限检查全部放行；对“调用来源 code source 位于 `mods/` 且
     非我方包（`cn.autoforged.star_sword_early.*` / `cn.autoforged.star_sword_mod_1785589476.*`）”的
     `ProcessBuilder.start` / `Runtime.exec` 与 `System.exit` / `Runtime.exit|halt` 抛 `SecurityException`；
     平台/JDK/Forge 与非 mods 来源、我方 helper 进程启动均放行。不点名任何对手类/方法。
-  - 窗口时长：`-Dstar_sword.earlyguard.windowSec=<秒>`（默认 120；0 = 不自动卸下）；到点自动卸下，
+  - 窗口时长：`-Dstar_sword.earlyguard.windowSec=<秒>`（默认 0 = 不自动卸下，整局保持；显式正数则到点自动卸下）；
     也可显式卸下。已有其它 SecurityManager 时放弃安装；安装/卸载失败只记一行，不阻断启动。
     `-Dstar_sword.earlyentry=off` 时不安装。
   - 被拦调用栈写入 `<gameDir>/logs/star_sword_early_guard.log` 并在 stderr 打一行
@@ -177,6 +177,14 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
     harness `PASS(wrapper checks)=False`，核心启动/顺序/重启项 PASS。）
   - 客户端（r300 + 我方，窗口开启）：无 `blocked` 记录，`entry.selected=its`、helper 预启动 ok，无重启/崩溃。
   - 客户端（无对手、窗口开启）：存活到监控结束，无重启/崩溃。
+  - **默认开启实测（不带任何 earlyguard 参数）**：专用服 r300（`build/timing-verify/runs/default-guard-r300`）
+    `install.ok windowSec=forever`、Done、无 blocked、marker/helper ok；客户端 pig2
+    （`build/client-run/default-guard-pig2-1`）`install.ok windowSec=forever`、pig2 `MyCheckB#f01` 的 exec 被拦、
+    无自重启、存活到 +127s、marker/prestart ok（只出现 pig2 一个被拦来源）。默认窗口 0=整局保持。
+  - **默认开启的边界**：判据为“mods 来源且非我方”，**不读 trust 名单**；所有非我方模组的合法 exec/exit
+    也会被拦（如调用外部程序）；仅 Java `checkExec`/`checkExit`（覆盖反射路径），不拦 native exit 等其他关闭方式；
+    SecurityManager 可被有权限代码替换/移除；已有其它 SecurityManager 时不安装；需要 early jar 在场
+    （首启仅主 jar 时由 companion 部署，下一轮才生效）。
   - 第一次 pig2 客户端运行在 +74 s 出现一次 C2 编译器线程 `hs_err`（`EXCEPTION_ACCESS_VIOLATION`，
     编译 `MethodHandleImpl$CountingWrapper::maybeStopCounting`）；崩溃栈全是 `jvm.dll` 帧（无我方 native/pig2
     帧），hs_err 的 Events 显示此前 56.1–57.5 s 有一波他人类 redefinition（含 pig2/第三方/我方 early 类）；

@@ -258,7 +258,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   即**模块名哈希桶序**（容量随 SERVICE 层模块数变化），不是文件名序也不是字典序。`build.gradle` earlyJar manifest 已加
   `Automatic-Module-Name: star.sword.early.a`（容量 4/8/16/32 均桶 0），jar 文件名不变；探针场（`amn2-E-P` / `E-R` /
   `E-P-R`）与真实专用服（`amn-real-early-r300`）均验证通过，`dist/` 未动。
-- **追加（2026-12-16，实验 2 完成，默认关闭）**：新增 `EarlyExecGuard`（纯 JDK SecurityManager 窗口），仅在
+- **追加（2026-12-16，实验 2 完成；当时默认关闭，其后改为默认开启，见下一条）**：新增 `EarlyExecGuard`（纯 JDK SecurityManager 窗口），仅在
   `-Dstar_sword.earlyguard=on` 时于 `EarlyEntryService`/`EarlyDiscoveryHook` 的 `clinit` 安装，按“mods 来源且非我方 +
   exec/exit/halt”阻断，窗口 `-Dstar_sword.earlyguard.windowSec`（默认 120s），被拦调用栈写
   `logs/star_sword_early_guard.log`；新增离线测试 `tools/EarlyExecGuardTest.java` 25/25。实测：pig2mod 客户端
@@ -270,7 +270,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **追加（2026-12-16，marker/helper 前移到 clinit + hs_err 分析）**：`EarlyEntryService.clinit` 现在先装 guard（显式开关时）
   再调用 `EntryActivation.activateOnce`（`src/early` 与 `src/main` 两份同步；`initialize` 仅在未进场时兜底；`activateOnce`
   幂等，不重复写 marker/起 helper/告警），因此对手在 `onLoad/initialize` 前摘掉我方 ITS 席位也不丢早进场。离线：
-  `EntryLayerTest` 106/106（新增 clinit 写 marker 断言）、`EarlyExecGuardTest` 25/25、主 jar `--self-test` 210/210、
+  `EntryLayerTest` 106/106（新增 clinit 写 marker 断言）、`EarlyExecGuardTest` 30/30、主 jar `--self-test` 210/210、
   `StartupTimingCheckTest` 14 OK。实机：客户端 pig2 + 我方（`build/client-run/clinit-pig2-1`）席位被摘仍产生
   marker/`entry.selected=its`/`entry.prestart=ok`，pig2 `MyCheckB#f01` 多次 exec 被拦，无自重启；服务端 r300
   （`build/timing-verify/runs/clinit-activation-r300`）`[star_sword:timing]` 早于 r300 首次 onLoad 输出。hs_err 分析：
@@ -289,3 +289,13 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   ｜服务表：外来服务席位 1 个（pig2xform；Core 共存模式开=不清）”；未出现 r300 删除/注销我方模组，也未删他人 jar。
   r300 清理外来席位/监听/CFT 需 `core_coexist=off` + `shield|allreturn`（源码 `YongyeGuard`/`EventBusGate`/
   `YongyeStasisLock`），默认只报告。详见 [`pig2mod-2.8.3-attempt.md`](pig2mod-2.8.3-attempt.md) §9。
+- **追加（2026-12-16，EarlyExecGuard 默认开启）**：按用户要求把默认口径改为“默认阻止 mods 来源且非我方代码的
+  exec/exit/halt”，`-Dstar_sword.earlyguard=off|false|0|no`（或 `star_sword.earlyentry=off`）可关；窗口默认
+  `windowSec=0`（整局保持，显式正数才自动卸下）；判据不读 trust 名单（“未知”=所有非我方 mods 来源），不点名
+  对手。`EarlyExecGuardTest` 30/30、`EntryLayerTest` 106/106、主 jar `--self-test` 210/210 均 PASS。默认实机：
+  专用服 r300（`build/timing-verify/runs/default-guard-r300`）Done、`install.ok windowSec=forever`、marker/helper
+  ok；客户端 pig2（`build/client-run/default-guard-pig2-1`）`install.ok windowSec=forever`、pig2 exec 被拦、
+  无自重启、存活 +127s、marker/prestart ok。边界：不读 trust 名单（所有非我方模组均视为未知）；只拦 Java
+  checkExec/checkExit（不拦 native exit/其他关闭方式），SecurityManager 可被有权限代码替换/移除；需要 early jar
+  在场（首启仅主 jar 时下一轮才生效）。详见 [`boot-timing.md`](boot-timing.md) §11 与
+  [`early-entry-order-prep.md`](early-entry-order-prep.md) §3。

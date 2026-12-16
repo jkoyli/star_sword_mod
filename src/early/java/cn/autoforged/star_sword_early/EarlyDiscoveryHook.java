@@ -24,7 +24,7 @@ import java.util.List;
 public final class EarlyDiscoveryHook implements ITransformerDiscoveryService {
 
     static {
-        // 实验 2：若 ITDS 通道被触发，这里是比 ITS 实例化更早的纯 Java 时机；默认关闭、失败不阻断。
+        // 实验 2：若 ITDS 通道被触发，这里是比 ITS 实例化更早的纯 Java 时机；默认开启、失败不阻断。
         try {
             EarlyExecGuard.installIfEnabled();
         } catch (Throwable t) {

@@ -31,7 +31,7 @@ public final class EarlyEntryService implements ITransformationService {
 
     static {
         // 实验 2：实例化（clinit）是所有 ITS onLoad/initialize 与对手 clinit 之前的最早纯 Java 时机。
-        // 默认关闭（-Dstar_sword.earlyguard=on 才启用）；任何异常都不得阻断启动。
+        // 默认开启（-Dstar_sword.earlyguard=off 可关）；任何异常都不得阻断启动。
         try {
             EarlyExecGuard.installIfEnabled();
         } catch (Throwable t) {

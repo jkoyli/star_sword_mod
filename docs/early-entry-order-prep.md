@@ -28,8 +28,7 @@
    （`--add-modules ALL-MODULE-PATH` 已开）也**没有触发** `earlyInitialization`
    （`itds-classpath-probe2`：无 `tag=itds`/无 marker）。要利用“早于 ITS 实例化”的 ITDS 入口，需先解决
    boot 层放置（未解决）。
-5. **现状（2026-12-16 起）**：`EarlyEntryService` 的**静态初始化**会先装 `EarlyExecGuard`（仅
-   `-Dstar_sword.earlyguard=on`），再调用 `EntryActivation.activateOnce`，在 provider **实例化阶段**就写
+5. **现状（2026-12-16 起）**：`EarlyEntryService` 的**静态初始化**会先装 `EarlyExecGuard`（默认开启，`-Dstar_sword.earlyguard=off` 可关），再调用 `EntryActivation.activateOnce`，在 provider **实例化阶段**就写
    marker/属性并启动 `EntryEarlyAttach` 的 T-1 helper 预启动；`initialize()` 只在尚未进场时兜底
    （`activateOnce` 幂等，不重复写、不重复起 helper、不打 duplicate 告警）。`src/early` 与 `src/main` 两份
    同名实现同步。历史：此前激活只在 `initialize()`（全部 provider 实例化之后），会被对手在
@@ -78,11 +77,11 @@
 
 > **进度（2026-12-16 本次会话）**：实验 1 已完成，结论见 §1.7：实例化序看**模块名 HashMap 桶序**（非文件名、
 > 非字典序）；已在 `build.gradle` 的 earlyJar manifest 加 `Automatic-Module-Name: star.sword.early.a`，
-> 文件名不变。实验 2 已按用户批准（默认关闭/可开关）实现：`EarlyExecGuard`（SecurityManager 窗口）在
-> `EarlyEntryService`/`EarlyDiscoveryHook` 静态初始化安装与卸下，开关 `-Dstar_sword.earlyguard=on`，
-> 窗口 `-Dstar_sword.earlyguard.windowSec`（默认 120s，0=不自动卸下），被拦截调用栈写
+> 文件名不变。实验 2 已实现：`EarlyExecGuard`（SecurityManager 窗口）在
+> `EarlyEntryService`/`EarlyDiscoveryHook` 静态初始化安装与卸下；**默认开启**（用户 2026-12-16 后续要求），
+> `-Dstar_sword.earlyguard=off` 可关；窗口 `-Dstar_sword.earlyguard.windowSec`（**默认 0=不自动卸下/整局保持**），被拦截调用栈写
 > `logs/star_sword_early_guard.log`；详见 [`boot-timing.md`](boot-timing.md) §11。验证：新
-> `EarlyExecGuardTest` 25/25；`EntryLayerTest` 106（新增 clinit 写 marker 断言）、`SeatGuardTest` 48、
+> `EarlyExecGuardTest` 30/30；`EntryLayerTest` 106（新增 clinit 写 marker 断言）、`SeatGuardTest` 48、
 > `P4TransformTest` 107、`Batch4WiringTest` 27、`SelfGuardTest` 101、主 jar `--self-test` 210/210 全 PASS；
 > 专用服与客户端回归见 §3 实验 2 结果。`dist/`、版本号、tag 均未动。
 > 后续（同一日）：marker/属性/T-1 helper 预启动已前移到 `EarlyEntryService` 的 `clinit`（`activateOnce` 幂等，
@@ -118,16 +117,16 @@
   离线测试、jar `--self-test`、native selfcheck；以及真实客户端（pig2mod + 我方、r300 + 我方）场景下：
   无“+8s/+29s 重启”、无异常退出、我方 helper 仍能工作、`-Dstar_sword.log=true` 不被丢。
 
-**实验结果（2026-12-16，已落地，默认关闭）**：
+**实验结果（2026-12-16，已落地；默认开启、`off` 可关）**：
 
 - 新增 `src/early/java/cn/autoforged/star_sword_early/EarlyExecGuard.java`（纯 JDK，不 import MC/Forge）：
-  仅在 `-Dstar_sword.earlyguard=on` 且 `star_sword.earlyentry` 未 off 时，在 provider `clinit` 安装
+  默认（`-Dstar_sword.earlyguard` 未设）或显式 on 时，在 provider `clinit` 安装；`off`/`false`/`0`/`no` 或 `star_sword.earlyentry=off` 时不安装
   SecurityManager 窗口（只覆写 `checkExec`/`checkExit`，其余 `checkPermission` 放行）。判据按调用帧的
   code source 是否位于 `mods/` 且非我方包（不点名对手类/方法），阻断其 `exec` 与 `exit/halt`；
   我方包与平台/JDK/Forge 放行；被拦调用栈写入 `logs/star_sword_early_guard.log`。
-- 窗口结束：`-Dstar_sword.earlyguard.windowSec=<秒>`（默认 120；0=不自动卸下），到点自动
+- 窗口结束：`-Dstar_sword.earlyguard.windowSec=<秒>`（默认 0=整局保持；显式正数才到点自动卸下），到点自动
   `System.setSecurityManager(null)`；`checkExec/checkExit` 内也判到期；已有其它 SecurityManager 时放弃安装。
-- 离线：`tools/EarlyExecGuardTest.java` 25/25（默认关闭、开关解析、我方 exec/exit 放行、模拟 mods 来源
+- 离线：`tools/EarlyExecGuardTest.java` 30/30（默认开启/off 关闭、开关解析、我方 exec/exit 放行、模拟 mods 来源
   被拦、日志含调用栈、幂等、卸下、自动到期、off/earlyentry=off 不安装）；`EntryLayerTest` 106
   （新增 provider clinit 写 marker 断言）、`SeatGuardTest` 48、
   `P4TransformTest` 107、`Batch4WiringTest` 27、`SelfGuardTest` 101 均 PASS
@@ -141,6 +140,14 @@
     （见下方边界），第二次无崩溃。
   - r300 + 我方：无 `blocked` 记录，`entry.selected=its`、helper 预启动 ok、无重启/崩溃。
   - 无对手、窗口开启：存活到监控结束，无重启/崩溃。
+- **默认开启后的实机验证（2026-12-16）**：不带 `-Dstar_sword.earlyguard` 的默认启动——专用服 r300
+  （`build/timing-verify/runs/default-guard-r300`）`install.ok windowSec=forever`、Done、无被拦调用、
+  marker/helper ok；客户端 pig2（`build/client-run/default-guard-pig2-1`）`install.ok windowSec=forever`、
+  pig2 `MyCheckB#f01` 的 exec 被拦、无自重启、存活到 +127s，marker/prestart ok（本轮只出现 pig2 一个被拦来源）。
+  边界：判据是“mods 来源且非我方”，**不读 trust 名单**，所以“未知”=所有非我方模组；窗口默认整局保持，
+  其他模组合法的 exec/exit（如调用外部程序）也会被拦；只拦 Java `checkExec`/`checkExit`（含反射路径），
+  native exit/`ProcessHandle` 等其他关闭方式不在内；SecurityManager 可被有权限代码替换/移除；已有其它
+  SecurityManager 时不安装；需要 `star_sword_early.jar` 在场（首启仅主 jar 时先部署 companion，下一轮才生效）。
 - **席位被摘场景（已修复）**：pig2 在 clinit 后摘掉我方 ITS 席位时，原先的 `initialize` 不执行，导致 marker/
   `entry.selected=its`/helper 预启动缺失；现已把这三项前移到 `EarlyEntryService.clinit`（`activateOnce` 幂等，
   `initialize` 仅兜底）。同一 pig2 客户端场景复测（`build/client-run/clinit-pig2-1`）：marker

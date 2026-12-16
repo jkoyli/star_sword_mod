@@ -79,20 +79,28 @@ public final class EarlyExecGuardTest {
             System.clearProperty(EarlyExecGuard.PROP_ENABLED);
             System.clearProperty(EarlyExecGuard.PROP_WINDOW_SEC);
 
-            // 1) default is off: no installation, default behavior unchanged.
-            check("default disabled", !EarlyExecGuard.enabled());
-            SecurityManager before = System.getSecurityManager();
+            // 1) default is ON (protect by default); default window = 0 (no auto-disarm, whole session).
+            check("default enabled", EarlyExecGuard.enabled());
+            check("default window never auto-disarms", EarlyExecGuard.windowSeconds() == 0);
+            check("no security manager before install", System.getSecurityManager() == null);
             EarlyExecGuard.installIfEnabled();
-            check("default install is no-op",
-                    System.getSecurityManager() == before && !EarlyExecGuard.isInstalled());
+            check("default installs guard",
+                    EarlyExecGuard.isInstalled() && System.getSecurityManager() != null);
+            EarlyExecGuard.disarm("test-default");
+            check("default guard can be disarmed",
+                    System.getSecurityManager() == null && !EarlyExecGuard.isInstalled());
 
-            // 2) switch parsing.
+            // 2) switch parsing (off/false/0/no disable; on/true/1 enable).
             System.setProperty(EarlyExecGuard.PROP_ENABLED, "on");
             check("enabled=on", EarlyExecGuard.enabled());
             System.setProperty(EarlyExecGuard.PROP_ENABLED, "true");
             check("enabled=true", EarlyExecGuard.enabled());
             System.setProperty(EarlyExecGuard.PROP_ENABLED, "1");
             check("enabled=1", EarlyExecGuard.enabled());
+            System.setProperty(EarlyExecGuard.PROP_ENABLED, "false");
+            check("enabled=false", !EarlyExecGuard.enabled());
+            System.setProperty(EarlyExecGuard.PROP_ENABLED, "0");
+            check("enabled=0", !EarlyExecGuard.enabled());
             System.setProperty(EarlyExecGuard.PROP_ENABLED, "off");
             check("enabled=off", !EarlyExecGuard.enabled());
 
