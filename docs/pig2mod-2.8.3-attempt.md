@@ -22,6 +22,14 @@
    我方 `star_sword_early.jar` 的 ITS 不再被发现：无 marker、无 T-1 helper，
    `policy.startup order.premain=later`、`seatguard.capture.fail reason=no-own-seat`，
    我方按设计回退到运行期 attach（`agent.entrymode=RUNTIME_ATTACH`）。
+
+   > **2026-12-16 更正（provider 实例化序）**：上面“同场 ITS 先后由 `serviceLookup` 的 HashMap 决定”描述的是
+   > 服务表/`onLoad` 阶段的顺序，**不是 provider 实例化顺序**。ModLauncher 通过 JDK `ServiceLoader` 遍历
+   > SERVICE 层实例化 provider；`Configuration.modules()` 是 `Set.of(...)`，每个 JVM 的迭代序随机。
+   > 所以 `pig2xform` 可能先于 `star_sword_earlyentry` 被实例化，pig2 在 `<clinit>` 内直接重启，
+   > 我方 early 类和 `EarlyExecGuard` 都来不及加载；`Automatic-Module-Name` 不能保证顺序。
+   > 实测见 [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md)。
+
 3. **“默认进入我们的拦截白名单”本次未复现**：当前 2.6.3 在服务端与客户端两次进程里都记录
    `admission.deny jar=…pig2mod-1.20.1-2.8.3.jar sha12=40af7684524b reason=not-whitelisted vectors=V9,V8,…`；
    W1/W2/W3 里只有我们自己的两个 jar（`reason=W2`）；`trust.jsonl` 不存在/为空。

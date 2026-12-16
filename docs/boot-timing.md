@@ -141,11 +141,13 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 
 ## 11. 早进场顺序与启动窗口防护（实验 2，默认开启、可关）
 
-- **实例化序**：ModLauncher 的 SERVICE 层 provider 实例化序不是文件名序、也不是字母序，而是
-  `ModuleLayer.nameToModule`（`HashMap`）的 `values()` 序，即**模块名哈希桶序**（容量随 SERVICE 层
-  模块数变化）。`star_sword_early.jar` 的 manifest 现显式写 `Automatic-Module-Name: star.sword.early.a`
-  （容量 4/8/16/32 均落桶 0），不改 jar 文件名；选名依据与探针证据见
-  [`early-entry-order-prep.md`](early-entry-order-prep.md) §1.7/§3。
+- **实例化序（2026-12-16 更正）**：ModLauncher 通过 JDK `ServiceLoader` 遍历 SERVICE 层实例化 provider，
+  顺序由 `Configuration.modules()` 的随机迭代决定（`Set.of(...)`，每个 JVM 不同）；**不是**由
+  `Automatic-Module-Name` 的哈希桶序保证。`star_sword_early.jar` 保留 AMN 仅为模块名稳定/诊断，
+  不能保证先于 pig2。默认客户端同一 dist early + pig2 的 8 次运行（4 次有主包、4 次无主包）
+  实测 5 次 pig2 先、3 次 guard 先；
+  根因与证据见 [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md)，
+  早先“桶序”结论见 [`early-entry-order-prep.md`](early-entry-order-prep.md) §1.7（已标注更正）。
 - **早进场前移（实验 2 后续，2026-12-16）**：`EarlyEntryService` 的 `clinit` 在装 guard 后还会调用
   `EntryActivation.activateOnce`（`src/early` / `src/main` 两份实现同步；`initialize` 仅在未进场时兜底），
   因此 marker、`star_sword.earlyentry`/`order.premain` 属性与 `EntryEarlyAttach` 的 T-1 helper 预启动都在

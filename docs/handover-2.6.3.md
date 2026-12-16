@@ -282,10 +282,13 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **后续会话参考准备**：早进场顺序（ServiceLoader 实例化序 / 模块名 / provider clinit 通用防护 / ITDS 未触发 / 硬编码名称清单）见
   [`early-entry-order-prep.md`](early-entry-order-prep.md)。结论：Native/JVMTI 需要启动参数；无参数路线若要早于对手，
   先做模块名（`Automatic-Module-Name`）探针确认，再把通用“启动窗口 exec/exit 防火墙”放进 provider `clinit`（不点名对手）。
-- **追加（2026-12-16，实验 1 完成）**：探针实测 provider 实例化序 = `ModuleLayer.nameToModule`（HashMap）values 序，
-  即**模块名哈希桶序**（容量随 SERVICE 层模块数变化），不是文件名序也不是字典序。`build.gradle` earlyJar manifest 已加
-  `Automatic-Module-Name: star.sword.early.a`（容量 4/8/16/32 均桶 0），jar 文件名不变；探针场（`amn2-E-P` / `E-R` /
-  `E-P-R`）与真实专用服（`amn-real-early-r300`）均验证通过，`dist/` 未动。
+- **追加（2026-12-16，实验 1；provider 顺序结论已更正）**：当时曾把 provider 实例化序判断为
+  `ModuleLayer.nameToModule`（HashMap）values 序（模块名哈希桶序），并给 earlyJar manifest 加
+  `Automatic-Module-Name: star.sword.early.a`。**2026-12-16 默认客户端复现推翻了这一判断**：
+  ModLauncher 的 `ITransformationService` provider 由 JDK `ServiceLoader` 遍历 SERVICE 层，
+  `Configuration.modules()` 是 `Set.of(...)`（每个 JVM 随机迭代序），AMN/桶序不能保证我方
+  `EarlyEntryService.<clinit>` 先于 `pig2xform`；同一对发布包实测一跑装上 guard、另一跑 pig2 先重启。
+  详见 [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md)。`dist/`、版本、tag 未因此改动。
 - **追加（2026-12-16，实验 2 完成；当时默认关闭，其后改为默认开启，见下一条）**：新增 `EarlyExecGuard`（纯 JDK SecurityManager 窗口），仅在
   `-Dstar_sword.earlyguard=on` 时于 `EarlyEntryService`/`EarlyDiscoveryHook` 的 `clinit` 安装，按“mods 来源且非我方 +
   exec/exit/halt”阻断，窗口 `-Dstar_sword.earlyguard.windowSec`（默认 120s），被拦调用栈写
@@ -327,3 +330,29 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   checkExec/checkExit（不拦 native exit/其他关闭方式），SecurityManager 可被有权限代码替换/移除；需要 early jar
   在场（首启仅主 jar 时下一轮才生效）。详见 [`boot-timing.md`](boot-timing.md) §11 与
   [`early-entry-order-prep.md`](early-entry-order-prep.md) §3。
+
+## 17. 2026-12-16 默认设置 pig2 重启与重启后 C2 崩溃（定位完成，未改行为）
+
+- 全量记录见 [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md)。样本仍是 pig2mod 2.8.3
+  （sha256 `40af7684…`）；证据目录 `build/pig2-default/`，初始 mods/config 备份
+  `backup-20261216-164314/`。
+- **A 有两个原因**：① 16:32 现场是旧装配（主包 3,641,037 B 无内嵌 early；early 17,773 B 无 guard/AMN），
+  所以 16:35 崩溃子进程根本没有 guard 类；② 当前 dist 两包在无参数默认下也存在 provider 顺序竞争：
+  `releasepair-pig2-1`/`recheck-1`/`on-1` 装上 guard 并拦 `MyCheckB#f01`，同样的包
+  `releasepair-pig2-2`/`recheck-2` 却由 pig2 先重启（无本次 `install.ok`/`blocked`）。有主包 4 次
+  与“新 early、无主包”4 次合计 8 次默认运行：5/8 次 pig2 先、3/8 次 guard 先；失败 run 的父 debug
+  已保留并显示 early jar 被发现。
+  根因是 ModLauncher 通过 `ServiceLoader` 遍历 SERVICE 层，
+  JDK `Configuration.modules()` 是 `Set.of(...)`（每 JVM 随机迭代），AMN 的“HashMap 桶序”假设不成立；
+  旧 `build.gradle`/handover 记录已更正。仅 `-Dstar_sword.earlyguard=on` 不能解决该顺序问题。
+- **B**：受控 `off-1`（显式 off）复现重启子进程 C2 崩溃：`C2 CompilerThread6`、`jvm.dll+0x68f9b1`、
+  编译 `MethodHandleImpl$CountingWrapper::maybeStopCounting`；该 hs_err **未加载 `starsword_jvmti.dll`**，
+  guard 关闭，pig2 子进程命令行带 `-DPig2.hukkatsu`/`-javaagent:pig2_agent`，崩溃前有 pig2 自身类 redefine。
+  对照：无 pig2 不崩；仅 pig2（无重启）不崩；无我方主包的 7 次 pig2 子进程未崩（小样本）。直接原因是
+  JDK C2，与 pig2 重启链强相关；pig2 redefine 的因果与我方主包是否提高触发率仍未统计证明。
+- **本轮未改运行逻辑/默认口径/版本/dist/tag**；仅新增本记录、更新索引/handover，并更正
+  `build.gradle`、`EarlyEntryService` 的顺序注释。可行修复方向（未实现）：early jar 改用显式
+  `module-info` 的 `provides`（避开 pig2 的 `META-INF/services` 扫描，但 guard 顺序竞争对其它 ITS 仍在）；
+  或启动器/安装器做 pre-ITS agent（唯一能保证 guard 先装，但改启动形态）；或升级 JDK 验证 B。
+- 未取到/未验证：`releasepair-pig2-2` 的父进程 `debug-1.log.gz` 被后续轮转覆盖（发现行已现场读取）；
+  只放主包的首启形态、in-world、长稳、Windows WER/事件查看器、minidump 未取；测试后 mods/config 已恢复。

@@ -30,7 +30,9 @@ public final class EarlyEntryService implements ITransformationService {
     public static final String ENTRY = "its";
 
     static {
-        // 实验 2：实例化（clinit）是所有 ITS onLoad/initialize 与对手 clinit 之前的最早纯 Java 时机。
+        // 实验 2：provider 实例化（clinit）早于所有 ITS onLoad/initialize；但同一 SERVICE 层内
+        // 其他 provider 的 clinit 可能先于我方（ServiceLoader 遍历 Set.of 模块集合，每个 JVM 随机），
+        // 因此这里不能保证先于对手 clinit。详见 docs/pig2-default-restart-crash.md。
         // 默认开启（-Dstar_sword.earlyguard=off 可关）；任何异常都不得阻断启动。
         try {
             EarlyExecGuard.installIfEnabled();
