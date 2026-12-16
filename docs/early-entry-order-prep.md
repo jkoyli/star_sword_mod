@@ -74,11 +74,13 @@
 
 > **进度（2026-12-16 本次会话）**：实验 1 已完成，结论见 §1.7：实例化序看**模块名 HashMap 桶序**（非文件名、
 > 非字典序）；已在 `build.gradle` 的 earlyJar manifest 加 `Automatic-Module-Name: star.sword.early.a`，
-> 文件名不变。验证：`earlyJar` 重建、`compileJava jar reobfJar` 成功；`EntryLayerTest`（104 checks）、
-> `SeatGuardTest`（48 checks）、主 jar `--self-test`（210 checks）全 PASS；真实专用服（新 early + r300 + 新主
-> jar）到达 Done，`entry.selected=its`、helper ok、`admission.allow …star_sword_early.jar reason=W2`、无
-> `ResolutionException`（`build/timing-verify/runs/amn-real-early-r300/`，不入库）。**实验 2 尚未开始**
-> （需用户确认 SecurityManager 通用防护的默认口径/窗口策略）。`dist/`、版本号、tag 均未动。
+> 文件名不变。实验 2 已按用户批准（默认关闭/可开关）实现：`EarlyExecGuard`（SecurityManager 窗口）在
+> `EarlyEntryService`/`EarlyDiscoveryHook` 静态初始化安装与卸下，开关 `-Dstar_sword.earlyguard=on`，
+> 窗口 `-Dstar_sword.earlyguard.windowSec`（默认 120s，0=不自动卸下），被拦截调用栈写
+> `logs/star_sword_early_guard.log`；详见 [`boot-timing.md`](boot-timing.md) §11。验证：新
+> `EarlyExecGuardTest` 25/25；`EntryLayerTest` 104、`SeatGuardTest` 48、`P4TransformTest` 107、
+> `Batch4WiringTest` 27、`SelfGuardTest` 101、主 jar `--self-test` 全 PASS；专用服与客户端回归见 §3 实验 2
+> 结果。`dist/`、版本号、tag 均未动。
 
 **实验 1（关键，先做）——实例化序到底看什么**：
 - 目的：确认 provider 实例化序 = 模块名序（而不是文件名/候选序/哈希偶然）。
@@ -107,6 +109,35 @@
 - 必须配套的回归：`EntryLayerTest`、`SeatGuardTest`、`P4TransformTest`、`Batch4WiringTest`、`SelfExempt` 相关
   离线测试、jar `--self-test`、native selfcheck；以及真实客户端（pig2mod + 我方、r300 + 我方）场景下：
   无“+8s/+29s 重启”、无异常退出、我方 helper 仍能工作、`-Dstar_sword.log=true` 不被丢。
+
+**实验结果（2026-12-16，已落地，默认关闭）**：
+
+- 新增 `src/early/java/cn/autoforged/star_sword_early/EarlyExecGuard.java`（纯 JDK，不 import MC/Forge）：
+  仅在 `-Dstar_sword.earlyguard=on` 且 `star_sword.earlyentry` 未 off 时，在 provider `clinit` 安装
+  SecurityManager 窗口（只覆写 `checkExec`/`checkExit`，其余 `checkPermission` 放行）。判据按调用帧的
+  code source 是否位于 `mods/` 且非我方包（不点名对手类/方法），阻断其 `exec` 与 `exit/halt`；
+  我方包与平台/JDK/Forge 放行；被拦调用栈写入 `logs/star_sword_early_guard.log`。
+- 窗口结束：`-Dstar_sword.earlyguard.windowSec=<秒>`（默认 120；0=不自动卸下），到点自动
+  `System.setSecurityManager(null)`；`checkExec/checkExit` 内也判到期；已有其它 SecurityManager 时放弃安装。
+- 离线：`tools/EarlyExecGuardTest.java` 25/25（默认关闭、开关解析、我方 exec/exit 放行、模拟 mods 来源
+  被拦、日志含调用栈、幂等、卸下、自动到期、off/earlyentry=off 不安装）；`EntryLayerTest` 104、
+  `SeatGuardTest` 48、`P4TransformTest` 107、`Batch4WiringTest` 27、`SelfGuardTest` 101 均 PASS
+  （仓库内无 `SelfExemptSelfTest` 类，`SelfExempt` 相关离线覆盖由 `SelfGuardTest`/`P4TransformTest` 承担）。
+- 专用服（`build/timing-verify/runs/guard-on-*`，不入库）：窗口开启时 r300 场景到达 Done、`entry.selected=its`、
+  helper prestart ok、无被拦调用；pig2mod 场景 pig2 的 ITS 因 `MyLib2.checkForgeVersion()` 版本门在 clinit
+  即失败（服务端不进入其重启/退出逻辑），我方正常。
+- 客户端（`build/client-run/guard-on-*`，不入库；`-Dstar_sword.earlyguard=on`）：
+  - pig2mod + 我方（2 次）：我方 provider 先实例化装好窗口；pig2 的 `MyCheckB.f01` 两次 `exec` 被拦
+    （`blocked=exec`），**无自重启**，进程存活到监控结束；第一次运行 +74s 出现一次 C2 编译器线程 `hs_err`
+    （见下方边界），第二次无崩溃。
+  - r300 + 我方：无 `blocked` 记录，`entry.selected=its`、helper 预启动 ok、无重启/崩溃。
+  - 无对手、窗口开启：存活到监控结束，无重启/崩溃。
+- **已知边界（本轮新发现）**：pig2 场景中 pig2 在 clinit 摘掉了我方 ITS 席位，导致本轮**没有**
+  marker/`entry.selected=its`/helper 预启动，运行期走 `runtime-attach` 兜底仍成功附加；若要在席位被摘前
+  完成动作，需要把 marker/helper 预启动也前移到 `clinit`（本轮未做，留作后续）。
+- **未决异常**：第一次 pig2 客户端运行在 +74s 出现 C2 编译器线程崩溃
+  （`EXCEPTION_ACCESS_VIOLATION`，编译 `MethodHandleImpl$CountingWrapper::maybeStopCounting`）；
+  第二次 pig2、r300、基线均未复现，归因未定（宿主 JDK/环境偶发），不计入通过项。
 
 **实验 3（ITDS，若仍想走更早的纯 Java 层）**：先确认 ModLauncher boot 层如何纳入我们的 jar
 （当前 `-p` 追加未触发；可能需要放进 bootstraplauncher 的 MC-BOOTSTRAP 层/启动 classpath 的正确位置，

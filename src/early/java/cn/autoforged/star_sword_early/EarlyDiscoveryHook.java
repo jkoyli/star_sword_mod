@@ -23,6 +23,15 @@ import java.util.List;
  */
 public final class EarlyDiscoveryHook implements ITransformerDiscoveryService {
 
+    static {
+        // 实验 2：若 ITDS 通道被触发，这里是比 ITS 实例化更早的纯 Java 时机；默认关闭、失败不阻断。
+        try {
+            EarlyExecGuard.installIfEnabled();
+        } catch (Throwable t) {
+            EntryActivation.warn("early guard (itds) clinit failed: " + t);
+        }
+    }
+
     /** 写进 {@code star_sword.earlyentry} / marker 的入口标识。 */
     public static final String ENTRY = "itds";
 

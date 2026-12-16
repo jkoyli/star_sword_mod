@@ -257,4 +257,12 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **追加（2026-12-16，实验 1 完成）**：探针实测 provider 实例化序 = `ModuleLayer.nameToModule`（HashMap）values 序，
   即**模块名哈希桶序**（容量随 SERVICE 层模块数变化），不是文件名序也不是字典序。`build.gradle` earlyJar manifest 已加
   `Automatic-Module-Name: star.sword.early.a`（容量 4/8/16/32 均桶 0），jar 文件名不变；探针场（`amn2-E-P` / `E-R` /
-  `E-P-R`）与真实专用服（`amn-real-early-r300`）均验证通过，`dist/` 未动。实验 2（clinit 内通用防护）未开始。
+  `E-P-R`）与真实专用服（`amn-real-early-r300`）均验证通过，`dist/` 未动。
+- **追加（2026-12-16，实验 2 完成，默认关闭）**：新增 `EarlyExecGuard`（纯 JDK SecurityManager 窗口），仅在
+  `-Dstar_sword.earlyguard=on` 时于 `EarlyEntryService`/`EarlyDiscoveryHook` 的 `clinit` 安装，按“mods 来源且非我方 +
+  exec/exit/halt”阻断，窗口 `-Dstar_sword.earlyguard.windowSec`（默认 120s），被拦调用栈写
+  `logs/star_sword_early_guard.log`；新增离线测试 `tools/EarlyExecGuardTest.java` 25/25。实测：pig2mod 客户端
+  两次 `exec` 被拦、无自重启（但 pig2 的 clinit 摘掉了我方 ITS 席位，本轮靠 `runtime-attach` 兜底）；r300 客户端
+  `entry.selected=its`、helper ok；专用服与 `EntryLayerTest`/`SeatGuardTest`/`P4TransformTest`/`Batch4WiringTest`/
+  `SelfGuardTest`/`--self-test` 均 PASS。首次 pig2 客户端 +74s 的 C2 编译器 `hs_err` 未复现，归因未定；
+  详见 [`early-entry-order-prep.md`](early-entry-order-prep.md) §3 与 [`boot-timing.md`](boot-timing.md) §11。`dist/` 未动。

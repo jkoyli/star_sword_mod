@@ -23,6 +23,16 @@ import java.util.Set;
  */
 public final class EarlyEntryService implements ITransformationService {
 
+    static {
+        // 实验 2：实例化（clinit）是所有 ITS onLoad/initialize 与对手 clinit 之前的最早纯 Java 时机。
+        // 默认关闭（-Dstar_sword.earlyguard=on 才启用）；任何异常都不得阻断启动。
+        try {
+            EarlyExecGuard.installIfEnabled();
+        } catch (Throwable t) {
+            EntryActivation.warn("early guard clinit failed: " + t);
+        }
+    }
+
     /** ModLauncher 服务标识（日志 / 诊断用）。 */
     public static final String NAME = "star_sword_earlyentry";
 
