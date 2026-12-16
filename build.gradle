@@ -391,7 +391,7 @@ sourceSets {
 }
 def ssEarlyJar = tasks.register('earlyJar', Jar) {
     group = 'build'
-    description = 'Build star_sword_early.jar (ITS/ITDS early-entry service companion)'
+    description = 'Build star_sword_early.jar (ITS/ITDS/IWP early-entry service companion)'
     archiveFileName = 'star_sword_early.jar'
     destinationDirectory = layout.buildDirectory.dir('libs')
     dependsOn tasks.named('compileEarlyJava')
@@ -404,6 +404,8 @@ def ssEarlyJar = tasks.register('earlyJar', Jar) {
         // Configuration.modules() 决定，而该集合是 Set.of(...)，每个 JVM 随机迭代；
         // module name / HashMap 桶序不能保证我方先于对手。保留 AMN 仅用于稳定模块名与诊断，
         // 不再把它当顺序保证。实测与根因见 docs/pig2-default-restart-crash.md。
+        // IWP：客户端在 ITS provider 实例化之前由 Forge ImmediateWindowHandler 枚举，EarlyWindowHook 在此
+        // 安装 EarlyExecGuard 并触发进场（无参数确定先手）；服务端不枚举 IWP，回退 ITS 或下方 Premain。
         // Premain-Class：可作为 -javaagent 在 ModLauncher / ITS 之前安装 EarlyExecGuard。
         attributes('Implementation-Title': 'star_sword_early',
                 'Implementation-Version': project.version,

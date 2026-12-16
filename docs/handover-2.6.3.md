@@ -365,3 +365,14 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   主 jar `--self-test` 210/210。**改动只在源码/dev-dual**；v2.6.3 tag/Release（主包 `0e847f…`、early
   `eef5da…`）未动、未覆盖；要发布 premain 修复需新版本并确认是否把该参数作为默认安装说明。
   详见 [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md) §11 与 [`boot-timing.md`](boot-timing.md) §11。
+- **追加（2026-12-16 晚，IWP 客户端无参数先手；仿 echoes-of-legend）**：`star_sword_early.jar` 新增
+  `EarlyWindowHook implements ImmediateWindowProvider` 与 `META-INF/services/net.minecraftforge.fml.loading.ImmediateWindowProvider`；
+  Forge 在实例化 ITS provider 前调用 `ImmediateWindowHandler.load` 枚举 IWP，钩子的 `<clinit>` 即安装
+  EarlyExecGuard 并 `EntryActivation.activateOnce("its", null)`。实机 `build/client-run/iwp2-pig2-1/2`
+  （SERVICE 层仅 pig2+early 两模块、r300 禁用、无 `-javaagent`/`-agentpath`）：
+  `[star_sword:timing]`/guard `install.ok` 在 `Trying GL version` 之前（12:35:49.860/49.854、12:38:16.281/16.271），
+  pig2 `MyCheckB#f01` exec 被拦、`SELF-RESTART=False`、存活 +126/+127s、marker/helper `prestart=ok`。
+  客户端无参数即可确定先手；服务端不枚举 IWP，仍走 ITS/premain。IWP 只在客户端 early window 开启时生效。
+  **改动只在源码/dev-dual**（early 28,922 B `eea279ad…`、main 3,759,390 B `4e1e94c1…`），未改已发布 v2.6.3
+  tag/Release（early 仍 `eef5da…`）；要交付需新版本。详见
+  [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md) §13。

@@ -352,9 +352,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\pig2-default\tools\mc-
     harness `PASS(wrapper checks)=False`，核心启动/拦截项 PASS；
   - 后期 `ServiceTableGuard` 的反射 ServiceLoader 再次触发了 pig2 的 clinit（`MyXformService.<clinit>` →
     `f03` → `f01`），同样被 premain 的 guard 拦下（同一 pid 的 `blocked=exec` 栈）。
-- **结论**：无参数的 default 形态仍是 8 次 5 次 pig2 先（§3），无法保证；**要可靠阻止重启，必须在每次
-  JVM 启动时带 `-javaagent:<gameDir>/mods/star_sword_early.jar`**（客户端 HMCL/启动器 JVM 参数；服务端
+- **结论（当时口径）**：无参数的 default 形态仍是 8 次 5 次 pig2 先（§3），无法保证；要可靠阻止重启，当时
+  必须在每次 JVM 启动时带 `-javaagent:<gameDir>/mods/star_sword_early.jar`（客户端 HMCL/启动器 JVM 参数；服务端
   `user_jvm_args.txt`）。它只是把 guard 的安装提前到 ModLauncher 之前，不依赖对手类名/方法名。
+  后续 §13 已为**客户端**补上无参数稳定先手（IWP）；premain 仍是服务端/early window 关闭时的可靠路径。
 - **发布状态**：v2.6.3 已打 tag 并有 GitHub Release（`0e847f…` 主包 + `eef5da…` early；不含 premain）；
   本改动只在新源码/dev-dual，**不要覆盖已发布 tag/资产**；若要把可靠的 premain 路径交付用户，需要新版本
   （例如 2.6.4）并同步 dist/README/安装说明/启动参数生成引导（待用户决定）。
@@ -433,3 +434,41 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\pig2-default\tools\mc-
   在 ModLauncher 前装 guard，不依赖模块顺序。
 - 这也说明 `build.gradle`/文档里原来“AMN 桶 0 保证先手”的结论是**在 2 模块场景漏看了容量 4 的同桶碰撞**；
   保留 AMN 仅稳定模块名。
+- 后续（§13）已在**客户端**实现更早的 IWP 钩子：它不依赖第三个模块，也不依赖启动参数；本节“填充模块”
+  方案未实现，也不再是首选。
+
+## 13. 2026-12-16 晚：IWP 早钩子让客户端无参数稳定先手（仿 echoes-of-legend）
+
+- **参考对象**：`_research/07-其他模组拆解分析/echoes-of-legend/` 的 `EchoWindowProvider`（`ImmediateWindowProvider`）。
+  它稳定在 pig2 前的关键不是 ITS 排序，而是 Forge 提供了一个比 ITS 更早的枚举点——IWP。
+- **Forge 链（本机 47.4.23 `fmlloader` javap 核对）**：`ModDirTransformerDiscoverer.earlyInitialization` 调用
+  `ImmediateWindowHandler.load`；后者在 `forgeclient*` 且 early window 开启时，用
+  `ServiceLoader.load(serviceLayer, ImmediateWindowProvider.class)` 枚举 IWP。此调用发生在 ModLauncher
+  `discoverServices` 实例化任何 `ITransformationService` **之前**；IWP provider 只要被枚举/实例化，其
+  `<clinit>` 就执行。默认配置要到 `fmlearlywindow`（父层）才匹配，而 SERVICE 层的 IWP provider 先被遍历，
+  因此不要求我们成为唯一/匹配的窗口 provider。
+- **实现**：`src/early/java/cn/autoforged/star_sword_early/EarlyWindowHook.java` 实现
+  `ImmediateWindowProvider`（`name()="star_sword_early"`，永不被选中，所有窗口方法无操作）；其 `<clinit>`/构造器调用
+  `EarlyExecGuard.installIfEnabled()`，再调用 `EntryActivation.activateOnce("its", null)`，使 guard、marker、
+  `star_sword.earlyentry` 属性、T-1 helper 预启动都在 ITS provider 实例化之前开始。服务声明文件：
+  `early-resources/META-INF/services/net.minecraftforge.fml.loading.ImmediateWindowProvider`。
+  `EarlyEntryService` 的 clinit 仍保留且幂等（服务端/early window 关闭时兜底）；premain 也保留为可选。
+- **真机验证（`build/client-run/iwp2-pig2-1`、`iwp2-pig2-2`，不入库；当前 dev-dual：early 28,922 B
+  sha256 `eea279ad…`、main 3,759,390 B sha256 `4e1e94c1…`）**：
+  - 场景：mods 仅 pig2 + early + main（SERVICE 层模块 = pig2、early 共 2 个；r300 已 `.disabled`），
+    **无 `-javaagent`/`-agentpath`**；
+  - `[star_sword:timing]` 在 `Loading ImmediateWindowProvider fmlearlywindow` 之后、**`Trying GL version 4.6`
+    之前**输出（12:35:49.860 / 12:38:16.281）；guard `install.ok` 同一时刻（12:35:49.854 / 12:38:16.271）；
+  - pig2 `MyCheckB#f01` 的 exec 被拦（12:35:54.366 起多次）；`SELF-RESTART=False`；存活 +126s / +127s；
+  - marker/helper `entry.prestart=ok`（tookMs=4018 / 4182），`in-world=False`（未传 QuickPlay）。
+  - 另两轮仅装 guard 的 IWP 变体（`iwp-pig2-2/3`，同样 2 模块无参数）：guard `install.ok` 分别为 12:28:07.031、
+    12:33:03.330，早于 ITS timing 12:28:14.420、12:33:04.050；pig2 exec 均被拦、无重启。
+- **边界/观察**：
+  - IWP 只在客户端 `forgeclient*` 且 early window 未禁用时执行；专用服务端不枚举 IWP，仍走 ITS clinit
+    （best-effort）或 premain。`star_sword_early.jar` 仍带 `Premain-Class`。
+  - 少数 pig2 运行中 T-1 helper 预启动线程未完成（如 `iwp-pig2-2`、早先 `premain-pig2-1`，entry 只有
+    `prestart=pending`）；这与 IWP 的 guard 安装无关（guard 已 `install.ok`），疑似 pig2 的
+    `MyLib2.stopBadThreads()`（每 100ms；`MyLib2.java:315-370` 按线程栈判定并 suspend 第三方线程）挂起了
+    `ss-early-prestart` 线程；最终 IWP+activation 两轮 prestart=ok。该 prestart 线程竞态是独立遗留问题，
+    运行期 agent attach 兜底仍在；不要把它误读成 guard 未先手。
+  - 发布状态：当前 v2.6.3 tag/Release 未包含 IWP（early 仍为 25,849 B `eef5da…`），需要新版本发布。

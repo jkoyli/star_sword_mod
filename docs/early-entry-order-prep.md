@@ -183,8 +183,20 @@
 **实验 4（启动参数路线；2026-12-16 晚已实现为可选）**：`star_sword_early.jar` 加 `Premain-Class`，
 `-javaagent:<gameDir>/mods/star_sword_early.jar` 在 ModLauncher 前安装 EarlyExecGuard；实测
 `premain-pig2-1/2` 两次 guard 均在进程启动安装、pig2 的 exec 被拦、无重启、marker/prestart ok
-（见 `docs/pig2-default-restart-crash.md` §11）。无参数默认仍受 provider 随机顺序影响（8 次 5 次 pig2 先）；
-要可靠必须使用启动参数；是否把该参数作为下一版默认发布形态待用户决定。
+（见 `docs/pig2-default-restart-crash.md` §11）。当时无参数默认仍受 provider 随机顺序影响（8 次 5 次 pig2 先）；
+客户端后来已由实验 5 的无参数 IWP 路径解决；服务端仍建议使用启动参数。
+
+**实验 5（IWP 早钩子；2026-12-16 晚已实现并真机验证，参考 echoes-of-legend）**：不是 ITS 排序，而是
+`ImmediateWindowProvider`。Forge 的 `ModDirTransformerDiscoverer.earlyInitialization` 在实例化任何 ITS provider
+之前调用 `ImmediateWindowHandler.load`，用 `ServiceLoader.load(serviceLayer, ImmediateWindowProvider.class)`
+枚举 IWP；provider 被实例化时 `<clinit>` 就能在 ITS 之前执行。`star_sword_early.jar` 新增
+`EarlyWindowHook`（`name()="star_sword_early"`，永不被选中）+ 服务文件
+`META-INF/services/net.minecraftforge.fml.loading.ImmediateWindowProvider`；其 clinit 安装 EarlyExecGuard 并调用
+`EntryActivation.activateOnce("its", null)`。两次 `build/client-run/iwp2-pig2-1/2`（SERVICE 层仅 pig2+early
+2 个模块、r300 已禁用、无 javaagent）均在 `Trying GL version` 前出现 guard `install.ok` 与
+`[star_sword:timing]`，pig2 exec 被拦、无重启、marker/prestart ok。客户端默认路径由此获得确定先手；服务端不枚举 IWP，
+仍走 ITS/premain。详见 `docs/pig2-default-restart-crash.md` §13。当前源 `<clinit>` 文本中的
+“最早执行点”以本条（IWP）为准。
 
 ## 4. 改动/验收注意事项
 

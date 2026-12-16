@@ -155,7 +155,19 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
   已有 SecurityManager 记 `install.skip reason=existing-security-manager`。实测（当前 dev-dual 两包 + pig2，
   两次）：`premain-pig2-1/2` guard 在进程启动即 `install.ok`（11:36:13.906 / 11:38:39.366），早于
   marker（11:36:23.753 / 11:38:43.269）；pig2 `MyCheckB#f01` 的 exec 被拦、无重启、存活到 +126/127s、
-  marker/prestart ok。**无参数默认仍是随机顺序（8 次 5 次 pig2 先）；要可靠必须先手参数。**- **早进场前移（实验 2 后续，2026-12-16）**：`EarlyEntryService` 的 `clinit` 在装 guard 后还会调用
+  marker/prestart ok。当时无参数默认仍是随机顺序（8 次 5 次 pig2 先）；客户端后来已由下方 IWP 钩子解决（服务端仍建议 premain）。
+- **IWP 早钩子（2026-12-16 晚；客户端无参数确定先手，仿 echoes-of-legend）**：`star_sword_early.jar` 增加
+  `META-INF/services/net.minecraftforge.fml.loading.ImmediateWindowProvider` → `EarlyWindowHook`。Forge 的
+  `ModDirTransformerDiscoverer.earlyInitialization` 会在实例化 ITS provider **之前**调用
+  `ImmediateWindowHandler.load` 枚举 IWP；`EarlyWindowHook.<clinit>` 安装 `EarlyExecGuard` 并调用
+  `EntryActivation.activateOnce("its", null)`。两次
+  `build/client-run/iwp2-pig2-1/2`（SERVICE 层仅 2 个模块：pig2 + early；r300 已禁用；无 `-javaagent`/`-agentpath`）
+  实测 `[star_sword:timing]` 与 `install.ok` 都出现在 `Loading ImmediateWindowProvider fmlearlywindow` 之后、
+  `Trying GL version` 之前（12:35:49.860/49.854、12:38:16.281/16.271），pig2 `MyCheckB#f01` exec 被拦、
+  `SELF-RESTART=False`、存活 +126/+127s、marker/helper `prestart=ok`。服务端不枚举 IWP，仍走 ITS/premain；
+  IWP 只在客户端 early window 开启时生效。详情见
+  [`pig2-default-restart-crash.md`](pig2-default-restart-crash.md) §13。
+- **早进场前移（实验 2 后续，2026-12-16）**：`EarlyEntryService` 的 `clinit` 在装 guard 后还会调用
   `EntryActivation.activateOnce`（`src/early` / `src/main` 两份实现同步；`initialize` 仅在未进场时兜底），
   因此 marker、`star_sword.earlyentry`/`order.premain` 属性与 `EntryEarlyAttach` 的 T-1 helper 预启动都在
   **provider 实例化阶段**完成，不再依赖 `onLoad/initialize`；`activateOnce` 幂等（已进场则静默跳过，
