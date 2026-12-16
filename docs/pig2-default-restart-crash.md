@@ -384,11 +384,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\pig2-default\tools\mc-
    先桶号（`spread(name.hashCode()) & (tableCapacity-1)`）升序，同桶按插入序。
 5. `resolvedModules = cf.modules().toArray(...)`；`Configuration.modules = Set.of(moduleArray)`
    （`java.base/java/lang/module/Configuration.java:140-156`），`moduleArray` 按 `resolver.finish(this).keySet()`
-   顺序；`Resolver.makeGraph` 是 `HashMap<ResolvedModule,Set<...>>`（`Resolver.java:499-506`）；
-   `ResolvedModule.hashCode() = cf.hashCode() ^ mref.hashCode()`（`ResolvedModule.java:118-119`，`cf`/`mref`
-   为标识哈希），所以 `Set12`（2 个模块时）虽保持数组顺序，数组顺序本身就随 JVM 变。≥3 个模块时 `Set.of` 走
-   `ImmutableCollections.SetN`，迭代序还叠加每 JVM 的 `SALT32L`/`REVERSE`（`ImmutableCollections.java:66-87`，
-   `SALT` 由 `System.nanoTime()` 派生）。
+   顺序（`Resolver.makeGraph` 是 `HashMap<ResolvedModule,Set<...>>`，`ResolvedModule.hashCode() = cf.hashCode() ^ mref.hashCode()`，
+   `Configuration`/`ModuleReference` 为标识哈希，见 `Resolver.java:499-506`、`ResolvedModule.java:118-119`）。
+   更直接的是 `Set.of`：
+   - 2 个模块 → `ImmutableCollections.Set12`；其 `iterator()` 用全局 `REVERSE` 翻转 `e0/e1`
+     （`ImmutableCollections.java:819-841`），`REVERSE` 由 `SALT32L` 最低位决定、`SALT32L` 由
+     `System.nanoTime()` 派生（`:66-87`）→ 即使 2 个模块，`cf.modules()` 顺序也随 JVM 翻转；
+   - ≥3 个模块 → `ImmutableCollections.SetN`，按 `SALT32L` 散列/反转决定迭代序（`:899-990`）。
 6. 即：`ServiceLoader` 顺序 = `nameToModule`（HashMap）桶序 = 模块名 hash 桶 + 同桶插入序（插入序 = 随机
    `cf.modules()` 数组序）。**所有随机性在 JDK 模块层，不在游戏源码。**
 
@@ -411,8 +413,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\pig2-default\tools\mc-
 
 构造一个只含 2 个模块的 `ModuleLayer`（`pig2mod-1.20.1-2.8.3.jar`、`star_sword_early.jar`，分别提供
 `java.util.spi.ToolProvider`），`ServiceLoader.load(layer, ToolProvider.class)` 观察 provider 顺序：
-- **2 个模块**：8 次独立 JVM 中 `cf.modules()` 顺序在 `[pig2mod, star.sword.early.a]` 与反向之间变化，provider
-  顺序每次都与 `cf.modules()` 顺序一致（`p.P` 先或 `e.E` 先）；与“2 元素 Set12 保持数组序 + 插入序”的解释一致。
+- **2 个模块**：8 次独立 JVM 中 `cf.modules()` 顺序在 `[pig2mod, star.sword.early.a]` 与反向之间变化（`Set12` 的
+  `REVERSE` 每 JVM 翻转），provider 顺序每次都与 `cf.modules()` 顺序一致（`p.P` 先或 `e.E` 先）；容量 4 下两名同桶，
+  HashMap 迭代退化为插入序。
 - **加第 3 个模块**（`zzz_dummy.jar`，模块 `zzz.dummy`）：8 次独立 JVM 中 `cf.modules()` 仍随机，但 provider
   顺序 8/8 都是 `e.E` → `p.P` → `d.D`（桶 0、4、…），与源码推导一致。
 
