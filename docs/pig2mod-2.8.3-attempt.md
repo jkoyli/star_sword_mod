@@ -276,7 +276,7 @@ ModLauncher/ITS 实例化）装一个**通用启动窗口防火墙**：在 ITS �
   `clinit-pig2-1` / `threeway-pig2-r300-1`）。没有 blueprint 就无从 readd。
 - 即使能在事后把条目补回 `serviceLookup`，ModLauncher 也不会重跑 `onLoad/initialize/transformers`；我们
   ITS 的 `transformers()` 本来就是空的，所以补回只恢复表内存在，不能恢复早进场。早进场已由
-  `EarlyEntryService.clinit`（`activateOnce`，见 §5/§6）保证，不再依赖席位。
+  `EarlyEntryService.clinit`（`activateOnce`，见 [`boot-timing.md`](boot-timing.md) §11）保证，不再依赖席位。
 - 结论：**席位保护代码本身可用（对“启动时已捕获、之后被摘”的场景），但对 pig2 这次“在捕获前就摘掉”的场景
   不可用**；要让它可用必须把捕获前移到 pig2 `onLoad` 之前（并接受 ModLauncher 不会重跑阶段），当前不建议
   依赖它；`strip-foreign` 默认关闭且需显式 targets，不要硬编码对手去开。
