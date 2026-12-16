@@ -358,3 +358,75 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\pig2-default\tools\mc-
 - **发布状态**：v2.6.3 已打 tag 并有 GitHub Release（`0e847f…` 主包 + `eef5da…` early；不含 premain）；
   本改动只在新源码/dev-dual，**不要覆盖已发布 tag/资产**；若要把可靠的 premain 路径交付用户，需要新版本
   （例如 2.6.4）并同步 dist/README/安装说明/启动参数生成引导（待用户决定）。
+## 12. 顺序的精确决定链（JDK 17 源码 + 最小复现，2026-12-16 晚）
+
+> 目的：回答“到底是什么决定 provider 实例化先后”。结论：**不是** Forge/Minecraft、jar 文件名或
+> `Automatic-Module-Name` 排序；是 JDK 17 模块层 `ServicesCatalog` 的顺序，实际由
+> `ModuleLayer.nameToModule`（`HashMap<String,Module>`）的桶序决定；在**只有 2 个 SERVICE 层模块**时，
+> 我方与 pig2 的模块名在容量 4 的 HashMap 里**同桶（bucket 0）**，于是退化成插入序，而插入序来自
+> `Configuration.modules()`/`Resolver.finish` 的随机 HashMap 迭代序 → 每次 JVM 随机。
+
+### 12.1 源码链（JDK 17.0.11+9，`lib/src.zip`）
+
+1. ModLauncher：`TransformationServicesHandler.discoverServices` 用
+   `ServiceLoader.load(serviceLayer, ITransformationService.class)` + `ServiceLoaderUtils.streamServiceLoader(...)`
+   （`build/timing-verify/modlauncher-decompiled/.../TransformationServicesHandler.java:124`）。`ServiceLoader.stream()`
+   按 provider 迭代顺序 `get()`；`Loading service ...` 日志在 `TransformationServiceDecorator.onLoad`（不是实例化序），
+   `Found transformer services : [...]` 是 `serviceLookup`（HashMap）的 keySet 序，也不是实例化序。
+2. JDK `ServiceLoader`：`LayerLookupIterator.providers(layer)` = `ServicesCatalog.findServices(serviceName)`
+   （`java.base/java/util/ServiceLoader.java:929-931`）；先 SERVICE 层、再逐父层（`:943-951`）。`ServiceLoader.java` 行号按本机 JDK 17.0.11 src.zip。
+3. `ModuleLayer.getServicesCatalog()` 惰性建 catalog，按 `nameToModule.values()` 顺序 `register(m)`
+   （`java.base/java/lang/ModuleLayer.java:935-947`）；`ServicesCatalog` 每个服务是 `CopyOnWriteArrayList`
+   （`java.base/jdk/internal/module/ServicesCatalog.java:99-112`），`findServices` 返回该列表；所以 provider 顺序
+   = `nameToModule` 的迭代顺序。
+4. `nameToModule` 是 `Module.defineModules` 里 `new HashMap<>(cap)`，`cap=(int)(numModules/0.75f+1.0f)`，
+   然后按 `resolvedModules` 数组顺序 `put`（`java.base/java/lang/Module.java:1133-1143,1185`）。HashMap 迭代：
+   先桶号（`spread(name.hashCode()) & (tableCapacity-1)`）升序，同桶按插入序。
+5. `resolvedModules = cf.modules().toArray(...)`；`Configuration.modules = Set.of(moduleArray)`
+   （`java.base/java/lang/module/Configuration.java:140-156`），`moduleArray` 按 `resolver.finish(this).keySet()`
+   顺序；`Resolver.makeGraph` 是 `HashMap<ResolvedModule,Set<...>>`（`Resolver.java:499-506`）；
+   `ResolvedModule.hashCode() = cf.hashCode() ^ mref.hashCode()`（`ResolvedModule.java:118-119`，`cf`/`mref`
+   为标识哈希），所以 `Set12`（2 个模块时）虽保持数组顺序，数组顺序本身就随 JVM 变。≥3 个模块时 `Set.of` 走
+   `ImmutableCollections.SetN`，迭代序还叠加每 JVM 的 `SALT32L`/`REVERSE`（`ImmutableCollections.java:66-87`，
+   `SALT` 由 `System.nanoTime()` 派生）。
+6. 即：`ServiceLoader` 顺序 = `nameToModule`（HashMap）桶序 = 模块名 hash 桶 + 同桶插入序（插入序 = 随机
+   `cf.modules()` 数组序）。**所有随机性在 JDK 模块层，不在游戏源码。**
+
+### 12.2 关键数值（本机 JDK 计算，`String.hashCode()` 后 `h^(h>>>16)`）
+
+| 模块名 | spread 桶@4 | @8 | @16 | @32 | @64 | @128 | @256 | @512 | @1024 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `star.sword.early.a`（我们的 early） | **0** | 0 | 0 | 0 | 32 | 32 | 160 | 416 | 928 |
+| `pig2mod`（pig2mod-1.20.1-2.8.3.jar 自动模块） | **0** | 4 | 4 | 20 | 52 | 52 | 180 | 436 | 436 |
+
+- 现场父 debug 的 `Found additional transformation services` 只有两个路径：`pig2mod-1.20.1-2.8.3.jar` 与
+  `star_sword_early.jar`。SERVICE 层 `numModules=2` → `Module.defineModules` 的 `nameToModule` HashMap 容量 4
+  → 两个名字**都在 bucket 0** → 同桶插入序随机 → 8 次 5 次 pig2 先、3 次 guard 先。
+- 之前 3 模块探针（`aaa_probe.jar`/`!zzz_probe.jar`/early 等）为何看起来“桶序稳定”：模块数 ≥3 时容量 ≥8，
+  名字落在不同桶，桶序压过插入序（并且探针的 `cf.modules()` 序在容量 8 时不再影响这两者的相对序）。
+- 只要 SERVICE 层有 ≥3 个模块（容量 8..512），我们的模块名桶号 0 就稳定小于 pig2 的桶号 4/4/20/52/52/180/436
+  → 我方 provider 在 pig2 前实例化；容量 ≥1024（≥768 个 SERVICE 层模块）时反过来，实际不常见。
+
+### 12.3 最小复现（JDK 17，本机 `build/ordertest2/`，不入库）
+
+构造一个只含 2 个模块的 `ModuleLayer`（`pig2mod-1.20.1-2.8.3.jar`、`star_sword_early.jar`，分别提供
+`java.util.spi.ToolProvider`），`ServiceLoader.load(layer, ToolProvider.class)` 观察 provider 顺序：
+- **2 个模块**：8 次独立 JVM 中 `cf.modules()` 顺序在 `[pig2mod, star.sword.early.a]` 与反向之间变化，provider
+  顺序每次都与 `cf.modules()` 顺序一致（`p.P` 先或 `e.E` 先）；与“2 元素 Set12 保持数组序 + 插入序”的解释一致。
+- **加第 3 个模块**（`zzz_dummy.jar`，模块 `zzz.dummy`）：8 次独立 JVM 中 `cf.modules()` 仍随机，但 provider
+  顺序 8/8 都是 `e.E` → `p.P` → `d.D`（桶 0、4、…），与源码推导一致。
+
+### 12.4 推论（可选方案，尚未做真机验证）
+
+- **只放两个 jar、无参数时改模块名无用**：容量 4 时 pig2 已占 bucket 0（最小桶），任何新名字要么同桶
+  （仍靠随机插入序）、要么落 1..3（排在 pig2 后）。无法靠 `Automatic-Module-Name` 保证先手。
+- **可能让“默认无参数”确定化的一条路**：在 `mods/` 里再提供一个**独立、无害的第三模块**（jar 含
+  `ITransformationService` / `IModLocator` / `IDependencyLocator` / `ImmediateWindowProvider` 服务之一，
+  使用唯一包名/模块名），使 SERVICE 层模块数从 2 变 ≥3 → HashMap 容量 8 → 我们的模块桶 0 稳定先于 pig2 桶 4。
+  - 这是利用 JDK 内部 HashMap 容量/桶碰撞的“填充模块”技巧，脆弱：依赖模块数/容量/模块名 hash/JDK 版本；
+    其他模组服务 jar 会改变容量（8..512 内仍对我方有利，≥1024 可能反转）；stub 不能与现有模块同包。
+  - 可在发行中随附第三个 jar（或由主包的 companion deployer 下一轮部署）；本轮**未实现、未做真机验证**。
+- **稳健方案仍是启动参数 premain**（§11，已实现并两次真机验证）：`-javaagent:<gameDir>/mods/star_sword_early.jar`
+  在 ModLauncher 前装 guard，不依赖模块顺序。
+- 这也说明 `build.gradle`/文档里原来“AMN 桶 0 保证先手”的结论是**在 2 模块场景漏看了容量 4 的同桶碰撞**；
+  保留 AMN 仅稳定模块名。
