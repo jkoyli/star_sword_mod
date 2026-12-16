@@ -1,8 +1,8 @@
 # star_sword 分发产物记录（gradlew distJar 生成，勿手改）
 version      = 2.6.3
 jar          = dist/star_sword_mod-2.6.3.JAR
-jarBytes     = 3641037
-jarSha256    = 98c48ca53ab4d3bb2c4cac5c741f4744538fbfaa253c4d732f809cf056b6f6aa
+jarBytes     = 3756744
+jarSha256    = 0e847fb6add2dad67081c00cef5f14d76a08c81a0b4a03040326eaaa9ed5bd67
 nativeEntry  = starsword/native/win-x64/starsword_jvmti.dll
-nativeSha256 = 3e04d83c9b7bc20b3832a1977adf4502cf57bb608a5a24d5a0d2f25e1d7879e9
-builtAt      = 2026-12-15 01:46:01
+nativeSha256 = 69964dad977c2b82fccec8e0cfe189be798824066fef6cef93c7467df6776130
+builtAt      = 2026-12-16 11:19:11

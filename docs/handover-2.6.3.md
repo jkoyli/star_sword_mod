@@ -15,10 +15,10 @@
 | 项 | 值 |
 | --- | --- |
 | 版本 | `2.6.3`（`gradle.properties`） |
-| 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,641,037 B（2026-12-15 01:46 原地重打，含 F1/F5 native hook、身份守卫/selfheal、编辑器修复） |
-| SHA-256 | `98c48ca53ab4d3bb2c4cac5c741f4744538fbfaa253c4d732f809cf056b6f6aa` |
-| 内嵌 DLL | 481,431 B · `3e04d83c9b7bc20b3832a1977adf4502cf57bb608a5a24d5a0d2f25e1d7879e9`（`build-260`，含 F1/F5 native hook） |
-| 构建 | 真 `reobfJar`；`--self-test` 211/211；`PolicyEditorTest` 236/236；native selfcheck 648 项 |
+| 发布包 | `dist/star_sword_mod-2.6.3.JAR` 3,756,744 B（2026-12-16 11:19 原地重打；含早进场 AMN/clinit、EarlyExecGuard 默认开启、TLS 修复 native、F1/F5 等） |
+| SHA-256 | `0e847fb6add2dad67081c00cef5f14d76a08c81a0b4a03040326eaaa9ed5bd67` |
+| 内嵌 DLL | 491,799 B · `69964dad977c2b82fccec8e0cfe189be798824066fef6cef93c7467df6776130`（`build-timing`：TLS 修复 + F1/F5 native hook） |
+| 构建 | 真 `reobfJar`；`--self-test` 210/210；`PolicyEditorTest` 236/236；native selfcheck 648 项 |
 | tag | **未创建、未推送**（`v*` 会触发 GitHub Release，需人工确认） |
 
 近期提交：
@@ -151,6 +151,11 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
   3,641,037 B / sha256 `98c48ca53ab4d3bb2c4cac5c741f4744538fbfaa253c4d732f809cf056b6f6aa`；
   内嵌 DLL 481,431 B / sha256 `3e04d83c9b7bc20b3832a1977adf4502cf57bb608a5a24d5a0d2f25e1d7879e9`（`build-260`）；
   `--self-test` 211/211。
+- **打包（2026-12-16 11:19 再次原地重打，同一版本、未打 tag）**：3,756,744 B / sha256
+  `0e847fb6add2dad67081c00cef5f14d76a08c81a0b4a03040326eaaa9ed5bd67`；内嵌 DLL 491,799 B /
+  `69964dad977c2b82fccec8e0cfe189be798824066fef6cef93c7467df6776130`（`build-timing`，含 TLS 修复）；
+  内嵌 early companion 25,849 B / `eef5da84447239e16fe1746f6c4cc87df6cfbbb7155920ea213792657321b541`
+  （`Automatic-Module-Name: star.sword.early.a`）；`--self-test` 210/210。
 - **边界/未做**：不真机、不改版本号、不打 tag；F2/F4/F6/F7 未动；不承诺 MPatch/JCplrMsg 或任意改类执行已被根治。
 ## 12. 2026-12-15 批次 2（声明→state→组件）
 
