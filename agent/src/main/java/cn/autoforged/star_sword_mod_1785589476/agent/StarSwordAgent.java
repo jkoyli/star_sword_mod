@@ -261,9 +261,12 @@ public final class StarSwordAgent {
         try {
             warnLegacyAttachGuardAllow(options);
             attachGuardTrust(trust);
-            AttachGuard.Mode requested = AttachGuard.parseMode(options.getOrDefault(
-                    "attachguard", System.getProperty(AttachGuard.PROP_MODE, "block")));
+            String optionMode = options == null ? null : options.get("attachguard");
+            String modeSource = AttachGuard.configuredSource(optionMode);
+            AttachGuard.Mode requested = AttachGuard.resolveConfiguredMode(optionMode);
             System.setProperty(AttachGuard.PROP_MODE, AttachGuard.modeName(requested));
+            AgentLog.infoAlways("attachguard.mode source=" + modeSource
+                    + " value=" + AttachGuard.modeName(requested));
 
             // 1) 凭据：reclaim 环境不重新生成 key；但**总是**把 key 落到文件，native 用
             //    sskeyfile= 读它（否则 block 档第一条自己人的 attach 就会被误伤）。

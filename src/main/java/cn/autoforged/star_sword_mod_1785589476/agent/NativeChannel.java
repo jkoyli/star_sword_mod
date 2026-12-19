@@ -636,6 +636,52 @@ public final class NativeChannel {
         StringBuilder sb = new StringBuilder();
         Path logDir = gameDir != null ? gameDir.resolve("logs") : Path.of("logs");
         sb.append("log=").append(logDir.resolve(NATIVE_LOG_NAME).toAbsolutePath());
+        // policy 的 attachguard 接线（运行期 fallback 通道也必须与启动期/编辑器一致）：
+        // 读实际生效 policy.json（mods/config 兼容 override 优先）；缺失/损坏一律回落 block。
+        Path game = gameDir == null
+                ? cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore.resolveGameDir()
+                : gameDir.toAbsolutePath().normalize();
+        Path configDir = game.resolve("config").resolve("star_sword");
+        Path policyFile = configDir.resolve("policy.json");
+        try {
+            String dirOverride = System.getProperty(
+                    cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore.DIR_PROPERTY);
+            if (dirOverride != null && !dirOverride.isBlank()) {
+                policyFile = Path.of(dirOverride.trim()).toAbsolutePath().normalize()
+                        .resolve("policy.json");
+            } else {
+                Path modsPolicy = cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore
+                        .policyFileInModsDir(cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore
+                                .modsDir(game));
+                if (Files.isRegularFile(modsPolicy)) {
+                    policyFile = modsPolicy;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // 路径解析失败保留 gameDir/config/star_sword/policy.json，下面按缺失回落 block
+        }
+        String attachguard = "block";
+        String attachguardSource = "default";
+        try {
+            cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore store =
+                    new cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore(
+                            configDir, policyFile);
+            cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore.LoadResult loaded =
+                    store.load();
+            String value = loaded.resolved() == null ? ""
+                    : loaded.resolved().value("attachguard");
+            if ("off".equals(value) || "audit".equals(value) || "log".equals(value)
+                    || "block".equals(value)) {
+                attachguard = value;
+                if (!loaded.invalid() && !loaded.missing() && loaded.sourceExists()) {
+                    attachguardSource = "policy";
+                }
+            }
+        } catch (Throwable ignored) {
+            // 任何失败都按默认 block 处理（绝不把 policy 失败当 off）
+        }
+        sb.append(",attachguard=").append(attachguard);
+        sb.append(",attachguardsource=").append(attachguardSource);
         if (extra != null && !extra.isBlank()) {
             sb.append(',').append(extra.trim());
         }

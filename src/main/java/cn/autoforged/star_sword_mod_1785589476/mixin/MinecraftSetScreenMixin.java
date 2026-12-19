@@ -2,7 +2,6 @@ package cn.autoforged.star_sword_mod_1785589476.mixin;
 
 import cn.autoforged.star_sword_mod_1785589476.client.FakeDeathScreenGuard;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.Screen;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -32,7 +31,7 @@ public abstract class MinecraftSetScreenMixin {
             ci.cancel();
             return;
         }
-        if (!(screen instanceof DeathScreen)) {
+        if (!FakeDeathScreenGuard.looksLikeDeathScreen(screen)) {
             return;
         }
         try {

@@ -69,7 +69,7 @@ public final class SelfExempt {
             java.util.Collections.synchronizedSet(new LinkedHashSet<>());
     /** 信任条目（W3）：路径 + SHA。 */
     private static volatile String trustPath = "config/star_sword/trust.jsonl";
-    private static volatile long trustStamp = Long.MIN_VALUE;
+    private static volatile String trustStamp = null;
     private static volatile Set<String> trustShas = Set.of();
     private static volatile Set<String> trustPaths = Set.of();
 
@@ -112,7 +112,7 @@ public final class SelfExempt {
     /** 信任文件位置（W3）；默认 {@code config/star_sword/trust.jsonl}。 */
     public static void setTrustPath(Path path) {
         trustPath = path == null ? "" : path.toString();
-        trustStamp = Long.MIN_VALUE;
+        trustStamp = null;
     }
 
     // ===================== E1–E7 判据 =====================
@@ -360,7 +360,12 @@ public final class SelfExempt {
         return count;
     }
 
-    /** 按当前 mtime 热加载 trust.jsonl；坏行跳过，不影响其它条目。 */
+    /**
+     * 按当前 mtime（纳秒）+ 文件大小热加载 trust.jsonl；坏行跳过，不影响其它条目。
+     *
+     * <p>用纳秒/大小而不是毫秒：编辑器“取消黑名单/加入黑名单”可能在同一毫秒内连续改写
+     * 文件（原子替换），毫秒级 mtime 会把第二次变更当成未变化而漏读。
+     */
     public static void reloadTrust() {
         String path = trustPath;
         if (path == null || path.isBlank()) {
@@ -369,17 +374,24 @@ public final class SelfExempt {
             return;
         }
         Path file = Paths.get(path);
-        long stamp;
+        String stamp;
         try {
-            stamp = Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : -1L;
+            if (Files.isRegularFile(file)) {
+                long mtimeNanos = Files.getLastModifiedTime(file)
+                        .to(java.util.concurrent.TimeUnit.NANOSECONDS);
+                long size = Files.size(file);
+                stamp = mtimeNanos + ":" + size;
+            } else {
+                stamp = "-1";
+            }
         } catch (IOException error) {
-            stamp = -2L;
+            stamp = "-2";
         }
-        if (stamp == trustStamp) {
+        if (stamp.equals(trustStamp)) {
             return;
         }
         trustStamp = stamp;
-        if (stamp < 0) {
+        if (stamp.startsWith("-")) {
             trustShas = Set.of();
             trustPaths = Set.of();
             return;
@@ -415,7 +427,7 @@ public final class SelfExempt {
         SELF_PATHS.clear();
         SELF_SHA.clear();
         trustPath = "config/star_sword/trust.jsonl";
-        trustStamp = Long.MIN_VALUE;
+        trustStamp = null;
         trustShas = Set.of();
         trustPaths = Set.of();
     }
@@ -428,7 +440,7 @@ public final class SelfExempt {
         Set<String> copy = new LinkedHashSet<>(trustShas);
         copy.add(sha.toLowerCase(Locale.ROOT));
         trustShas = Set.copyOf(copy);
-        trustStamp = Long.MAX_VALUE;
+        trustStamp = "injected";
     }
 
     // ===================== 工具 =====================

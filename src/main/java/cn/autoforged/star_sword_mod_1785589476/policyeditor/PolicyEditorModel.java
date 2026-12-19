@@ -158,7 +158,14 @@ public final class PolicyEditorModel {
 
     /** {@code --check} 的纯文本表：有效值 + 来源 + 默认值 + 生效方式。 */
     public static String formatForCheck(java.nio.file.Path gameDir) {
-        PolicyFiles files = new PolicyFiles(gameDir);
+        // 与 PolicyEditorFrame / PolicyStore.defaultPolicyFile() 同序：存在
+        // <gameDir>/mods/config/star_sword/policy.json 时以它为准（游戏实际读取的兼容 override）。
+        java.nio.file.Path modsPolicy = cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore
+                .policyFileInModsDir(cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore
+                        .modsDir(gameDir));
+        PolicyFiles files = java.nio.file.Files.isRegularFile(modsPolicy)
+                ? new PolicyFiles(gameDir, modsPolicy)
+                : new PolicyFiles(gameDir);
         PolicyFiles.LoadResult loaded = files.load();
         PolicyResolver.Result resolved = loaded.resolved();
         StringBuilder out = new StringBuilder();

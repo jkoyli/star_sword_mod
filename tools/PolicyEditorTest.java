@@ -71,6 +71,10 @@ public final class PolicyEditorTest {
                 PolicyEditorFrame.THIRD_TIER_CONSEQUENCE
                         .equals(cn.autoforged.star_sword_mod_1785589476.policyeditor
                                 .ModsScanner.CONSEQUENCE_TEXT));
+        check("ModsScanner 的 early companion 文件名与 SelfExempt 一致",
+                cn.autoforged.star_sword_mod_1785589476.policyeditor.ModsScanner.SELF_EARLY_JAR
+                        .equals(cn.autoforged.star_sword_mod_1785589476.helper.selfexempt
+                                .SelfExempt.SELF_EARLY_JAR));
         check("保存失败原因是中文且不含英文异常原串", saveFailureLocalized());
         check("build.gradle 的 Main-Class 指向 PolicyEditorMain", mainClassConfigured());
         PolicySwitch attach = PolicyCatalog.get("attachguard");

@@ -41,6 +41,8 @@ public final class PolicyStore {
 
     public static final String DIR_PROPERTY = "star_sword.policy.dir";
     public static final String LOG_PROPERTY = "star_sword.policy.log";
+    /** 模组所在目录（mods）覆盖属性；与 ModsScanner / SelfExempt 复用同一个名字。 */
+    public static final String MODS_DIR_PROPERTY = "star_sword.mods.dir";
     public static final String DEFAULT_DIR = "config/star_sword";
     public static final String POLICY_FILE = "policy.json";
     public static final String STATE_FILE = "policy.state.tsv";
@@ -124,13 +126,25 @@ public final class PolicyStore {
     }
 
     private final Path configDir;
+    private final Path policyFile;
 
     public PolicyStore() {
-        this(defaultConfigDir());
+        this(defaultConfigDir(), defaultPolicyFile());
     }
 
     public PolicyStore(Path configDir) {
+        this(configDir, null);
+    }
+
+    /**
+     * @param configDir  状态/信任等文件所在目录（默认 gameDir/config/star_sword）
+     * @param policyFile 策略 JSON 的完整路径；null = configDir/policy.json
+     */
+    public PolicyStore(Path configDir, Path policyFile) {
         this.configDir = (configDir == null ? defaultConfigDir() : configDir).toAbsolutePath();
+        this.policyFile = (policyFile == null
+                ? this.configDir.resolve(POLICY_FILE)
+                : policyFile).toAbsolutePath().normalize();
     }
 
     public static Path defaultConfigDir() {
@@ -139,6 +153,50 @@ public final class PolicyStore {
             return Paths.get(override.trim());
         }
         return resolveGameDir().resolve(DEFAULT_DIR);
+    }
+
+    /**
+     * 默认策略 JSON：优先模组目录下的 {@code <mods>/config/star_sword/policy.json}
+     * （存在时；模组与策略编辑器都从这里读/写），否则保留旧的
+     * {@code <gameDir>/config/star_sword/policy.json}。
+     *
+     * <p>{@code -Dstar_sword.policy.dir} 是显式覆盖：此时仍以该目录下的 policy.json 为准。
+     */
+    public static Path defaultPolicyFile() {
+        String override = System.getProperty(DIR_PROPERTY);
+        if (override != null && !override.isBlank()) {
+            return defaultConfigDir().resolve(POLICY_FILE);
+        }
+        Path modsPolicy = modsPolicyFile(resolveGameDir());
+        if (Files.isRegularFile(modsPolicy)) {
+            return modsPolicy;
+        }
+        return defaultConfigDir().resolve(POLICY_FILE);
+    }
+
+    /** 模组目录（mods）；可用 {@code -Dstar_sword.mods.dir} 覆盖，默认 {@code <gameDir>/mods}。 */
+    public static Path modsDir(Path gameDir) {
+        String override = System.getProperty(MODS_DIR_PROPERTY);
+        if (override != null && !override.isBlank()) {
+            return Paths.get(override.trim()).toAbsolutePath().normalize();
+        }
+        Path game = (gameDir == null ? resolveGameDir() : gameDir).toAbsolutePath().normalize();
+        return game.resolve("mods").normalize();
+    }
+
+    /** 当前运行环境的模组目录。 */
+    public static Path modsDir() {
+        return modsDir(resolveGameDir());
+    }
+
+    /** 任意“mods 目录”下的约定策略文件：{@code <mods>/config/star_sword/policy.json}。 */
+    public static Path policyFileInModsDir(Path modsDir) {
+        return modsDir.toAbsolutePath().normalize().resolve(DEFAULT_DIR).resolve(POLICY_FILE);
+    }
+
+    /** {@code <gameDir>/mods/config/star_sword/policy.json}。 */
+    public static Path modsPolicyFile(Path gameDir) {
+        return policyFileInModsDir(modsDir(gameDir));
     }
 
     /**
@@ -246,7 +304,7 @@ public final class PolicyStore {
     }
 
     public Path policyFile() {
-        return configDir.resolve(POLICY_FILE);
+        return policyFile;
     }
 
     public Path stateFile() {

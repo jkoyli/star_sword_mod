@@ -27,7 +27,7 @@ public final class NativeDeathScreenBridge {
         try {
             LocalPlayer player = mc == null ? null : mc.player;
             if (player != null) {
-                value = FakeDeathScreenGuard.authorityHealth(player);
+                value = FakeDeathScreenGuard.effectiveAuthority(player);
             }
         } catch (Throwable ignored) {
             value = Float.NaN;

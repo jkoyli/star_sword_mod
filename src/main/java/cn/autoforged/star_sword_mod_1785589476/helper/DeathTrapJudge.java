@@ -8,7 +8,8 @@ import java.util.Set;
  *
  * <p>两条路径，满足任一条才允许动作：
  * <ol>
- *   <li><b>快速命中</b>：{@code instanceof DeathScreen}（由调用方传入），是否放行由权威血量决定；</li>
+ *   <li><b>快速命中</b>：死亡语义屏（由调用方按原版类或 {@code deathScreen.*} 标题/按钮判定），
+ *       是否放行由权威血量决定；</li>
  *   <li><b>行为判据 + 重复率</b>：屏幕最终基类为 {@code Screen}，且
  *       {@code !isPauseScreen() && !shouldCloseOnEsc() && children().isEmpty()} 至少满足 2 项，
  *       同一运行时类在 60 tick 内被 set ≥3 次，且权威血量 &gt; 0。</li>

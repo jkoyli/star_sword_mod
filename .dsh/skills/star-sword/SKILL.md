@@ -27,19 +27,19 @@ whenToUse: 在本仓库内进行代码修改、构建、调试、测试，或需
 | 包 | 职责 | 优先看 |
 | --- | --- | --- |
 | `entry/` | 最早进场、ModLauncher 服务、插件扫描、席位守卫、启动时序 | `EarlyEntryService`, `EntryActivation`, `PluginJarScanner`, `SeatGuardRuntime` |
-| `mixin/` + `mixinmon/` | 平台类注入与注入自检/错误处理 | `MinecraftSetScreenMixin`, `LivingEntityMixin`, `PlayerMixin`, `StarSwordMixinErrorHandler` |
-| `helper/` | 攻击/血量/移除/读侧/防缴械等核心实现 | `KillHelper`, `AttackHealthWriter`, `EntityRemover`, `StarSwordAttack`, `AttackReadSide`, `CtrlPlane` |
-| `hijack/` | 权威血量、死亡/复活、受保护实体 | `hijack/authority/*`, `PlayerDefense`, `ProtectedEntityWatchdog` |
+| `mixin/` + `mixinmon/` | 平台类注入与注入自检/错误处理 | `MinecraftSetScreenMixin`, `ClientPacketListenerMixin`, `LivingEntityMixin`, `PlayerMixin`, `StarSwordMixinErrorHandler` |
+| `helper/` | 攻击/血量/移除/读侧/防缴械等核心实现 | `KillHelper`, `AttackHealthWriter`, `EntityRemover`, `StarSwordAttack`, `AttackReadSide`, `SwordGuard`, `DeathTrapJudge` |
+| `hijack/` | 权威血量、死亡/复活、受保护实体 | `hijack/authority/*`, `HealthDataItemProxy`, `HealthJudgement`, `PlayerDefense`, `ProtectedEntityWatchdog` |
 | `discovery/` | 血量字段发现（差分、静态根、极性、写回） | `HealthDiffer`, `ObjectGraphWalker`, `PolarityClassifier`, `DiscoveryWriter` |
 | `sever/` | 断根：静态根 BFS + 容器手术 | `SeverEngine`, `SeverScan`, `SeverSurgery`, `IdentitySweeper` |
 | `dispatch/` | 定向处置、hollow、容器交换、native 命令桥 | `DispatchEngine`, `HollowPatcher`, `ContainerSwap`, `NativeCmdBridge` |
 | `admission/` + `pluginguard/` | 第三档准入、白名单/黑名单、限流 | `AdmissionHold`, `AdmissionWhitelist`, `PluginGuardScanner` |
 | `guard/` | P4 拦截面（事件闸门/字段/注入/JVMTI 锁/服务表/渲染/线程） | `EventGate`, `FieldWriteGuard`, `JvmtiLock`, `ServiceTableGuard`, `MixinHandlerEraser` |
 | `policy/` + `policyeditor/` | 策略总表、解析、运行期、热加载；独立 Swing 编辑器 | `PolicyCatalog`, `PolicyResolver`, `PolicyRuntime`, `PolicyEditorMain` |
-| `client/` | 客户端屏幕/HUD/热键/在场检测/状态写回 | `FakeDeathScreenGuard`, `ClientScreenBypass`, `LocalPlayerPresence`, `ClientGuardSentinel` |
-| `agent/` | 嵌入主 jar 的 Java agent 与混合通道 | `NativeChannel`, `AgentInstrumentation`, `HybridChannelPolicy` |
+| `client/` | 客户端屏幕/HUD/热键/在场检测/状态写回、本地玩家身份与死亡载荷防护 | `FakeDeathScreenGuard`, `ManagedLocalPlayer`, `LocalPlayerIdentityGuard`, `DeathPacketGuard`, `ClientScreenBypass`, `LocalPlayerPresence` |
+| `agent/` | 嵌入主 jar 的 Java agent、注入规则与混合通道 | `GuardTransformer`, `Rules`, `AgentHooks`, `MappingTable`, `NativeChannel`, `AgentInstrumentation`, `HybridChannelPolicy` |
 | `networking/`、`event/`、`item/`、`entity/`、`datagen/` | Forge 接入面 | `ModForgeEvents`, `ModBusEvents`, `StarSwordItem`, `ModItems` |
-| `selfguard/`, `watchdog/` | 自我防护/恢复；进程外看门狗启动器 | `GuardRuntime`, `SelfGuardRestorer`, `WatchdogLauncher` |
+| `selfguard/`, `watchdog/` | 身份/关键类自保护、运行期指纹、进程外看门狗启动器 | `PlayerIdentityGuard`, `ManagedServerPlayer`, `ObjectClassSwap`, `SelfGuard`, `GuardRuntime`, `SelfGuardRestorer`, `WatchdogLauncher` |
 | `util/` | 字节码来源、血量字段解析、反射、影子字段 | `HealthFieldResolver`, `ReflectionHelper`, `BytecodeSource` |
 
 其他目录：
@@ -65,6 +65,8 @@ whenToUse: 在本仓库内进行代码修改、构建、调试、测试，或需
 | 定向处置 / hollow / 容器交换 | [`docs/dispatch.md`](../../../docs/dispatch.md) |
 | 看门狗 | [`docs/watchdog.md`](../../../docs/watchdog.md) |
 | 客户端取证清单 | [`docs/client-evidence-checklist.md`](../../../docs/client-evidence-checklist.md) |
+| 玩家对象身份守卫（服务端 ManagedServerPlayer / ObjectClassSwap；客户端本地玩家见新 reference） | [`docs/player-identity-guard.md`](../../../docs/player-identity-guard.md)、[`references/guards-and-coverage.md`](references/guards-and-coverage.md) |
+| supersteve 对抗、覆盖与 P0-1/P0-2/P0-3 实施记录 | [`_research/07-其他模组拆解分析/supersteve/README.md`](../../../_research/07-其他模组拆解分析/supersteve/README.md)、[`07-覆盖与相互拦截静态分析.md`](../../../_research/07-其他模组拆解分析/supersteve/07-覆盖与相互拦截静态分析.md) |
 | 视觉/渲染与预览 | [`docs/fx-visual.md`](../../../docs/fx-visual.md) |
 | 底层实现说明（原 README 正文） | [`docs/design-notes.md`](../../../docs/design-notes.md) |
 
@@ -73,9 +75,9 @@ whenToUse: 在本仓库内进行代码修改、构建、调试、测试，或需
 使用标准入口，完整清单见 `references/verification.md`：
 
 ```powershell
-# 只验编译
-.\gradlew.bat compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
-# 可安装产物（必须 reobf）
+# 只验编译（改到 agent 模块/共享 agent 入口时同时编 :agent:compileJava）
+.\gradlew.bat compileJava :agent:compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+# 可安装产物（必须 reobf）；native DLL 有改动或要指定内嵌版本时加 -PssNativeLib=<绝对路径>
 .\gradlew.bat jar reobfJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
 # 自动选 JDK 17 的包装
 .\build.ps1 clean build
@@ -93,8 +95,11 @@ whenToUse: 在本仓库内进行代码修改、构建、调试、测试，或需
   开关/默认值 `policy/PolicyCatalog`（`PolicyResolver`/`PolicyRuntime` 消费它）。先复用，别新开平行通道。
 - 新增/修改策略开关：同步 `PolicyCatalog` 的 id/默认值/档位映射，并按 [`docs/policy.md`](../../../docs/policy.md) 的默认值断言与测试更新。
 - 新增/修改 Mixin：同步 mixin JSON/配置与 `mixinmon/` 自检；跑 `MixinCoverageTest`；目标方法签名以映射/反编译源码为准。
-- 改动 native C：按 `native/README.md` 用本机 MinGW 脚本重建，跑 `selfcheck.ps1` 与对应 `run-*-selftest.ps1`；
-  `build-win.ps1` 是 MSVC-only，本机不可用。
+- 新增/修改 `Managed*` 身份类（`ManagedServerPlayer` / `ManagedLocalPlayer` 等）：只要声明了 `getHealth`/`isDeadOrDying`，同步 `agent/.../Rules`、`GuardTransformer.defaultTargets()`、`MappingTable` 的 SRG 表，并跑 `ManagedIdentityRulesTest`、`AgentBundleTest`、`MappingTableTest`；否则规则在 reobf 生产环境会静默跳过。
+- 自保护/运行期指纹：不要只给 `SelfGuard` 清册加类名（classpath 资源字节抓不到运行期 retransform）；需要同时确认 `RuntimeDigestSource`/nativecmd `classdigest` 可用，接入 `SelfGuardRuntimeDigestTest` 与 nativecmd 自测。agent 负责恢复的类（如 `ManagedServerPlayer`）不要从 `AGENT_OWNED_CLASSES` 移除，SelfGuard restore 会撤掉 agent 注入。
+- 客户端假死亡屏/0 血：识别按 UI 语义（`deathScreen.*` 标题/按钮）而非对手类名；对象头恢复在 `LocalPlayerIdentityGuard`，重复死亡载荷由 `DeathPacketGuard` 按 `channel+id` 自动学习。不要硬编码对手 channel/类名；第一次 ForceGui 的即时修复与后续丢弃边界见 `references/guards-and-coverage.md`。
+- 改动 native C：按 `native/README.md` 用本机 MinGW 脚本（`native\starsword_jvmti\build-mingw.ps1 -BuildDir <目录>` 或工具链脚本）重建，跑 `selfcheck.ps1` 与对应 `run-*-selftest.ps1`；
+  `build-win.ps1` 是 MSVC-only，本机不可用。改动后核对 PE 头与打包 jar 内 DLL SHA-256。
 - 只读原则：不修改其他模组的磁盘 jar；运行期处置仅限本进程；策略/状态文件只写既定 `config/star_sword/` 位置。
 - 多代理：共享文件只有 lead 改；子代理只改自己认领的文件。
 
@@ -108,3 +113,4 @@ whenToUse: 在本仓库内进行代码修改、构建、调试、测试，或需
 
 - [`references/verification.md`](references/verification.md)：构建、测试矩阵、证据清单。
 - [`references/troubleshooting.md`](references/troubleshooting.md)：症状 → 原因 → 处理。
+- [`references/guards-and-coverage.md`](references/guards-and-coverage.md)：supersteve 覆盖顺序、Managed 身份类、SelfGuard 运行期指纹、客户端假死亡屏与自动丢包载荷的边界和验证命令。

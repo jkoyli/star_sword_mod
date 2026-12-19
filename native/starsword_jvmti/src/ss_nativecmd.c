@@ -10,6 +10,7 @@
  *   - 任何 JNI/JVMTI 异常都清除并记日志，绝不让 JVM 崩溃。
  */
 #include "ss_nativecmd.h"
+#include "ss_check.h"
 #include "ss_ctrl.h"
 #include "ss_deepremove.h"
 #include "ss_hollowgen.h"
@@ -964,6 +965,75 @@ static int ss_nc_call_static_bool(const char *slash_name, const char *method)
     return value ? 1 : 0;
 }
 
+/*
+ * 运行期方法字节码指纹（只读）：每条 class 结果行带 digest=<64hex>。
+ * 命令不经过危险命令闸门，不写类；仅用于 SelfGuard 的 GetBytecodes 完整性比较。
+ */
+static void ss_nc_exec_classdigest(long long seq, const char *arg, ss_nc_result *r)
+{
+    char names[SS_NATIVECMD_MAX_CLASSES][SS_MAX_CLASS_NAME];
+    char parse_reason[64];
+    char reason[64];
+    int count;
+    int i;
+
+    ss_nc_result_init(r, seq, "classdigest");
+    s_cmd_start_ms = ss_now_ms();
+    parse_reason[0] = '\0';
+    count = ss_nc_parse_classes(arg, names, SS_NATIVECMD_MAX_CLASSES,
+                                parse_reason, sizeof(parse_reason));
+    if (count <= 0) {
+        r->ok = 0;
+        r->count = 0;
+        ss_strlcpy(r->reason, (parse_reason[0] != '\0') ? parse_reason : "bad-classes",
+                   sizeof(r->reason));
+        ss_log(SS_LEVEL_WARN, "nativecmd.fail",
+               "seq=%lld cmd=classdigest reason=%s", seq, r->reason);
+        r->ms = ss_now_ms() - s_cmd_start_ms;
+        return;
+    }
+
+    r->count = count;
+    ss_log(SS_LEVEL_INFO, "nativecmd.begin",
+           "seq=%lld cmd=classdigest count=%d", seq, count);
+    for (i = 0; i < count && !g_ss.shutting_down; i++) {
+        char digest[SS_SHA256_HEX_SIZE];
+        char row[SS_MAX_CLASS_NAME + 512];
+        int methods = 0;
+        int skipped = 0;
+
+        reason[0] = '\0';
+        if (ss_check_class_digest(names[i], digest, sizeof(digest),
+                                  &methods, &skipped, reason, sizeof(reason))) {
+            snprintf(row, sizeof(row),
+                     "class=%s\tok=1\tdigest=%s\tmethods=%d\tskipped=%d",
+                     names[i], digest, methods, skipped);
+            ss_nc_result_add_row(r, row);
+            r->done++;
+            ss_log(SS_LEVEL_INFO, "nativecmd.classdigest",
+                   "seq=%lld class=%s ok=1 methods=%d skipped=%d digest=%s",
+                   seq, names[i], methods, skipped, digest);
+        } else {
+            snprintf(row, sizeof(row), "class=%s\tok=0\treason=%s",
+                     names[i], (reason[0] != '\0') ? reason : "unknown");
+            ss_nc_result_add_row(r, row);
+            r->failed++;
+            if (r->reason[0] == '\0') {
+                ss_strlcpy(r->reason, (reason[0] != '\0') ? reason : "unknown",
+                           sizeof(r->reason));
+            }
+            ss_log(SS_LEVEL_INFO, "nativecmd.classdigest",
+                   "seq=%lld class=%s ok=0 reason=%s",
+                   seq, names[i], (reason[0] != '\0') ? reason : "unknown");
+        }
+    }
+    r->ok = (r->failed == 0) ? 1 : 0;
+    r->ms = ss_now_ms() - s_cmd_start_ms;
+    ss_log(SS_LEVEL_INFO, "nativecmd.done",
+           "seq=%lld cmd=classdigest ok=%d done=%d failed=%d ms=%lld",
+           seq, r->ok, r->done, r->failed, r->ms);
+}
+
 static void ss_nc_exec_selfguard_restore(long long seq, ss_nc_result *r)
 {
     int rc = ss_nc_call_static_bool(
@@ -1435,6 +1505,8 @@ static void ss_nc_process_file(jvmtiEnv *jvmti, const char *dir, long long seq)
                 ss_nc_exec_seatguard_readd(seq, &sub);
             } else if (strcmp(cmd, "selfguard.restore") == 0) {
                 ss_nc_exec_selfguard_restore(seq, &sub);
+            } else if (strcmp(cmd, "classdigest") == 0) {
+                ss_nc_exec_classdigest(seq, arg1, &sub);
             } else if (strcmp(cmd, "policy.reload") == 0) {
                 ss_nc_exec_policy_reload(seq, &sub);
             } else if (strcmp(cmd, "panic") == 0) {

@@ -19,7 +19,8 @@ import java.util.stream.Stream;
  * 不加载运行期 helper：
  * <ul>
  *   <li><b>W2 本模组</b>：文件名是 {@code star_sword_mod-*.jar}，或 SHA-256 与编辑器
- *       所在发布 jar 相同；</li>
+ *       所在发布 jar 相同，或与主 jar 同目录的 companion {@code star_sword_early.jar}
+ *       （与 {@code SelfExempt.isSelfJar} 的口径一致）；</li>
  *   <li><b>W1 平台</b>：文件名命中 Forge/FML/Mixin/ASM 等平台组件命名；</li>
  *   <li><b>W3 trust</b>：{@code config/star_sword/trust.jsonl} 的合法行里 SHA-256 或
  *       路径命中；</li>
@@ -34,6 +35,13 @@ public final class ModsScanner {
 
     /** 与运行期 {@code SelfExempt.PROP_MODS_DIR} 同名；编辑器只读扫描。 */
     public static final String MODS_DIR_PROPERTY = "star_sword.mods.dir";
+
+    /**
+     * 与运行期 {@code SelfExempt.SELF_EARLY_JAR} 同名：与主 jar 同目录的早期服务 companion。
+     *
+     * <p>编辑器不加载运行期 helper，因此在这里镜像同一常量；两者若改名必须同步。
+     */
+    public static final String SELF_EARLY_JAR = "star_sword_early.jar";
 
     /**
      * P3-E 后果段落（逐字固定；UI 确认框与测试都引用这同一个常量）。
@@ -83,12 +91,12 @@ public final class ModsScanner {
             return kind == Kind.UNAUTHORIZED;
         }
 
-        /** UI 判定列：active 时未授权显示“已拦截”，否则显示“将被拦”。 */
+        /** UI 判定列：W1/W2/W3 直接显示类别；未授权仅 tier=3 显示“已拦截”。 */
         public String verdict(boolean thirdTierActive) {
             if (!blocked()) {
                 return kind.label();
             }
-            return thirdTierActive ? "已拦截" : "将被拦";
+            return thirdTierActive ? "已拦截" : "未授权（tier=3 才拦）";
         }
     }
 
@@ -175,7 +183,8 @@ public final class ModsScanner {
             String name = jar.getFileName().toString();
             String sha256 = sha256(jar);
             String relative = relativePath(base, jar);
-            Kind kind = classify(name, relative, jar, sha256, selfSha, trustShas, trustPaths);
+            Kind kind = classify(name, relative, jar, sha256, selfSha, trustShas, trustPaths,
+                    isEarlyCompanion(jar));
             out.add(new ModJar(jar, relative, name, sha256, sha12(sha256), kind,
                     reason(kind, name)));
         }
@@ -188,10 +197,12 @@ public final class ModsScanner {
                                  String sha256,
                                  String selfSha,
                                  Set<String> trustShas,
-                                 List<String> trustPaths) {
+                                 List<String> trustPaths,
+                                 boolean earlyCompanion) {
         String lowerName = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
         if (lowerName.startsWith("star_sword_mod-")
-                || (!selfSha.isEmpty() && selfSha.equals(sha256))) {
+                || (!selfSha.isEmpty() && selfSha.equals(sha256))
+                || earlyCompanion) {
             return Kind.SELF;
         }
         for (String prefix : PLATFORM_PREFIXES) {
@@ -209,21 +220,62 @@ public final class ModsScanner {
         return Kind.UNAUTHORIZED;
     }
 
+    /**
+     * 是否是 W2 本模组 companion：
+     * {@code star_sword_early.jar} 且与主 jar 同目录，或与同一目录下的
+     * {@code star_sword_mod-*.jar} 同级（对齐 {@code SelfExempt.isSelfJar} 的 E1 同目录判据）。
+     *
+     * <p>不按“名字像自己”放宽：单独放在别处、没有主 jar 同级的 early jar 仍是未授权。
+     */
+    static boolean isEarlyCompanion(Path jar) {
+        if (jar == null || jar.getFileName() == null) {
+            return false;
+        }
+        if (!jar.getFileName().toString().equalsIgnoreCase(SELF_EARLY_JAR)) {
+            return false;
+        }
+        Path parent = jar.toAbsolutePath().normalize().getParent();
+        if (parent == null) {
+            return false;
+        }
+        Path self = selfJarPath();
+        if (self != null && self.getParent() != null && parent.equals(self.getParent())) {
+            return true;
+        }
+        try (Stream<Path> siblings = Files.list(parent)) {
+            return siblings.filter(Files::isRegularFile).anyMatch(sibling -> {
+                String name = sibling.getFileName().toString().toLowerCase(Locale.ROOT);
+                return name.startsWith("star_sword_mod-") && name.endsWith(".jar");
+            });
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * trust 条目路径是否命中该 jar（供黑名单操作复用同一路径口径，避免误删其他条目）。
+     */
+    public static boolean trustEntryMatchesJar(String entryPath, String relativePath,
+                                               Path absolute) {
+        String entry = normalizePath(entryPath);
+        if (entry.isEmpty()) {
+            return false;
+        }
+        String normalizedRelative = normalizePath(relativePath);
+        String full = normalizePath(absolute == null ? "" : absolute.toString());
+        if (entry.equals(normalizedRelative) || entry.equals(full)) {
+            return true;
+        }
+        if (!normalizedRelative.isEmpty() && entry.endsWith("/" + normalizedRelative)) {
+            return true;
+        }
+        return !full.isEmpty() && full.endsWith("/" + entry);
+    }
+
     private static boolean trustPathMatches(String relativePath, Path absolute,
                                             List<String> trustPaths) {
-        String relative = normalizePath(relativePath);
-        String full = normalizePath(absolute == null ? "" : absolute.toString());
         for (String entry : trustPaths) {
-            if (entry.isEmpty()) {
-                continue;
-            }
-            if (entry.equals(relative) || entry.equals(full)) {
-                return true;
-            }
-            if (!relative.isEmpty() && entry.endsWith("/" + relative)) {
-                return true;
-            }
-            if (!full.isEmpty() && full.endsWith("/" + entry)) {
+            if (trustEntryMatchesJar(entry, relativePath, absolute)) {
                 return true;
             }
         }
@@ -232,10 +284,10 @@ public final class ModsScanner {
 
     private static String reason(Kind kind, String fileName) {
         return switch (kind) {
-            case SELF -> "本模组发布 jar（W2），准入制不拦。";
+            case SELF -> "本模组发布 jar / 同目录 companion（W2），准入制不拦。";
             case PLATFORM -> "平台组件（W1：" + fileName + "），准入制不拦。";
             case TRUST -> "在 trust.jsonl 白名单（W3），准入制不拦。";
-            case UNAUTHORIZED -> "不在 W1/W2/W3，第三档开启后将被拦。";
+            case UNAUTHORIZED -> "不在 W1/W2/W3，tier=3 时会被准入拦截。";
         };
     }
 
@@ -263,25 +315,43 @@ public final class ModsScanner {
 
     /** 编辑器自身/发布 jar 的 SHA-256（用于 W2 判定）；拿不到返回空串。 */
     private static String selfJarSha() {
-        if (!SELF_SHA_RESOLVED) {
-            synchronized (ModsScanner.class) {
-                if (!SELF_SHA_RESOLVED) {
-                    String sha = "";
-                    try {
-                        Path candidate = Path.of(StartupArgs.resolveAgentJar());
-                        sha = Files.isRegularFile(candidate) ? sha256(candidate) : "";
-                    } catch (RuntimeException ignored) {
-                        sha = "";
-                    }
-                    SELF_SHA = sha;
-                    SELF_SHA_RESOLVED = true;
-                }
-            }
-        }
+        resolveSelfJar();
         return SELF_SHA;
     }
 
+    /** 编辑器自身/发布 jar 的路径（用于同目录 companion 判定）；拿不到返回 null。 */
+    private static Path selfJarPath() {
+        resolveSelfJar();
+        return SELF_JAR_PATH;
+    }
+
+    private static void resolveSelfJar() {
+        if (SELF_SHA_RESOLVED) {
+            return;
+        }
+        synchronized (ModsScanner.class) {
+            if (SELF_SHA_RESOLVED) {
+                return;
+            }
+            String sha = "";
+            Path path = null;
+            try {
+                Path candidate = Path.of(StartupArgs.resolveAgentJar()).toAbsolutePath().normalize();
+                if (Files.isRegularFile(candidate)) {
+                    path = candidate;
+                    sha = sha256(candidate);
+                }
+            } catch (RuntimeException ignored) {
+                sha = "";
+            }
+            SELF_SHA = sha;
+            SELF_JAR_PATH = path;
+            SELF_SHA_RESOLVED = true;
+        }
+    }
+
     private static volatile String SELF_SHA = "";
+    private static volatile Path SELF_JAR_PATH;
     private static volatile boolean SELF_SHA_RESOLVED;
 
     /** 整数 SHA-256（小写 hex）；读不到返回空串。 */

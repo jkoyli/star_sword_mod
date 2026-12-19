@@ -52,6 +52,13 @@ ModLauncher 服务层（与"抢跑"的对手同级）、Forge mod 层。
 - **P3 第三档准入制**：`pluginguard.tier=3` 时，`mods/` 下不在 W1/W2/W3 白名单里的 jar 会被
   **立即全向量拦截**（V9→V8→V4→V5→V1→V2→V3→V6→V7→V11→V10）。完整后果见
   [`docs/learn.md`](docs/learn.md) 与编辑器“第三档”页；**包括你没有主动怀疑过的模组**。
+  - 编辑器「第三档」页可直接操作白名单/黑名单：**取消黑名单（加入白名单）**= 往
+    `config/star_sword/trust.jsonl` 写完整 SHA-256 + 路径（W3）；**加入黑名单（移出白名单）**=
+    删除对应 trust 条目变回未授权；**没有独立的持久化黑名单**，黑名单 = tier=3 下未授权状态。
+    W1 平台 / W2 本模组（含同目录 `star_sword_early.jar` companion）受保护、不能加入黑名单；
+    tier=1/2 也可编辑 trust.jsonl，但只有 tier=3 才执行拦截（只有 tier=3 才显示“已拦截”）。
+    写盘前确认框列出 jar 名/SHA-12/数量/操作后状态，并提示运行中代价
+    （加入白名单会撤销已执行的 V2–V9/V11、V1 不可逆；移出白名单后已加载类可能被处置、V1 不可逆、重启才完全恢复）。
 - **P4 拦截面**：F1 JVMTI 47 槽 native 锁、F5 注入 API / Agent_OnAttach / GetEnv native hook
   已实装（独立基线 `attachguard=block` / `jvmtilock.mode=error` / `injectguard=deny`，可显式 override 降级）；F2 服务表、F3 事件闸门、F4 Mixin handler 抹除、
   F6 字段/原生库/线程、F7 渲染层（不白屏）、F8 nativecmd 仍按各自文档标注的判定层/API 状态。
@@ -193,7 +200,10 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 > 游戏目录 → 从自身 jar 提取内嵌库”查找可加载的 DLL；**找不到时只输出 `-javaagent`，不再输出
 > 指向不存在文件的 `-agentpath`**（否则 JVM 会在初始化阶段直接退出，导出的日志只有几行，看起来像被清空）。
 
-纯 JDK Swing，不加载 MC/Forge 类；只读写 `config/star_sword/*`，不碰 `mods/*.jar`。
+纯 JDK Swing，不加载 MC/Forge 类；策略 JSON 默认读写 `<mods>/config/star_sword/policy.json`
+（`mods` 是编辑器/模组 jar 所在目录，正常安装即游戏 `mods/`；不存在时回退 `config/star_sword/policy.json`），
+state/trust 仍在游戏目录 `config/star_sword/*`，不碰 `mods/*.jar`。
+主界面右上角有 **创建配置文件夹** 按钮：直接在模组所在目录创建 `config/star_sword` 并写入 `policy.json`。
 可以改档位、看开关总表（含 hot/restart）、编 targets/trust、生成 premain 优先启动参数、
 看诊断文件；保存原子写，保存时的确认只说明作用范围（只对本次进程、重启复位），
 **不替用户决定档位**（显式改档 = 知情同意，见上一节）。
@@ -211,7 +221,8 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 
 星空流转剑、tooltip 黑洞、彩色闪电、**机制面板**（游戏内 38 项 / 6 组）与**独立 Swing 编辑器**
 （`start-editor.bat`，可在游戏外改配置）。
-2.5.0 起，同一个发布 jar 还能**双击**打开**策略编辑器**：改 `config/star_sword/policy.json`、
+2.5.0 起，同一个发布 jar 还能**双击**打开**策略编辑器**：改策略 JSON（优先
+`<mods>/config/star_sword/policy.json`，否则 `config/star_sword/policy.json`）、
 开关总表、pluginguard targets、启动参数，见 [`docs/policy.md`](docs/policy.md)。
 
 ## 安装
@@ -314,7 +325,7 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 | exitblock（JVM 退出调用） | 62 | `javac ... tools/ExitBlockTest.java` → `java -cp build/tools-test ExitBlockTest` |
 | attachguard（附加守卫判据） | 149 | `javac ... tools/AttachGuardSimTest.java` → `java -cp build/tools-test AttachGuardSimTest` |
 | ctrl 控制面（含 stale/重复 pid） | 74 | `powershell -ExecutionPolicy Bypass -File native/starsword_jvmti/selftest/ctrl/run-ctrl-selftest.ps1 -DllPath <新 DLL>` |
-| attachguard 联调（真 JVM attach + 就绪文件） | 99 | `native\starsword_jvmti\selftest\run-attachguard-selftest.ps1` |
+| attachguard 联调（真 JVM attach + 就绪文件 + policy 接线） | 121 | `native\starsword_jvmti\selftest\run-attachguard-selftest.ps1` |
 | 信任锚点（⓪） | 43 | `java -cp "build\tools-test;agent\build\classes\java\main" TrustAnchorTest` |
 | 启动完整性（⓪） | 40 | `java -cp "build\tools-test;agent\build\classes\java\main" StartupIntegrityTest` |
 | S3′ 候选集/归属 | 43 | `java -cp build\tools-test-s3 TransformerInventoryTest` |
@@ -332,7 +343,7 @@ javaw -jar dist\star_sword_mod-2.6.3.JAR --game-dir C:\mcv\server
 | P4 注入/库/线程/渲染 | `P4NativeGuardTest` 107 | 同上，`P4NativeGuardTest` |
 | P6 编辑器 | `PolicyEditorTest` 236 + `--self-test` 211 | `PolicyEditorTest` / `java -jar dist\star_sword_mod-2.6.3.JAR --self-test` |
 | 恢复接线 / 同意模型（R-EOL-61/62/63） | PolicyCoreTest 592 + PolicyEditorTest 236 | `java -cp "build\tools-test;build\classes\java\main" PolicyCoreTest`、`PolicyEditorTest`（总表 25 项、`selfguard=report`、`seatguard=readd-own`、`recovery:` 行）；验收点见 [`docs/jvmti-native.md`](docs/jvmti-native.md) §8.9 |
-| 批次 1 编辑器路径校验 | 30 | `java -cp "build\tools-test;build\classes\java\main;mechanic-editor\build\classes\java\main" PolicyPathTest` |
+| 批次 1 编辑器路径校验（含 mods 策略路径） | 39 | `java -cp "build\tools-test;build\classes\java\main;mechanic-editor\build\classes\java\main" PolicyPathTest` |
 | 策略来源/缺失/字段回落日志 | 42 | `java -cp "build\tools-test;build\classes\java\main" PolicySourceTest` |
 | 控制表 pid 归属/快照监听 | 4 | `java -cp "build\tools-test;build\classes\java\main" ControlOwnershipTest` |
 | 启动时序/pluginsSeen 自检 | 14 | `java -cp "build\tools-test;build\classes\java\main" StartupTimingCheckTest` |
@@ -429,12 +440,21 @@ attachguard: block requested -> audit degraded(ready-timeout); covers=java-agent
 | `block`（默认基线） | 未登记来源拒绝；自检失败才降级 audit 并记日志 |
 | `audit`（显式 override） | 装 hook、记录每次 attach，**永远放行** |
 | `log` | 识别并记录，未豁免的也放行（`attachguard.pass reason=untrusted(dryrun)`） |
-| `block` | 未豁免（`sskey` 与 trust 路径都未命中）→ 返回非 0，attach 侧看到真实失败；`attachguard.blocked` |
-| `off` | panic：不装 hook（`-Dstar_sword.attachguard=off` 一行生效） |
+| `off` | 不装 hook、完全放行（已在场的 hook 只直通）；`-Dstar_sword.attachguard=off` 命令行 panic 也强制 off |
 
-**怎么关**：把 `attachguard=off` 写进 `config/star_sword/agent.properties` 的 native
-options，或加 `-Dstar_sword.attachguard=off`（重启生效；命令行 `-D` 命中时 native 也会
-强制 off，不拦截）。也可以只降到 `audit`/`log`。
+**怎么关 / 怎么切**：在策略配置界面（`PolicyEditor`）开关总表把 `attachguard` 设为
+`off`（或 `audit`/`log`）并保存：编辑器原子写 `policy.json` 的同时用同一 `PolicyResolver`
+结果同步原子写 `config/star_sword/policy.state.tsv`。下一次启动 `EntryEarlyAttach` /
+`NativeChannel` 从实际生效策略（`-Dstar_sword.policy.dir` > `<mods>/config/star_sword/policy.json`
+兼容 override > `<gameDir>/config/star_sword/policy.json`）读得有效值，作为
+`attachguard=<值>` 传给 native（`attachguard.off action=noHook` + `attachguard.mode.applied
+source=policy value=off`），**不需要先启动一局刷新 state**。也可以继续用
+`config/star_sword/agent.properties` 的 native options 或 `-Dstar_sword.attachguard=off`
+（命令行 `-D` 最高优先）。`policy.json` 缺失/损坏/解析失败一律回落 `block`，绝不会被当成 `off`。
+
+> 默认保证：`attachguard` 在 `PolicyCatalog` 与 native `ss_options_defaults()` 中都默认
+> `block`（独立拦截基线，不随 mode 降级）。低于 `block` 的档位只能来自显式 override /
+> option 或命令行 panic；`audit`/`log`（含 ready-pending 窗口）只记录不拒绝外部 attach。
 
 **豁免（`block` 下谁能过）**：`sskey` 命中 **或** 路径在
 `config/star_sword/trust.jsonl` 里。Java 启动时把 trust 归一化成
@@ -510,8 +530,10 @@ TSV 缺失/为空/读失败 ⇒ trust 不可用，只剩 `sskey`；**绝不因�
   前必须把这些 jar 的路径加入 `trust.jsonl`，或显式 override 为 `audit`/`log`。
 
 发现误伤（比如某模组自己的 attach 被拒/被记）：先看 `attachguard.audit` 行的
-`options=`、`trust=` 与 `attachguard.blocked`；把 `attachguard=off` 写进配置或加
-`-Dstar_sword.attachguard=off` 即可关掉（重启生效），不需要卸载模组。
+`options=`、`trust=` 与 `attachguard.blocked`；在策略配置界面把 `attachguard` 改成
+`off` 并保存（或加 `-Dstar_sword.attachguard=off`）即可关掉（重启生效），不需要卸载模组。
+保存后 `logs/star_sword_jvmti.log` 应出现 `attachguard.mode.applied source=policy value=off`
+与 `attachguard.off action=noHook`，且不再出现针对该 jar 的 `attachguard.pending.blocked`。
 
 ### 启动完整性 / 信任锚点（⓪，只读 + 判定）
 

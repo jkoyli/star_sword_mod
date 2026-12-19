@@ -27,7 +27,7 @@
 | 编号 | 判据 | 证据 |
 |---|---|---|
 | W1 | 平台 loader 且不在 `mods/` | ModLauncher / transform / mixin loader + 路径 |
-| W2 | 本模组 / agent / DLL / 声明依赖 | `SelfExempt` 的 E1–E3、E5；运行期 CodeSource + SHA |
+| W2 | 本模组 / agent / DLL / 声明依赖 / 与主 jar 同目录的 `star_sword_early.jar` companion | `SelfExempt` 的 E1–E3、E5；运行期 CodeSource + SHA；编辑器 `ModsScanner` 用同一口径 |
 | W3 | `config/star_sword/trust.jsonl` | 路径精确匹配或 SHA-256 前缀（≥8 hex） |
 
 `SelfExempt` 是**唯一来源**（`helper/selfexempt/SelfExempt.java`）：
@@ -89,3 +89,29 @@ V1 的边界：**平台类只改“第三方注入进去的那一段”**（`han
 
 `tools/AdmissionTest.java` 的 T1–T8 覆盖：未授权全向量、三种白名单零动作、平台类零动作、
 trust 解除、限流、复验、全局停手、我方/平台负例。
+
+## 8. 编辑器「第三档」页：白名单/黑名单
+
+**没有独立的持久化黑名单**：第三档下不在 W1/W2/W3 的 jar 即未授权（黑名单），
+`pluginguard.tier=1`（默认）不执行拦截。
+
+| 页面按钮 | 实际动作 | 生效条件 |
+|---|---|---|
+| **取消黑名单（加入白名单）** | 往 `config/star_sword/trust.jsonl` 写入该 jar 的完整 SHA-256 + 路径（W3），原子写 + 读回校验 | 仅选中的未授权行；tier=1/2 也可写，只有 tier=3 才不拦/放行 |
+| **加入黑名单（移出白名单）** | 从 `trust.jsonl` 删除该 jar 对应条目（按 SHA/路径，不动其它条目） | 仅选中的 `W3 trust` 行；删除后变回未授权 |
+| **全选未授权** | 仅选中所有未授权行，不写盘 | 配合“取消黑名单” |
+
+- **W1 平台 / W2 本模组受保护**：不能加入黑名单；W2 含主 jar、agent 与同目录
+  `star_sword_early.jar` companion（`SelfExempt.isSelfJar` 与编辑器 `ModsScanner` 同一口径）。
+- **状态列**：`W1 平台 / W2 本模组 / W3 trust / 未授权（tier=3 才拦）`；
+  只有 `pluginguard.tier=3` 时未授权才写作“已拦截”。tier≠3 时页面会明确提示
+  “当前 tier 不执行拦截，只有 tier=3 才会拦”。
+- **运行中操作代价**（写盘前确认框会列出 jar 名、SHA-12、数量与操作后状态）：
+  - 取消黑名单：运行中的游戏在下一轮准入扫描会撤销该 jar 已执行的 V2–V9/V11；
+    **V1 不可逆**。
+  - 加入黑名单：`tier=3` 下已加载类可能开始被处置，**V1 不可逆**，重启进程才能完全恢复。
+- **运行期热读**：`SelfExempt.reloadTrust()` 按 mtime 热读 `trust.jsonl`；
+  新增 trust 后下一轮准入扫描（或 `AdmissionRuntime.onTrustChanged()`）按既有语义撤销
+  V2–V9/V11；移出 trust 后等待下一轮扫描重新判定。编辑器只写 `config/star_sword/trust.jsonl`，
+  不改策略档位，也不引入绕过 admission 的路径。
+- **写盘失败**：原子写 + 读回校验；失败时编辑器从磁盘重读，内存与磁盘一致，不留半写/临时文件。

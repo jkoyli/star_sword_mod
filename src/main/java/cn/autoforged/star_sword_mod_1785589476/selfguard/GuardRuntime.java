@@ -11,9 +11,13 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -137,6 +141,8 @@ public final class GuardRuntime {
         public List<String> criticalClasses = SelfGuard.DEFAULT_CRITICAL_CLASSES;
         /** 恢复器；离线测试用假实现。 */
         public SelfGuard.Restorer restorer = new SelfGuardRestorer();
+        /** 运行期方法字节码指纹来源；默认反射 nativecmd classdigest，离线测试可置 null。 */
+        public SelfGuard.RuntimeDigestSource runtimeDigestSource = GuardRuntime::defaultRuntimeDigests;
         /** native 通道信号（默认读心跳文件）。 */
         /** native 存活信号：心跳新鲜时持续变化的脉冲，过期后冻结（见 NativePulse#freshPulse）。 */
     public LongSupplier nativeAlive = NativePulse::freshPulse;
@@ -406,6 +412,7 @@ public final class GuardRuntime {
         SelfGuard guard = new SelfGuard(config.classLoader, config.baselineFile, null,
                 this::onSelfGuardLog, resolveSelfguardMode(), config.criticalClasses,
                 config.restorer);
+        guard.runtimeDigestSource(config.runtimeDigestSource);
         boolean loaded;
         try {
             loaded = guard.loadBaseline();
@@ -427,6 +434,34 @@ public final class GuardRuntime {
     }
 
     // ===================== 策略热读 =====================
+
+    /**
+     * 默认运行期指纹来源：反射 {@code dispatch.NativeCmdClient.classDigests(List)}。
+     *
+     * <p>反射是为了保持本类纯 JDK 可测；测试进程没有 nativecmd 目录/类时返回空表，SelfGuard
+     * 自动回落资源字节比较，不把“不可回读”误报成“未篡改”。
+     */
+    private static Map<String, String> defaultRuntimeDigests(Collection<String> classNames) {
+        try {
+            Class<?> type = Class.forName(
+                    "cn.autoforged.star_sword_mod_1785589476.dispatch.NativeCmdClient",
+                    false, GuardRuntime.class.getClassLoader());
+            Method method = type.getMethod("classDigests", List.class);
+            Object result = method.invoke(null, new ArrayList<>(classNames));
+            if (result instanceof Map<?, ?> raw) {
+                Map<String, String> out = new HashMap<>();
+                for (Map.Entry<?, ?> entry : raw.entrySet()) {
+                    if (entry.getKey() instanceof String key && entry.getValue() instanceof String value) {
+                        out.put(key, value);
+                    }
+                }
+                return out;
+            }
+        } catch (Throwable ignored) {
+            // 无 nativecmd / 离线测试：明确回落，由 SelfGuard 记录 runtime.unavailable。
+        }
+        return Map.of();
+    }
 
     /**
      * 默认 agent 通道信号：反射 {@code AgentHooks.agentAttached()}。

@@ -1057,10 +1057,59 @@ public final class AgentStatus {
                 }
             }
         }
+        String source = "unknown";
+        if (statusLine != null) {
+            java.util.regex.Matcher sourceMatch = java.util.regex.Pattern
+                    .compile("source=(\\w+)").matcher(statusLine);
+            if (sourceMatch.find()) {
+                source = sourceMatch.group(1);
+            }
+        }
         return base
                 + " (" + "covers=" + covers + ")"
+                + "; source=" + source
                 + "; trusted=" + trusted
                 + "; selfcheck=" + selfCheck;
+    }
+
+    /** 紧凑摘要（给 {@code logs/star_sword_guards.status} 用）：档位 + 来源 + 武装状态。 */
+    public static String attachGuardSummary() {
+        try {
+            String line = readAttachGuardStatusLine();
+            if (line != null) {
+                java.util.regex.Matcher matcher = java.util.regex.Pattern
+                        .compile("mode=(\\w+)\\s+request=(\\w+)\\s+armed=(\\d+)")
+                        .matcher(line);
+                if (matcher.find()) {
+                    String source = "unknown";
+                    java.util.regex.Matcher sourceMatch = java.util.regex.Pattern
+                            .compile("source=(\\w+)").matcher(line);
+                    if (sourceMatch.find()) {
+                        source = sourceMatch.group(1);
+                    }
+                    return "mode=" + matcher.group(1) + " request=" + matcher.group(2)
+                            + " armed=" + matcher.group(3) + " source=" + source;
+                }
+            }
+        } catch (Throwable ignored) {
+            // fall through to config summary
+        }
+        String mode;
+        try {
+            mode = System.getProperty("star_sword.attachguard");
+            if (mode == null || mode.isBlank()) {
+                cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime runtime =
+                        cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get();
+                mode = runtime == null ? null : runtime.snapshot().value("attachguard");
+            }
+        } catch (Throwable ignored) {
+            mode = null;
+        }
+        if (mode == null || mode.isBlank()) {
+            mode = "block";
+        }
+        return "mode=" + mode.trim().toLowerCase(java.util.Locale.ROOT)
+                + " armed=unknown source=unknown";
     }
 
     /** 读 native attachguard.status 的整行；没有/读不到返回 null（调用方显示未知）。 */
@@ -1110,9 +1159,17 @@ public final class AgentStatus {
     private static String describeAttachGuardBase() {
         String mode;
         try {
-            mode = System.getProperty("star_sword.attachguard", "block");
+            mode = System.getProperty("star_sword.attachguard");
+            if (mode == null || mode.isBlank()) {
+                // 未经 java agent 发布（或 StartupArgs 未写 -D）时，以 policy 运行期有效值为准。
+                cn.autoforged.star_sword_mod_1785589476.policy.PolicyRuntime runtime =
+                        cn.autoforged.star_sword_mod_1785589476.policy.PolicyBootstrap.get();
+                if (runtime != null) {
+                    mode = runtime.snapshot().value("attachguard");
+                }
+            }
         } catch (Throwable ignored) {
-            mode = "block";
+            mode = null;
         }
         if (mode == null || mode.isBlank()) {
             mode = "block";

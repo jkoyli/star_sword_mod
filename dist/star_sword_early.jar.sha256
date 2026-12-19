@@ -1,8 +1,8 @@
 # star_sword 早进场伴随包记录（gradlew distJar 生成，勿手改）
 version     = 2.6.3
 jar         = dist/star_sword_early.jar
-jarBytes    = 25849
-jarSha256   = eef5da84447239e16fe1746f6c4cc87df6cfbbb7155920ea213792657321b541
+jarBytes    = 38957
+jarSha256   = 49d220f5d747ab1a55b4c1a9494de1fb5181e1975227b16adfe203fd7a397d9e
 embeddedIn  = dist/star_sword_mod-2.6.3.JAR!/early/star_sword_early.jar
 automaticModuleName = star.sword.early.a
-builtAt     = 2026-12-16 16:21:56
+builtAt     = 2026-12-19 19:27:22

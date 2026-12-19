@@ -8,6 +8,7 @@
  *  - 任何 IO/格式错误都只记日志，保留上一次有效值，绝不 crash。
  */
 #include "ss_policy.h"
+#include "ss_hook.h"
 #include "ss_log.h"
 #include "ss_util.h"
 
@@ -189,9 +190,12 @@ static int ss_policy_reload(void)
     }
     memcpy(s_last_raw, data, len);
     s_last_raw[len] = '\0';
-    free(data);
 
-    text = s_last_raw;
+    /* 注意：解析会就地写 '\0'（换行/制表符），绝不能拿 s_last_raw 当解析缓冲——
+     * 否则下一轮 memcmp 永远不等，200ms 轮询会每轮都打 policy.loaded 并重放
+     * mode/attachguard 应用。这里用刚读出的 data 做解析副本，s_last_raw 保持原样。 */
+    text = (char *)data;
+    text[len] = '\0';
     ss_policy_reset();
     line = text;
     while (line != NULL && line[0] != '\0') {
@@ -217,6 +221,10 @@ static int ss_policy_reload(void)
                "mode=%s forced=%s action=coexist-overrides-active-clear",
                ss_policy_get("mode"), ss_policy_get("forced"));
     }
+    /* attachguard 是 policy 的消费者：每次 policy.loaded 把有效档位接到 native 守卫。
+     * 失败/未知值由 ss_hook.c 按 block 保守处理；arm 之前的调用只记待用值。 */
+    ss_attachguard_apply_policy(ss_policy_get("attachguard"));
+    free(data);
     return 0;
 }
 

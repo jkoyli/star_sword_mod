@@ -6,14 +6,18 @@ import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapAttribution;
 import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapCounter;
 import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapJudge;
 import cn.autoforged.star_sword_mod_1785589476.helper.DeathTrapPolicy;
+import cn.autoforged.star_sword_mod_1785589476.helper.SwordGuard;
 import cn.autoforged.star_sword_mod_1785589476.policy.PolicyGates;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
 import cn.autoforged.star_sword_mod_1785589476.hijack.PlayerDefense;
 import cn.autoforged.star_sword_mod_1785589476.networking.ModMessages;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
 
 import java.util.List;
 
@@ -82,6 +86,23 @@ public final class FakeDeathScreenGuard {
         }
         int tick = clientTick(mc);
         TrapScreenRegistry.sweep(tick);
+        LocalPlayer player = mc.player;
+        Screen screen = mc.screen;
+        if (player != null) {
+            boolean protectedPlayer = SwordGuard.isProtected(player);
+            boolean deathLike = screen != null && looksLikeDeathScreen(screen);
+            // 只在确实出现“死亡语义屏”时归因并封锁重复载荷；单纯换类（例如 EOPL 的
+            // SafeLocalPlayer 线程）不拿自定义包背锅，但仍会走下面的身份恢复。
+            if (protectedPlayer && deathLike) {
+                for (DeathPacketGuard.Signature signature : DeathPacketGuard.markHostileFromRecent()) {
+                    ModLog.defenseThrottled("deathtrap.accel.auto-learn:" + signature, 20,
+                            "死亡载荷自动识别并封锁重复签名", player, "signature=" + signature);
+                }
+            }
+            if (protectedPlayer) {
+                LocalPlayerIdentityGuard.repair(player);
+            }
+        }
         if (PolicyGates.closeAll()) {
             closeAllTick(mc, tick);
             return;
@@ -91,19 +112,17 @@ public final class FakeDeathScreenGuard {
         }
         syncGateFromPolicy();
         ClientTitleMemory.remember(mc);
-        LocalPlayer player = mc.player;
         if (player == null) {
             return;
         }
         // A2：把本地权威血量发布给 native（NaN = 不可用 = native fail-open）。
         NativeDeathScreenBridge.update(mc);
-        Screen screen = mc.screen;
         if (screen == null) {
             return;
         }
-        float authority = authorityHealth(player);
+        float authority = effectiveAuthority(player);
         String runtimeClass = screen.getClass().getName();
-        boolean deathScreen = screen instanceof DeathScreen;
+        boolean deathScreen = looksLikeDeathScreen(screen);
         boolean trap = deathScreen
                 ? DeathTrapPolicy.isFakeDeathScreen(true, authority)
                 : (runtimeClass.equals(lastTrapClass)
@@ -205,7 +224,7 @@ public final class FakeDeathScreenGuard {
             // 登录期 DeathScreen 仍按旧规则拒绝（原版 init 会空指针）。
             return screen instanceof DeathScreen;
         }
-        float hp = authorityHealth(player);
+        float hp = effectiveAuthority(player);
         DeathTrapJudge.Verdict verdict = judge(screen, hp, tick, true);
         if ("hp-invalid".equals(verdict.reason())) {
             long now = System.currentTimeMillis();
@@ -245,7 +264,7 @@ public final class FakeDeathScreenGuard {
         boolean essential = isVanillaEssential(screen);
         int previous = TrapScreenRegistry.hits(className, tick);
         DeathTrapJudge.Facts facts = new DeathTrapJudge.Facts(
-                screen instanceof DeathScreen, className, baseIsScreen, pause, esc,
+                looksLikeDeathScreen(screen), className, baseIsScreen, pause, esc,
                 children, hp, previous + 1, self, essential);
         DeathTrapJudge.Verdict verdict = DeathTrapJudge.judge(facts);
         if (record) {
@@ -285,6 +304,64 @@ public final class FakeDeathScreenGuard {
                 || screen instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen;
     }
 
+    /**
+     * 是否是“死亡语义”的屏幕：原版 {@link DeathScreen}，或标题/按钮文案是
+     * {@code deathScreen.*} 翻译键的自定义屏。
+     *
+     * <p>为什么不能只看 {@code instanceof DeathScreen}：外部实现会用继承 {@code Screen} 的
+     * 自定义死亡屏（标题键仍是 {@code deathScreen.title}/{@code deathScreen.title.hardcore}，
+     * 按钮仍是 respawn/titleScreen），并通过直接写 {@code Minecraft.screen} 字段绕过原版
+     * {@code setScreen}。这里按 UI 语义而非类名识别，才能覆盖这种屏。
+     */
+    public static boolean looksLikeDeathScreen(Screen screen) {
+        if (screen == null) {
+            return false;
+        }
+        if (screen instanceof DeathScreen) {
+            return true;
+        }
+        try {
+            if (hasDeathText(screen.getTitle())) {
+                return true;
+            }
+            for (var child : screen.children()) {
+                if (child instanceof AbstractWidget widget && hasDeathText(widget.getMessage())) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+            // 读取屏组件失败：按非死亡屏处理，避免在渲染/输入路径抛异常。
+        }
+        return false;
+    }
+
+    private static boolean hasDeathText(Component component) {
+        if (component == null) {
+            return false;
+        }
+        try {
+            if (component.getContents() instanceof TranslatableContents translatable) {
+                String key = translatable.getKey();
+                if (key != null && key.startsWith("deathScreen.")) {
+                    return true;
+                }
+                for (Object arg : translatable.getArgs()) {
+                    if (arg instanceof Component nested && hasDeathText(nested)) {
+                        return true;
+                    }
+                }
+            }
+            for (Component sibling : component.getSiblings()) {
+                if (hasDeathText(sibling)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+            // 非翻译组件/异常组件：继续按 siblings 判断。
+        }
+        return false;
+    }
+
     /** 当前 client tick（拿不到就 0；只用于 TTL/重复率，不参与权威判定）。 */
     public static int clientTick(Minecraft mc) {
         try {
@@ -301,14 +378,14 @@ public final class FakeDeathScreenGuard {
      * 这里只做归因 / 日志 / 可选反击，不关闭屏幕（关闭仍由 tick 的限频逻辑负责）。
      */
     public static void onDeathScreenRequested(Minecraft mc, Screen screen) {
-        if (mc == null || !(screen instanceof DeathScreen) || !DeathTrapPolicy.enabled()) {
+        if (mc == null || !looksLikeDeathScreen(screen) || !DeathTrapPolicy.enabled()) {
             return;
         }
         LocalPlayer player = mc.player;
         if (player == null) {
             return; // 登录期空玩家：交给 MinecraftSetScreenGuardMixin 的早期守卫
         }
-        float authority = authorityHealth(player);
+        float authority = effectiveAuthority(player);
         if (!DeathTrapPolicy.isFakeDeathScreen(true, authority)) {
             return;
         }
@@ -327,7 +404,7 @@ public final class FakeDeathScreenGuard {
             return;
         }
         LocalPlayer player = mc.player;
-        float authority = authorityHealth(player);
+        float authority = effectiveAuthority(player);
         attributeAndCounter(screen, authority, "native");
     }
 
@@ -442,6 +519,31 @@ public final class FakeDeathScreenGuard {
         }
     }
 
+    /**
+     * 用于假死屏判定的“有效血量”：权威值为 0/不可读时，受保护玩家仍视为存活。
+     *
+     * <p>外部实现可能连客户端数据项也压成 0；此时不能让 0 成为“死亡屏是真的”的依据。
+     * 受保护状态来自服务端权威广播，优先于本地被污染的血量读数。
+     */
+    public static float effectiveAuthority(LocalPlayer player) {
+        float authority = authorityHealth(player);
+        if (!Float.isNaN(authority) && !Float.isInfinite(authority) && authority > 0.0F) {
+            return authority;
+        }
+        if (player != null && SwordGuard.isProtected(player)) {
+            try {
+                float max = player.getMaxHealth();
+                if (!Float.isNaN(max) && !Float.isInfinite(max) && max > 0.0F) {
+                    return max;
+                }
+            } catch (Throwable ignored) {
+                // 实体属性未就绪时使用保守正值。
+            }
+            return 1.0F;
+        }
+        return authority;
+    }
+
     /** 换服/重连：新会话重新计数/重新给反击预算（panic 计数保留在日志里）。 */
     public static void resetSession() {
         GATE = new DeathTrapPolicy.FakeScreenGate();
@@ -457,6 +559,7 @@ public final class FakeDeathScreenGuard {
         lastHpInvalidLogMs = 0L;
         resetCloseAllCounters();
         TrapScreenRegistry.reset();
+        DeathPacketGuard.reset();
         FakeDeathScreenHud.reset();
         HotkeyCheckpoints.reset();
     }

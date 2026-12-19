@@ -27,6 +27,22 @@ public final class Rules {
     public static final String LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity";
     public static final String PLAYER = "net.minecraft.world.entity.player.Player";
     public static final String SERVER_PLAYER = "net.minecraft.server.level.ServerPlayer";
+    /**
+     * 身份守卫固定把受保护玩家对象头换到的类（mod 自建子类）。
+     *
+     * <p>它**声明**了 {@code getHealth}/{@code isDeadOrDying} 的覆写（只是 {@code super} 委托），
+     * 所以 Cutter 会沿实际类链把一次性读侧包装插进这个类；身份守卫又只看到
+     * {@code class == ManagedServerPlayer} 就跳过，watchdog 也不 repar 不在 targets 里的类，
+     * 于是它成了“身份守卫自己制造出来的无人修复区”。必须和 Player/ServerPlayer 一样被覆盖。
+     */
+    public static final String MANAGED_SERVER_PLAYER =
+            "cn.autoforged.star_sword_mod_1785589476.selfguard.identity.ManagedServerPlayer";
+    /**
+     * 客户端受管本地玩家（仅客户端）：身份守卫把受保护 LocalPlayer 恢复到这个类。
+     * 它自己声明 getHealth/isDeadOrDying，所以必须和 ManagedServerPlayer 一样被 agent 覆盖。
+     */
+    public static final String MANAGED_LOCAL_PLAYER =
+            "cn.autoforged.star_sword_mod_1785589476.client.ManagedLocalPlayer";
     public static final String LOCAL_PLAYER = "net.minecraft.client.player.LocalPlayer";
     public static final String ENTITY = "net.minecraft.world.entity.Entity";
     public static final String SYNCHED_ENTITY_DATA = "net.minecraft.network.syncher.SynchedEntityData";
@@ -138,6 +154,27 @@ public final class Rules {
             rules.add(new Rule(prefix + ".isDeadOrDying", owner, "isDeadOrDying", "()Z",
                     Kind.REPLACE, deadBody, suppressDeath));
         }
+
+        // 身份守卫固定把受保护玩家换成 ManagedServerPlayer；它自己声明了 getHealth/isDeadOrDying 覆写
+        // （仅 super 委托），因此 Cutter 按“实际类链”做的一次性读侧包装会落到这个类上。守卫只按
+        // “class == managed”跳过、watchdog 只 repar targets 里的类，不覆盖它就会留下一个由身份守卫
+        // 自己制造出来的无人修复区（读侧可长期为 0、死亡判定被外层抢先返回）。这里与 Player/ServerPlayer
+        // 并列做同样的整段替换；isAlive 不是本次 P0-1 的必需项，暂不声明。
+        rules.add(new Rule("managed.getHealth", MANAGED_SERVER_PLAYER, "getHealth", "()F",
+                Kind.REPLACE, """
+                { return %1$s.getHealthBody($0); }
+                """, null));
+        rules.add(new Rule("managed.isDeadOrDying", MANAGED_SERVER_PLAYER, "isDeadOrDying", "()Z",
+                Kind.REPLACE, deadBody, suppressDeath));
+
+        // 客户端本地玩家同样会被换成死亡/安全子类；LocalPlayerIdentityGuard 恢复后的
+        // ManagedLocalPlayer 也声明了这两个覆写，Cutter 可能按实际类链再包一层。
+        rules.add(new Rule("managed_local.getHealth", MANAGED_LOCAL_PLAYER, "getHealth", "()F",
+                Kind.REPLACE, """
+                { return %1$s.getHealthBody($0); }
+                """, null));
+        rules.add(new Rule("managed_local.isDeadOrDying", MANAGED_LOCAL_PLAYER, "isDeadOrDying", "()Z",
+                Kind.REPLACE, deadBody, suppressDeath));
 
         rules.add(new Rule("living.tickDeath", LIVING_ENTITY, "tickDeath", "()V", Kind.HEAD, """
                 { if (%1$s.shouldSuppressDeath($0)) { return; } }

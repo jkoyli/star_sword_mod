@@ -70,6 +70,7 @@ public final class EditorSelfTest {
         documentationChecks();
         thirdTierUiChecks();
         modsScannerChecks();
+        thirdTierActionChecks();
         targetsChecks();
         filesystemChecks();
         trustChecks();
@@ -258,12 +259,14 @@ public final class EditorSelfTest {
     private void modsScannerChecks() {
         Path gameDir = null;
         Path overrideDir = null;
+        Path lonelyDir = null;
         String previous = System.getProperty(ModsScanner.MODS_DIR_PROPERTY);
         try {
             gameDir = Files.createTempDirectory("ss-third-tier-selftest-");
             Path mods = gameDir.resolve("mods");
             Files.createDirectories(mods);
             writeJar(mods.resolve("star_sword_mod-9.9.9.jar"), "self");
+            writeJar(mods.resolve("star_sword_early.jar"), "early-companion");
             writeJar(mods.resolve("forge-1.20.1-universal.jar"), "platform");
             writeJar(mods.resolve("trusted.jar"), "trusted");
             writeJar(mods.resolve("evil.jar"), "evil");
@@ -278,23 +281,49 @@ public final class EditorSelfTest {
                     StandardCharsets.UTF_8);
             TrustFile trust = TrustFile.read(config.resolve(PolicyFiles.TRUST_FILE));
             List<ModsScanner.ModJar> jars = ModsScanner.scan(gameDir, trust);
-            check("第三档扫描到 mods/ 与 run/mods 的 5 个 jar", jars.size() == 5);
+            check("第三档扫描到 mods/ 与 run/mods 的 6 个 jar", jars.size() == 6);
+            Map<String, ModsScanner.ModJar> byName = jars.stream().collect(
+                    Collectors.toMap(ModsScanner.ModJar::fileName, jar -> jar));
             Map<String, ModsScanner.Kind> kinds = jars.stream().collect(
                     Collectors.toMap(ModsScanner.ModJar::fileName, ModsScanner.ModJar::kind));
             check("W2 本模组按文件名识别",
                     kinds.get("star_sword_mod-9.9.9.jar") == ModsScanner.Kind.SELF);
+            check("W2 同目录 star_sword_early.jar companion 判 W2（与 SelfExempt 对齐）",
+                    kinds.get("star_sword_early.jar") == ModsScanner.Kind.SELF
+                            && !byName.get("star_sword_early.jar").blocked());
             check("W1 平台按平台组件名识别",
                     kinds.get("forge-1.20.1-universal.jar") == ModsScanner.Kind.PLATFORM);
             check("W3 trust 按 SHA/路径识别",
                     kinds.get("trusted.jar") == ModsScanner.Kind.TRUST);
-            check("未知 jar 判未授权（将被拦）",
+            check("未知 jar 判未授权（tier=3 才拦）",
                     kinds.get("evil.jar") == ModsScanner.Kind.UNAUTHORIZED);
             check("run/mods 下的 jar 也被扫描",
                     kinds.get("nested.jar") == ModsScanner.Kind.UNAUTHORIZED);
+            check("未授权行 tier≠3 显示“未授权（tier=3 才拦）”",
+                    "未授权（tier=3 才拦）".equals(byName.get("evil.jar").verdict(false))
+                            && "未授权（tier=3 才拦）".equals(byName.get("nested.jar").verdict(false)));
+            check("未授权行 tier=3 才显示“已拦截”",
+                    "已拦截".equals(byName.get("evil.jar").verdict(true)));
+            check("W1/W2/W3 行在任何 tier 都显示类别",
+                    "W1 平台".equals(byName.get("forge-1.20.1-universal.jar").verdict(true))
+                            && "W2 本模组".equals(byName.get("star_sword_early.jar").verdict(true))
+                            && "W3 trust".equals(byName.get("trusted.jar").verdict(false))
+                            && "W2 本模组".equals(byName.get("star_sword_mod-9.9.9.jar").verdict(false)));
             check("每个 jar 都有 12 位 SHA-12",
                     jars.stream().allMatch(jar -> jar.sha12().length() == 12));
-            check("未授权 jar 数量 = 2",
+            check("未授权 jar 数量 = 2（early companion 不在其中）",
                     jars.stream().filter(ModsScanner.ModJar::blocked).count() == 2);
+
+            // 反例：单独放置、没有同目录主 jar 的 star_sword_early.jar 仍是未授权。
+            lonelyDir = Files.createTempDirectory("ss-early-lonely-");
+            Path lonelyMods = lonelyDir.resolve("mods");
+            Files.createDirectories(lonelyMods);
+            writeJar(lonelyMods.resolve("star_sword_early.jar"), "lonely-early");
+            System.setProperty(ModsScanner.MODS_DIR_PROPERTY, lonelyMods.toString());
+            List<ModsScanner.ModJar> lonely = ModsScanner.scan(gameDir, trust);
+            check("反例：没有主 jar 同级的 star_sword_early.jar 判未授权",
+                    lonely.size() == 1
+                            && lonely.get(0).kind() == ModsScanner.Kind.UNAUTHORIZED);
 
             overrideDir = Files.createTempDirectory("ss-mods-dir-override-");
             Path custom = overrideDir.resolve("mods");
@@ -314,6 +343,246 @@ public final class EditorSelfTest {
             }
             deleteTree(gameDir);
             deleteTree(overrideDir);
+            deleteTree(lonelyDir);
+        }
+    }
+
+    private void thirdTierActionChecks() {
+        Path gameDir = null;
+        Path failDir = null;
+        try {
+            gameDir = Files.createTempDirectory("ss-third-tier-actions-");
+            Path mods = gameDir.resolve("mods");
+            Files.createDirectories(mods);
+            writeJar(mods.resolve("star_sword_mod-9.9.9.jar"), "self");
+            writeJar(mods.resolve("star_sword_early.jar"), "early-companion");
+            writeJar(mods.resolve("forge-1.20.1-universal.jar"), "platform");
+            writeJar(mods.resolve("approved.jar"), "approved");
+            writeJar(mods.resolve("untrusted.jar"), "untrusted");
+            writeJar(mods.resolve("super-steve.jar"), "super-steve");
+            Path config = gameDir.resolve(PolicyFiles.CONFIG_DIR);
+            Files.createDirectories(config);
+            Path trustFile = config.resolve(PolicyFiles.TRUST_FILE);
+            String approvedSha = ModsScanner.sha256(mods.resolve("approved.jar"));
+            Files.writeString(trustFile,
+                    "# header\n{\"path\":\"mods/approved.jar\",\"sha256\":\""
+                            + approvedSha + "\"}\n",
+                    StandardCharsets.UTF_8);
+            PolicyFiles files = new PolicyFiles(gameDir);
+            TrustFile trust = files.readTrust();
+
+            List<ModsScanner.ModJar> jars = ModsScanner.scan(gameDir, trust);
+            Map<String, ModsScanner.ModJar> byName = jars.stream().collect(
+                    Collectors.toMap(ModsScanner.ModJar::fileName, jar -> jar));
+            ModsScanner.ModJar self = byName.get("star_sword_mod-9.9.9.jar");
+            ModsScanner.ModJar early = byName.get("star_sword_early.jar");
+            ModsScanner.ModJar platform = byName.get("forge-1.20.1-universal.jar");
+            ModsScanner.ModJar approved = byName.get("approved.jar");
+            ModsScanner.ModJar untrusted = byName.get("untrusted.jar");
+            ModsScanner.ModJar steve = byName.get("super-steve.jar");
+
+            check("动作前置：W2 early companion 不是未授权",
+                    early.kind() == ModsScanner.Kind.SELF && !early.blocked());
+            check("取消黑名单只对未授权行可操作",
+                    ThirdTierActions.canCancelBlacklist(untrusted)
+                            && ThirdTierActions.canCancelBlacklist(steve)
+                            && !ThirdTierActions.canCancelBlacklist(platform)
+                            && !ThirdTierActions.canCancelBlacklist(self)
+                            && !ThirdTierActions.canCancelBlacklist(early)
+                            && !ThirdTierActions.canCancelBlacklist(approved));
+            check("加入黑名单只对 W3 行可操作",
+                    ThirdTierActions.canAddBlacklist(approved)
+                            && !ThirdTierActions.canAddBlacklist(platform)
+                            && !ThirdTierActions.canAddBlacklist(self)
+                            && !ThirdTierActions.canAddBlacklist(early)
+                            && !ThirdTierActions.canAddBlacklist(untrusted));
+            check("W1/W2 加入黑名单被拒绝并提示平台/本模组受保护",
+                    ThirdTierActions.rejectReason(platform, ThirdTierActions.Action.BLACKLIST)
+                            .contains("平台/本模组受保护")
+                            && ThirdTierActions.rejectReason(early, ThirdTierActions.Action.BLACKLIST)
+                            .contains("平台/本模组受保护")
+                            && ThirdTierActions.rejectReason(self, ThirdTierActions.Action.BLACKLIST)
+                            .contains("平台/本模组受保护"));
+            check("未授权行不能重复加入黑名单",
+                    ThirdTierActions.rejectReason(untrusted, ThirdTierActions.Action.BLACKLIST)
+                            .contains("已在黑名单/未授权"));
+            check("W3 行不能重复加入白名单",
+                    ThirdTierActions.rejectReason(approved, ThirdTierActions.Action.WHITELIST)
+                            .contains("已在白名单"));
+
+            // tier=3 时按钮可用（tier 不限制编辑，只影响是否执行拦截）。
+            List<ModsScanner.ModJar> selectedUnauthorized = List.of(untrusted, steve, platform);
+            check("tier=3 时“取消黑名单”按钮对未授权选中行可用",
+                    ThirdTierActions.actionEnabled(selectedUnauthorized,
+                            ThirdTierActions.Action.WHITELIST, true));
+            check("tier=1 时同样可编辑 trust.jsonl",
+                    ThirdTierActions.actionEnabled(selectedUnauthorized,
+                            ThirdTierActions.Action.WHITELIST, false));
+            check("tier=3 时“加入黑名单”按钮对 W3 选中行可用",
+                    ThirdTierActions.actionEnabled(List.of(approved),
+                            ThirdTierActions.Action.BLACKLIST, true));
+            check("只选中 W1/W2 时两个按钮都不可用",
+                    !ThirdTierActions.actionEnabled(List.of(platform, early),
+                            ThirdTierActions.Action.WHITELIST, true)
+                            && !ThirdTierActions.actionEnabled(List.of(platform, early),
+                            ThirdTierActions.Action.BLACKLIST, true));
+
+            // 确认框文案：jar 名、SHA-12、数量、操作后状态与运行中代价。
+            String whiteConfirm = ThirdTierActions.confirmMessage(
+                    ThirdTierActions.Action.WHITELIST, List.of(untrusted, steve), true);
+            check("白名单确认框含 jar 名/SHA-12/数量/操作后状态",
+                    whiteConfirm.contains("untrusted.jar")
+                            && whiteConfirm.contains(untrusted.sha12())
+                            && whiteConfirm.contains("super-steve.jar")
+                            && whiteConfirm.contains("2 个")
+                            && whiteConfirm.contains("操作后状态")
+                            && whiteConfirm.contains("W3 白名单"));
+            check("白名单确认框提示撤销 V2–V9/V11 与 V1 不可逆",
+                    whiteConfirm.contains("V2–V9/V11") && whiteConfirm.contains("V1")
+                            && whiteConfirm.contains("不可逆"));
+            String blackConfirm = ThirdTierActions.confirmMessage(
+                    ThirdTierActions.Action.BLACKLIST, List.of(approved), true);
+            check("黑名单确认框提示 tier=3 下已加载类可能被处置、V1 不可逆、重启恢复",
+                    blackConfirm.contains("approved.jar")
+                            && blackConfirm.contains("已加载类可能开始被处置")
+                            && blackConfirm.contains("V1 不可逆")
+                            && blackConfirm.contains("重启进程才能完全恢复"));
+            check("tier≠3 的确认框/提示写明只有 tier=3 才会拦",
+                    ThirdTierActions.confirmMessage(ThirdTierActions.Action.WHITELIST,
+                            List.of(untrusted), false).contains("只有 tier=3 才会拦")
+                            && ThirdTierActions.tierNote(false).contains("只有 tier=3 才会拦"));
+            check("tier=3 的提示写明未授权会被拦截",
+                    ThirdTierActions.tierNote(true).contains("pluginguard.tier=3"));
+
+            // 全选未授权：行下标与未授权数量一致。
+            List<Integer> allUnauthorizedRows = ThirdTierActions.unauthorizedRows(jars);
+            check("全选未授权返回全部未授权行",
+                    allUnauthorizedRows.size() == 2
+                            && jars.get(allUnauthorizedRows.get(0)).blocked()
+                            && jars.get(allUnauthorizedRows.get(1)).blocked());
+
+            // 多选取消黑名单：只处理未授权行，W1/W2 被拒绝/跳过。
+            ThirdTierActions.Result white = ThirdTierActions.apply(
+                    List.of(untrusted, steve, platform, early, approved),
+                    ThirdTierActions.Action.WHITELIST, trust);
+            check("多选取消黑名单：仅 2 个未授权行生效，W1/W2/W3 被跳过",
+                    white.applied() == 2 && white.skipped() == 3
+                            && white.appliedJars().contains(untrusted)
+                            && white.appliedJars().contains(steve));
+            try {
+                TrustFile saved = trust.save();
+                trust = saved;
+            } catch (RuntimeException error) {
+                fail("取消黑名单写入 trust.jsonl 失败: " + error);
+                return;
+            }
+            String trustText = Files.readString(trustFile, StandardCharsets.UTF_8);
+            check("trust.jsonl 增加了未授权 jar 的完整 SHA-256 与路径",
+                    trustText.contains(untrusted.sha256())
+                            && trustText.contains("mods/untrusted.jar")
+                            && trustText.contains(steve.sha256())
+                            && trustText.contains("mods/super-steve.jar"));
+            check("原有 trust 条目与注释仍在",
+                    trustText.contains(approvedSha) && trustText.startsWith("# header"));
+            check("trust 保存后无临时文件残留", noTempFiles(config));
+            List<ModsScanner.ModJar> afterWhite = ModsScanner.scan(gameDir, trust);
+            Map<String, ModsScanner.ModJar> afterWhiteByName = afterWhite.stream().collect(
+                    Collectors.toMap(ModsScanner.ModJar::fileName, jar -> jar));
+            check("rescan 后未授权行变 W3",
+                    afterWhiteByName.get("untrusted.jar").kind() == ModsScanner.Kind.TRUST
+                            && afterWhiteByName.get("super-steve.jar").kind() == ModsScanner.Kind.TRUST);
+            check("rescan 后 W1/W2/原有 W3 判定不变",
+                    afterWhiteByName.get("forge-1.20.1-universal.jar").kind()
+                            == ModsScanner.Kind.PLATFORM
+                            && afterWhiteByName.get("star_sword_early.jar").kind()
+                            == ModsScanner.Kind.SELF
+                            && afterWhiteByName.get("approved.jar").kind()
+                            == ModsScanner.Kind.TRUST);
+            check("rescan 后未授权（黑名单）为空",
+                    ThirdTierActions.unauthorizedRows(afterWhite).isEmpty());
+
+            // 重复加入白名单不会重复写条目。
+            ThirdTierActions.Result duplicate = ThirdTierActions.apply(
+                    List.of(untrusted), ThirdTierActions.Action.WHITELIST, trust);
+            check("重复取消黑名单不写重复条目",
+                    duplicate.applied() == 0
+                            && !duplicate.firstSkipReason().isBlank());
+
+            // 多选加入黑名单：只移除选中的 W3 条目，W1/W2/未授权被跳过，其它 trust 条目保留。
+            ModsScanner.ModJar steveW3 = afterWhiteByName.get("super-steve.jar");
+            ModsScanner.ModJar untrustedW3 = afterWhiteByName.get("untrusted.jar");
+            ModsScanner.ModJar platformW1 = afterWhiteByName.get("forge-1.20.1-universal.jar");
+            ModsScanner.ModJar earlyW2 = afterWhiteByName.get("star_sword_early.jar");
+            ThirdTierActions.Result black = ThirdTierActions.apply(
+                    List.of(steveW3, untrustedW3, platformW1, earlyW2),
+                    ThirdTierActions.Action.BLACKLIST, trust);
+            check("多选加入黑名单：仅 2 个 W3 行生效，W1/W2 被跳过",
+                    black.applied() == 2 && black.skipped() == 2);
+            try {
+                trust = trust.save();
+            } catch (RuntimeException error) {
+                fail("加入黑名单写入 trust.jsonl 失败: " + error);
+                return;
+            }
+            String afterBlackText = Files.readString(trustFile, StandardCharsets.UTF_8);
+            check("加入黑名单后条目已删除，其它 trust 条目保留",
+                    !afterBlackText.contains(untrusted.sha256())
+                            && !afterBlackText.contains("mods/untrusted.jar")
+                            && !afterBlackText.contains(steve.sha256())
+                            && afterBlackText.contains(approvedSha)
+                            && afterBlackText.contains("mods/approved.jar"));
+            List<ModsScanner.ModJar> afterBlack = ModsScanner.scan(gameDir, trust);
+            Map<String, ModsScanner.ModJar> afterBlackByName = afterBlack.stream().collect(
+                    Collectors.toMap(ModsScanner.ModJar::fileName, jar -> jar));
+            check("rescan 后移出信任的行变回未授权",
+                    afterBlackByName.get("untrusted.jar").kind() == ModsScanner.Kind.UNAUTHORIZED
+                            && afterBlackByName.get("super-steve.jar").kind()
+                            == ModsScanner.Kind.UNAUTHORIZED);
+            check("rescan 后 approved.jar 仍是 W3 且 W2 early 不被拦",
+                    afterBlackByName.get("approved.jar").kind() == ModsScanner.Kind.TRUST
+                            && afterBlackByName.get("star_sword_early.jar").kind()
+                            == ModsScanner.Kind.SELF);
+            check("rescan 后所有未授权行重新出现在全选里",
+                    ThirdTierActions.unauthorizedRows(afterBlack).size() == 2);
+
+            // 写盘失败：trust.jsonl 位置是目录 -> 保存失败，不留半写/临时文件，磁盘状态不变。
+            failDir = Files.createTempDirectory("ss-third-tier-writefail-");
+            Path failMods = failDir.resolve("mods");
+            Files.createDirectories(failMods);
+            writeJar(failMods.resolve("pending.jar"), "pending");
+            Path failConfig = failDir.resolve(PolicyFiles.CONFIG_DIR);
+            Files.createDirectories(failConfig);
+            Path failTrust = failConfig.resolve(PolicyFiles.TRUST_FILE);
+            Files.createDirectories(failTrust); // 目录占位，模拟写盘失败
+            PolicyFiles failFiles = new PolicyFiles(failDir);
+            TrustFile failDraft = failFiles.readTrust();
+            List<ModsScanner.ModJar> failJars = ModsScanner.scan(failDir, failDraft);
+            ModsScanner.ModJar pending = failJars.stream()
+                    .filter(jar -> jar.fileName().equals("pending.jar")).findFirst().orElse(null);
+            ThirdTierActions.Result failResult = pending == null
+                    ? null : ThirdTierActions.apply(List.of(pending),
+                    ThirdTierActions.Action.WHITELIST, failDraft);
+            boolean failedAsExpected = false;
+            if (failResult != null && failResult.applied() == 1) {
+                try {
+                    failDraft.save();
+                } catch (RuntimeException expected) {
+                    failedAsExpected = true;
+                }
+            }
+            check("写盘失败被拒绝（没有假装成功）", failedAsExpected);
+            check("写盘失败不留半写且磁盘状态不变（原目录仍在、无临时文件、读回为空）",
+                    Files.isDirectory(failTrust) && noTempFiles(failConfig)
+                            && TrustFile.read(failTrust).validEntries().isEmpty()
+                            && failFiles.readTrust().validEntries().isEmpty());
+            check("写盘失败后按磁盘重读与内存草稿不一致（调用方必须回滚）",
+                    failDraft.validEntries().size() == 1
+                            && failFiles.readTrust().validEntries().isEmpty());
+        } catch (Exception error) {
+            fail("第三档白/黑名单操作自检异常: " + error);
+        } finally {
+            deleteTree(gameDir);
+            deleteTree(failDir);
         }
     }
 

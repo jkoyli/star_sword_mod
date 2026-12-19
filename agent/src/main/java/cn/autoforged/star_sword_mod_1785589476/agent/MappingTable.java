@@ -123,6 +123,22 @@ public final class MappingTable {
         table.put("net/minecraft/world/entity/player/Player", playerDie);
         table.put("net/minecraft/server/level/ServerPlayer", new HashMap<>(playerDie));
 
+        // ManagedServerPlayer 是 mod 自建子类，但 reobfJar 会把它的覆写同样改名成 SRG：
+        // javap 已核对 reobf 产物里是 m_21223_（getHealth）与 m_21224_（isDeadOrDying）。
+        // 不写这一节，managed.* 两条规则在生产环境会落到“方法不存在”而静默跳过。
+        Map<String, String> managed = new HashMap<>();
+        managed.put("getHealth ()F", "m_21223_");
+        managed.put("isDeadOrDying ()Z", "m_21224_");
+        table.put("cn/autoforged/star_sword_mod_1785589476/selfguard/identity/ManagedServerPlayer",
+                managed);
+
+        // 客户端受管本地玩家同构：reobfJar 会把它的 getHealth/isDeadOrDying 覆写改名成 SRG。
+        Map<String, String> managedLocal = new HashMap<>();
+        managedLocal.put("getHealth ()F", "m_21223_");
+        managedLocal.put("isDeadOrDying ()Z", "m_21224_");
+        table.put("cn/autoforged/star_sword_mod_1785589476/client/ManagedLocalPlayer",
+                managedLocal);
+
         // LocalPlayer **覆写**了 tickDeath（客户端就是这么把 deathTime 推到 1 的）。
         // 只声明 tickDeath：它的 getHealth/isDeadOrDying 是继承来的，规则会落到"方法不存在"。
         Map<String, String> localPlayer = new HashMap<>();

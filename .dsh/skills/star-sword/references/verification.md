@@ -9,18 +9,19 @@
 `.\build.ps1` 会自动探测 JDK 17（可用 `STAR_SWORD_JDK17` 指定）。
 
 ```powershell
-# 只验证编译（离线；三个参数不要省）
-.\gradlew.bat compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+# 只验证编译（离线；三个参数不要省；改到 agent 模块/共享 agent 入口时同时编 :agent:compileJava）
+.\gradlew.bat compileJava :agent:compileJava -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
 
-# 出可安装产物（必须 reobf）
-.\gradlew.bat jar reobfJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
+# 出可安装产物（必须 reobf；native DLL 有改动/需要确认内嵌版本时加 -PssNativeLib=<绝对路径>）
+.\gradlew.bat jar reobfJar -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline `
+  "-PssNativeLib=<绝对路径>\starsword_jvmti.dll"
 
 # 或交给 build.ps1 选 JDK
 .\build.ps1 clean build
 .\build.ps1 --offline build
 
 # 发布包（dist/star_sword_mod-<ver>.JAR + .sha256）
-.\gradlew.bat distJar "-PssNativeLib=native\starsword_jvmti\build-260\starsword_jvmti.dll" `
+.\gradlew.bat distJar "-PssNativeLib=<绝对路径>\starsword_jvmti.dll" `
   -x createMinecraftArtifacts -I gradle\offline-pins.gradle --offline
 ```
 
@@ -56,8 +57,31 @@ java -cp "build\tools-260;build\classes-260" JvmtiLockTest
 java -cp "build\tools-260;build\classes-260" EventGateTest
 ```
 
+### 对抗 / 身份守卫 / SelfGuard（2026-12-19 起新增）
+
+```powershell
+# 规则的 target/owner/SRG/桥接方法（纯 agent）
+javac -encoding UTF-8 -d build\tools-test -cp "agent\build\classes\java\main" tools\ManagedIdentityRulesTest.java
+java -cp "build\tools-test;agent\build\classes\java\main" ManagedIdentityRulesTest
+
+# 自定义死亡载荷自动识别（纯 JDK）
+javac -encoding UTF-8 -cp "build\classes\java\main" -d build\tools-deathpacket tools\DeathPacketGuardTest.java
+java -cp "build\tools-deathpacket;build\classes\java\main" DeathPacketGuardTest
+
+# SelfGuard 清册/运行期指纹/恢复复核
+javac -encoding UTF-8 -cp "build\classes\java\main" -d build\tools-p0-2 tools\SelfGuardTest.java tools\GuardRuntimeTest.java
+java -cp "build\tools-p0-2;build\classes\java\main" SelfGuardTest
+java -cp "build\tools-p0-2;build\classes\java\main" GuardRuntimeTest
+javac -encoding UTF-8 -cp "build\classes\java\main" -d build\tools-selfguard-digest tools\SelfGuardRuntimeDigestTest.java
+java -cp "build\tools-selfguard-digest;build\classes\java\main" SelfGuardRuntimeDigestTest
+
+# jar 内规则/映射（构建产物更新后重跑）
+java -cp "build\tools-test;agent\build\classes\java\main" AgentBundleTest build\libs\star_sword_mod-2.6.3.jar build\moddev\artifacts\namedToIntermediate.tsrg
+java -cp "build\tools-test;agent\build\classes\java\main" MappingTableTest build\moddev\artifacts\namedToIntermediate.tsrg
+```
+
 - 输出目录存在历史差异：`build\tools-test`、`build\tools-260`、`build\classes-260`、`build\admission-test`、
-  `build\tools-test-s3`、`build\tools-l3` 等都可能出现。先检查目录；缺类时按对应 docs 的命令编译测试类
+  `build\tools-test-s3`、`build\tools-l3`、`build\tools-p0-2`、`build\tools-selfguard-digest`、`build\tools-deathpacket` 等都可能出现。先检查目录；缺类时按对应 docs 的命令编译测试类
   到你自己的输出目录，不要改生产包。
 - 测试的编译 classpath 依测试不同：纯 JDK 测试只需自身；涉及主代码的加 `build\classes\java\main`；
   涉及 agent 的加 `agent\build\classes\java\main`；涉及 ASM 的要加 ASM jar（查该测试所属 docs）。
@@ -71,11 +95,15 @@ cmd /c tools\jvmti-attach\build.cmd
 powershell -NoProfile -ExecutionPolicy Bypass -File native\patch\selftest.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selfcheck.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-m0-selftest.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\selftest\run-nativecmd-selftest.ps1 `
+  -DllPath "<绝对路径>\starsword_jvmti.dll" -NoBuild
 ```
 
-其余 `run-*-selftest.ps1`（m2/dump/check/jniops/watchdog/verify/invariant/attachguard/jvmtilock/injectguard 等）
-按任务选择。重建 DLL 用本机 MinGW 脚本（`%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1 -BuildDir <目录>`），
-**不是** `build-win.ps1`（MSVC-only，缺 cl.exe 会 exit 2）。
+其余 `run-*-selftest.ps1`（m2/dump/check/jniops/watchdog/verify/invariant/attachguard/jvmtilock/injectguard/selfheal 等）
+按任务选择。`run-nativecmd-selftest.ps1` 覆盖 `classdigest`（SelfGuard 运行期指纹）；它从本仓库 `config/star_sword/` 读取策略时会受现有 `policy.state.tsv` 干扰，建议在一个空的临时工作目录下运行。重建 DLL 用本机 MinGW 脚本：
+`powershell -NoProfile -ExecutionPolicy Bypass -File native\starsword_jvmti\build-mingw.ps1 -BuildDir native\starsword_jvmti\build-<name>`
+（或 `%LOCALAPPDATA%\native-toolchain\build-jvmti.ps1 -BuildDir <目录>`）；**不是** `build-win.ps1`（MSVC-only，缺 cl.exe 会 exit 2）。
+重建后核对 DLL PE 头（不能是全零）与打包 jar 内的 SHA-256；`-PssNativeLib` 要传绝对路径。
 
 ### 真机脚本
 

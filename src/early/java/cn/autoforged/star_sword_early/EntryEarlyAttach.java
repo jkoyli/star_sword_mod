@@ -303,6 +303,16 @@ final class EntryEarlyAttach {
         StringBuilder out = new StringBuilder();
         out.append("log=").append(gameDir.resolve("logs/star_sword_jvmti.log").toAbsolutePath());
         out.append(",attachguardreadywait=").append(READY_WAIT_MS);
+        // policy 的 attachguard 真正接线到 native：读实际生效的 policy.json（mods/config 兼容
+        // override 优先），解析失败/缺失一律回落 block（绝不把 policy 失败当 off）。
+        EarlyAttachGuardPolicy.Effective attachguard =
+                EarlyAttachGuardPolicy.effectiveAttachguard(gameDir);
+        out.append(",attachguard=").append(attachguard.value());
+        out.append(",attachguardsource=").append(attachguard.source());
+        log("entry.attachguard value=" + attachguard.value()
+                + " source=" + attachguard.source()
+                + " policy=" + attachguard.path()
+                + (attachguard.fallback() ? " fallback=" + attachguard.reason() : ""));
         String extra = properties(gameDir.resolve("config/star_sword/agent.properties"))
                 .getOrDefault("star_sword.native.options", "");
         if (!extra.isBlank()) {

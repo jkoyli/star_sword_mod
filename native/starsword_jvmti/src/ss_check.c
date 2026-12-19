@@ -123,6 +123,237 @@ static void ss_check_body_hex(const unsigned char *bytes, jint len, char *out, s
     ss_hex_encode(bytes, (size_t)n, out, out_size);
 }
 
+static int ss_check_append(char **buf, size_t *len, size_t *cap,
+                           const char *data, size_t count)
+{
+    size_t need;
+    size_t next;
+    char *grown;
+
+    if (count == 0) {
+        return 1;
+    }
+    need = *len + count;
+    if (need < *len) {
+        return 0;
+    }
+    if (need > *cap) {
+        next = (*cap == 0) ? 4096u : *cap;
+        while (next < need) {
+            if (next > (size_t)-1 / 2u) {
+                return 0;
+            }
+            next *= 2u;
+        }
+        grown = (char *)realloc(*buf, next);
+        if (grown == NULL) {
+            return 0;
+        }
+        *buf = grown;
+        *cap = next;
+    }
+    memcpy(*buf + *len, data, count);
+    *len = need;
+    return 1;
+}
+
+/*
+ * 运行期类方法字节码聚合指纹。实现只读：不 retransform、不 redefine。
+ * 聚合文本包含类名、方法数、每个方法的名字/描述符/字节码长度/字节码 SHA-256；
+ * 任一方法体被 retransform/redefine 改动，聚合 SHA-256 就会变化。
+ */
+int ss_check_class_digest(const char *class_dot, char *out_hex, size_t out_size,
+                          int *method_count, int *skipped,
+                          char *reason, size_t reason_size)
+{
+    jvmtiEnv *jvmti_env = g_ss.jvmti;
+    JNIEnv *env = NULL;
+    jclass *classes = NULL;
+    jclass found = NULL;
+    jmethodID *methods = NULL;
+    jint total = 0;
+    jint methods_total = 0;
+    jint limit = 0;
+    jint i;
+    jvmtiError err = JVMTI_ERROR_NONE;
+    int frame_pushed = 0;
+    int ok = 0;
+    int skipped_count = 0;
+    int methods_with_code = 0;
+    char expected[SS_MAX_CLASS_NAME + 8];
+    char *sig = NULL;
+    char *aggregate = NULL;
+    size_t aggregate_len = 0;
+    size_t aggregate_cap = 0;
+    char header[SS_MAX_CLASS_NAME + 64];
+    const char *why = "unknown";
+
+    if (out_hex != NULL && out_size > 0) {
+        out_hex[0] = '\0';
+    }
+    if (reason != NULL && reason_size > 0) {
+        reason[0] = '\0';
+    }
+    if (method_count != NULL) {
+        *method_count = 0;
+    }
+    if (skipped != NULL) {
+        *skipped = 0;
+    }
+    if (class_dot == NULL || class_dot[0] == '\0') {
+        why = "bad-class";
+        goto done;
+    }
+    if (out_hex == NULL || out_size < SS_SHA256_HEX_SIZE) {
+        why = "out-size";
+        goto done;
+    }
+    if (jvmti_env == NULL || !g_ss.caps_bytecodes) {
+        why = "no-get-bytecodes";
+        goto done;
+    }
+    env = ss_check_get_env();
+    if (env == NULL) {
+        why = "no-jni-env";
+        goto done;
+    }
+    if ((*env)->PushLocalFrame(env, 32) == 0) {
+        frame_pushed = 1;
+    }
+
+    ss_name_to_signature(class_dot, expected, sizeof(expected));
+    err = (*jvmti_env)->GetLoadedClasses(jvmti_env, &total, &classes);
+    if (err != JVMTI_ERROR_NONE || classes == NULL) {
+        why = "getLoadedClasses";
+        goto done;
+    }
+    for (i = 0; i < total; i++) {
+        sig = NULL;
+        if ((*jvmti_env)->GetClassSignature(jvmti_env, classes[i], &sig, NULL)
+                != JVMTI_ERROR_NONE || sig == NULL) {
+            continue;
+        }
+        if (strcmp(sig, expected) == 0) {
+            found = classes[i];
+        }
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)sig);
+        sig = NULL;
+        if (found != NULL) {
+            break;
+        }
+    }
+    if (found == NULL) {
+        why = "class-not-loaded";
+        goto done;
+    }
+
+    err = (*jvmti_env)->GetClassMethods(jvmti_env, found, &methods_total, &methods);
+    if (err != JVMTI_ERROR_NONE || methods == NULL) {
+        why = "getClassMethods";
+        goto done;
+    }
+    limit = (methods_total > SS_CHECK_MAX_METHODS)
+            ? SS_CHECK_MAX_METHODS : methods_total;
+
+    snprintf(header, sizeof(header), "C\t%s\t%d\n", class_dot, (int)methods_total);
+    if (!ss_check_append(&aggregate, &aggregate_len, &aggregate_cap,
+                         header, strlen(header))) {
+        why = "alloc";
+        goto done;
+    }
+
+    for (i = 0; i < limit; i++) {
+        char *m_name = NULL;
+        char *m_sig = NULL;
+        unsigned char *bytecodes = NULL;
+        jint bytecode_count = 0;
+        char line[SS_MAX_CLASS_NAME * 2 + 128];
+        char sha[SS_SHA256_HEX_SIZE];
+
+        err = (*jvmti_env)->GetMethodName(jvmti_env, methods[i], &m_name, &m_sig, NULL);
+        if (err != JVMTI_ERROR_NONE || m_name == NULL || m_sig == NULL) {
+            if (m_name != NULL) {
+                (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_name);
+            }
+            if (m_sig != NULL) {
+                (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_sig);
+            }
+            skipped_count++;
+            why = "getMethodName";
+            continue;
+        }
+
+        err = (*jvmti_env)->GetBytecodes(jvmti_env, methods[i], &bytecode_count, &bytecodes);
+        if (err == JVMTI_ERROR_NONE && bytecodes != NULL && bytecode_count > 0) {
+            ss_sha256_hex_of(bytecodes, (size_t)bytecode_count, sha);
+            snprintf(line, sizeof(line), "M\t%s\t%s\t%d\t%s\n",
+                     m_name, m_sig, (int)bytecode_count, sha);
+            methods_with_code++;
+        } else {
+            snprintf(line, sizeof(line), "M\t%s\t%s\tnocode\n", m_name, m_sig);
+            skipped_count++;
+        }
+        if (!ss_check_append(&aggregate, &aggregate_len, &aggregate_cap,
+                             line, strlen(line))) {
+            why = "alloc";
+            (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_name);
+            (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_sig);
+            if (bytecodes != NULL) {
+                (void)(*jvmti_env)->Deallocate(jvmti_env, bytecodes);
+            }
+            goto done;
+        }
+        if (bytecodes != NULL) {
+            (void)(*jvmti_env)->Deallocate(jvmti_env, bytecodes);
+        }
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_name);
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)m_sig);
+    }
+
+    if (methods_total > limit) {
+        skipped_count += (int)(methods_total - limit);
+    }
+    ss_sha256_hex_of(aggregate, aggregate_len, out_hex);
+    if (method_count != NULL) {
+        *method_count = (int)methods_total;
+    }
+    if (skipped != NULL) {
+        *skipped = skipped_count;
+    }
+    if (methods_with_code == 0) {
+        /* 没有方法体可回读：仍返回稳定指纹，但明确标记，SelfGuard 可据此降级。 */
+        why = "no-method-code";
+    } else {
+        ok = 1;
+    }
+
+done:
+    if (sig != NULL && jvmti_env != NULL) {
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)sig);
+    }
+    if (methods != NULL && jvmti_env != NULL) {
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)methods);
+    }
+    if (classes != NULL && jvmti_env != NULL) {
+        (void)(*jvmti_env)->Deallocate(jvmti_env, (unsigned char *)classes);
+    }
+    if (frame_pushed) {
+        (void)(*env)->PopLocalFrame(env, NULL);
+    }
+    free(aggregate);
+    if (!ok) {
+        if (out_hex != NULL && out_size > 0) {
+            out_hex[0] = '\0';
+        }
+        if (reason != NULL && reason_size > 0) {
+            ss_strlcpy(reason, why, reason_size);
+        }
+    } else if (reason != NULL && reason_size > 0) {
+        reason[0] = '\0';
+    }
+    return ok;
+}
+
 /*
  * 对一个已找到的类：写 `check.class present=1`，再逐方法 GetBytecodes 回读。
  * 计数全部通过出参返回（本线程私有，无并发写），仅日志行的全局计数用原子自增。

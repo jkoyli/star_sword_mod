@@ -37,6 +37,24 @@ extern "C" {
 int ss_check_start(jvmtiEnv *jvmti_env);
 
 /*
+ * 运行期类方法字节码聚合指纹（供 nativecmd `classdigest` / SelfGuard 使用）：
+ *
+ *  - 用 GetLoadedClasses + GetClassSignature 找到 `class_dot`（点号类名）；
+ *  - 对每个方法 GetBytecodes，把「方法名 + 描述符 + 长度 + 字节码 SHA-256」按
+ *    GetClassMethods 的顺序拼接，再整体做 SHA-256；
+ *  - 不调用 retransform/redefine，不改任何类，只读当前已应用字节；
+ *  - 每个类最多 SS_CHECK_MAX_METHODS 个方法（超出部分记入 skipped）；
+ *  - 成功返回 1，并把 64 位小写 hex 写入 out_hex（至少 65 字节）；
+ *    失败返回 0，reason 写入可辨识原因（如 class-not-loaded / no-get-bytecodes）。
+ *
+ * 指纹用于“同一进程内基线 vs 当前”的比较；方法顺序相同是前提（redefine 不允许
+ * 增删方法，因此对正常 redefinition 稳定）。
+ */
+int ss_check_class_digest(const char *class_dot, char *out_hex, size_t out_size,
+                          int *method_count, int *skipped,
+                          char *reason, size_t reason_size);
+
+/*
  * applied 取证请求通道（与 check 共用本模块的类/方法查找与 GetBytecodes 代码）：
  *
  *  - 只有 `applydump=1` 且 dumpDir 可用时启动一个独立 agent 线程；

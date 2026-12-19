@@ -103,6 +103,7 @@ $script:FieldToKey = [ordered]@{
     'attachguard_trust_path' = 'attachguard.trust'
     'attachguard_ready_path' = 'attachguardready'
     'attachguard_ready_wait_ms' = 'attachguardreadywait'
+    'attachguard_source'    = 'attachguardsource'
     'attachguard_key'       = 'sskey'
     'attachguard_key_file'  = 'sskeyfile'
 }

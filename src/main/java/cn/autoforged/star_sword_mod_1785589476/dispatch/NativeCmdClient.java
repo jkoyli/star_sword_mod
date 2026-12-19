@@ -31,7 +31,9 @@ import java.util.regex.Pattern;
  * </pre>
  *
  * <p>安全：命令文件由本进程写（首行 PID），native 侧再校验一次；Java 侧在这里先做
- * 参数白名单与类名过滤，绝不下发“平台/我方类”或任意字符串。
+ * 参数白名单与类名过滤，绝不下发“平台/我方类”或任意字符串。只读的
+ * {@code classdigest} 是例外：它只允许合法类名，不拒绝平台/我方类，因为 SelfGuard
+ * 需要读取这些类的方法指纹；它不写任何字节。
  *
  * <p>本类刻意不依赖 Minecraft；只做文件格式、序号、PID 与结果解析，便于离线单测。
  */
@@ -60,7 +62,10 @@ public final class NativeCmdClient {
     private static final Set<String> COMMANDS = new LinkedHashSet<>(List.of(
             "hollow", "restore", "deepremove", "swapcontainer", "rereg", "status", "panic",
             "ctrl.set", "ctrl.get", "ctrl.dump", "seatguard.readd", "seatguard.status",
-            "selfguard.restore", "policy.reload"));
+            "selfguard.restore", "classdigest", "policy.reload"));
+
+    /** classdigest 的等待上限：只读 GetBytecodes，正常远小于此值。 */
+    private static final long CLASS_DIGEST_TIMEOUT_MS = 3_000L;
 
     private static final AtomicLong LOCAL_SEQ = new AtomicLong();
     private static final Set<Long> PROCESSED = Collections.synchronizedSet(new LinkedHashSet<>());
@@ -89,6 +94,17 @@ public final class NativeCmdClient {
             raw = DEFAULT_DIR;
         }
         return Paths.get(raw);
+    }
+
+    /**
+     * nativecmd 是否“有机会可用”：开关打开且目录已存在。
+     *
+     * <p>SelfGuard 的周期检查不能每次都对不存在的 nativecmd 目录等满
+     * {@value #CLASS_DIGEST_TIMEOUT_MS}ms；目录存在是 native 侧已装配通道的最低保底证据，
+     * 真正的失败仍由等待结果与 SelfGuard 的退避处理。
+     */
+    public static boolean available() {
+        return enabled() && Files.isDirectory(dir());
     }
 
     public static long currentPid() {
@@ -175,6 +191,23 @@ public final class NativeCmdClient {
                     "selfguard.restore", "policy.reload" -> {
                 if (values.length != 0) {
                     return "args";
+                }
+            }
+            case "classdigest" -> {
+                if (values.length != 1) {
+                    return "args";
+                }
+                List<String> classes = splitClasses(values[0]);
+                if (classes.isEmpty()) {
+                    return "no-class";
+                }
+                if (classes.size() > MAX_CLASSES) {
+                    return "too-many-classes";
+                }
+                for (String className : classes) {
+                    if (!JAVA_CLASS.matcher(className).matches()) {
+                        return "bad-class:" + className;
+                    }
                 }
             }
             case "ctrl.get" -> {
@@ -424,6 +457,62 @@ public final class NativeCmdClient {
                 return null;
             }
         }
+    }
+
+    /**
+     * 读取一批类的运行期方法字节码聚合指纹（nativecmd {@code classdigest}）。
+     *
+     * <p>结果只包含 native 成功返回、且 digest 为 64 位小写 hex 的类；通道不可用、超时、
+     * 部分失败时缺省项由调用方按“不可用”处理，不能当成“未篡改”。
+     *
+     * @param classNames 点号类名；最多 {@value #MAX_CLASSES} 个
+     */
+    public static Map<String, String> classDigests(List<String> classNames) {
+        if (!available() || classNames == null || classNames.isEmpty()) {
+            return Map.of();
+        }
+        List<String> cleaned = splitClasses(String.join(",", classNames));
+        if (cleaned.isEmpty() || cleaned.size() > MAX_CLASSES) {
+            return Map.of();
+        }
+        long seq = submit("classdigest", String.join(",", cleaned));
+        if (seq <= 0L) {
+            return Map.of();
+        }
+        Result result = awaitResult(seq, CLASS_DIGEST_TIMEOUT_MS);
+        if (result == null) {
+            lastError = "classdigest:timeout";
+            return Map.of();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String rawLine : result.raw().split("\\R")) {
+            String line = rawLine.trim();
+            if (!line.startsWith("class=")) {
+                continue;
+            }
+            String className = "";
+            String digest = "";
+            boolean ok = false;
+            for (String part : line.split("\\t")) {
+                int eq = part.indexOf('=');
+                if (eq <= 0) {
+                    continue;
+                }
+                String key = part.substring(0, eq);
+                String value = part.substring(eq + 1);
+                if ("class".equals(key)) {
+                    className = value;
+                } else if ("digest".equals(key)) {
+                    digest = value;
+                } else if ("ok".equals(key)) {
+                    ok = "1".equals(value);
+                }
+            }
+            if (ok && !className.isEmpty() && digest.matches("[0-9a-f]{64}")) {
+                out.put(className, digest);
+            }
+        }
+        return out;
     }
 
     private static ClassResult parseClassLine(String line) {

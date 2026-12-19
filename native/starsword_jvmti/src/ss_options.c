@@ -72,6 +72,7 @@ enum ss_opt_key {
     SS_KEY_ATTACHGUARDTRUST,
     SS_KEY_ATTACHGUARDREADY,
     SS_KEY_ATTACHGUARDREADYWAIT,
+    SS_KEY_ATTACHGUARDSOURCE,
     SS_KEY_SSKEY,
     SS_KEY_SSKEYFILE,
     SS_KEY_NATIVECMD,
@@ -115,7 +116,7 @@ static const char *const SS_KEY_NAMES[SS_KEY_COUNT] = {
     "snapshot", "snapshottest", "tablewatch",
     "applydump", "applydumppoll",
     "attachguard", "attachguardwait", "attachguardstatus", "attachguard.trust",
-    "attachguardready", "attachguardreadywait",
+    "attachguardready", "attachguardreadywait", "attachguardsource",
     "sskey", "sskeyfile",
     "nativecmd", "nativecmdms", "nativecmdspec",
     "deathtrap", "deathtrapclass", "deathtrapmethod", "deathtrapsig", "deathtrapslot",
@@ -278,12 +279,15 @@ void ss_options_defaults(ss_options *opts)
     opts->tick_ms = 0;
 
     /*
-     * ⑩ attachguard 默认 **audit**（最小干预的可观测档）：装 inline hook、记录每一次
-     * 运行期附加，然后无条件调用原 Agent_OnAttach。
-     * 绝不默认 block——"默认拒绝"会在用户不知情时锁死自己的 reclaim 路径。
+     * ⑩ attachguard 默认 **block**（独立拦截基线，与 PolicyCatalog 默认值同源）：
+     * 未豁免（sskey / trust 路径都未命中）时拒绝运行期 attach；就绪文件/命令身份未到齐时
+     * 先按 audit 待提升（见 ss_hook.c ready-pending），不静默永久放行。
+     * 显式 override（policy.json / attachguard= option）或 -Dstar_sword.attachguard=off
+     * 命令行 panic 才能降档；policy 缺失/损坏/未加载时保持本默认 block。
      * sskey/sskeyfile 是豁免凭据（与 attachguard.trust 路径 OR）；解析后由 native 判定。
      */
     opts->attachguard = SS_ATTACHGUARD_BLOCK;
+    opts->attachguard_source[0] = '\0';
     opts->attachguard_wait_ms = SS_ATTACHGUARD_WAIT_DEFAULT_MS;
     opts->attachguard_key[0] = '\0';
     opts->attachguard_key_file[0] = '\0';
@@ -823,7 +827,8 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
         ss_policy_seed("jvmtilock.mode", value);
         break;
     case SS_KEY_ATTACHGUARD:
-        /* off|audit|log|block（大小写不敏感）；未知值保持默认 audit 并计入 truncated（不猜） */
+        /* off|audit|log|block（大小写不敏感）；未知值保持默认 block 并计入 truncated（不猜） */
+        opts->attachguard_explicit = 1;
         if (ss_strcasecmp_ascii(value, "off") == 0 || ss_strcasecmp_ascii(value, "0") == 0
             || ss_strcasecmp_ascii(value, "false") == 0 || ss_strcasecmp_ascii(value, "panic") == 0) {
             opts->attachguard = SS_ATTACHGUARD_OFF;
@@ -834,6 +839,18 @@ static void ss_opt_segment(ss_options *opts, char *seg, int *last_list, unsigned
             opts->attachguard = SS_ATTACHGUARD_LOG;
         } else if (ss_strcasecmp_ascii(value, "block") == 0) {
             opts->attachguard = SS_ATTACHGUARD_BLOCK;
+        } else {
+            opts->truncated_count++;
+        }
+        break;
+    case SS_KEY_ATTACHGUARDSOURCE:
+        /* 来源诊断：policy / option / default；其它值忽略（不猜）。 */
+        if (ss_strcasecmp_ascii(value, "policy") == 0) {
+            ss_strlcpy(opts->attachguard_source, "policy", sizeof(opts->attachguard_source));
+        } else if (ss_strcasecmp_ascii(value, "option") == 0) {
+            ss_strlcpy(opts->attachguard_source, "option", sizeof(opts->attachguard_source));
+        } else if (ss_strcasecmp_ascii(value, "default") == 0) {
+            ss_strlcpy(opts->attachguard_source, "default", sizeof(opts->attachguard_source));
         } else {
             opts->truncated_count++;
         }

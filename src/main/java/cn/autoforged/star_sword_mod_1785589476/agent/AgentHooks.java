@@ -711,6 +711,17 @@ public final class AgentHooks {
                             .renderRead(entity, raw);
                 }
             }
+            // 客户端受保护玩家：数据项被外部压成 0 时，HUD 不能跟着显示 0。
+            // 这与 LivingEntityMixin.forceGetHealth 的登录空窗兜底同口径；服务端不生效。
+            if ((Float.isNaN(result) || result <= 0.0F)
+                    && entity instanceof Player clientPlayer
+                    && clientPlayer.level().isClientSide
+                    && SwordGuard.isProtected(clientPlayer)) {
+                float max = entity.getMaxHealth();
+                if (!Float.isNaN(max) && !Float.isInfinite(max) && max > 0.0F) {
+                    result = max;
+                }
+            }
             // 攻击侧读侧劫持（全局开关，默认关）：只换返回值，不碰任何存储。
             // 受保护玩家与"本模组内部读"由 AttackReadSide 自己排除。
             return cn.autoforged.star_sword_mod_1785589476.helper.AttackReadSide.apply(entity, result);

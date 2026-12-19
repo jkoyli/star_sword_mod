@@ -40,6 +40,7 @@ public final class PolicyPathTest {
             root = Files.createTempDirectory("ss-policy-path-");
             policyFilesAndWrongDirChecks(root.resolve("policy"));
             noModsConfigFallbackCheck(root.resolve("fallback"));
+            modsPolicyJsonChecks(root.resolve("mods-policy"));
             prefsAndDefaultDirChecks(root.resolve("prefs"), root.resolve("prefs-game"));
             mechanicEditorPathChecks(root.resolve("mechanic"));
         } catch (Throwable error) {
@@ -136,6 +137,65 @@ public final class PolicyPathTest {
         check("错放文件不被改写", java.util.Arrays.equals(before, Files.readAllBytes(misplaced)));
         check("保存后游戏读取路径是真实文件",
                 "defend".equals(new PolicyFiles(game).load().document().mode));
+    }
+
+    private static void modsPolicyJsonChecks(Path root) throws Exception {
+        String oldDir = System.getProperty(PolicyStore.DIR_PROPERTY);
+        String oldMods = System.getProperty(PolicyStore.MODS_DIR_PROPERTY);
+        String oldForge = System.getProperty("forge.gameDir");
+        String oldCommand = System.getProperty("sun.java.command");
+        try {
+            System.clearProperty(PolicyStore.DIR_PROPERTY);
+            System.clearProperty(PolicyStore.MODS_DIR_PROPERTY);
+            System.setProperty("sun.java.command", "PolicyPathTest");
+            Path game = root.resolve("game");
+            Files.createDirectories(game.resolve("config/star_sword"));
+            System.setProperty("forge.gameDir", game.toString());
+
+            PolicyStore legacy = new PolicyStore();
+            check("无 mods 策略文件时回退 <gameDir>/config/star_sword/policy.json",
+                    legacy.policyFile().equals(game.resolve("config/star_sword/policy.json")
+                            .toAbsolutePath().normalize()));
+
+            Path modsPolicy = game.resolve("mods/config/star_sword/policy.json");
+            Files.createDirectories(modsPolicy.getParent());
+            Files.writeString(modsPolicy, "{\"version\":1,\"mode\":\"defend\"}\n",
+                    StandardCharsets.UTF_8);
+            PolicyStore store = new PolicyStore();
+            check("存在 <mods>/config/star_sword/policy.json 时优先读取它",
+                    store.policyFile().equals(modsPolicy.toAbsolutePath().normalize()));
+            check("state/trust 仍在 <gameDir>/config/star_sword",
+                    store.stateFile().equals(game.resolve("config/star_sword/policy.state.tsv")
+                            .toAbsolutePath().normalize()));
+            check("从 mods 策略文件读到 mode=defend",
+                    "defend".equals(store.load().document().mode));
+
+            System.setProperty(PolicyStore.DIR_PROPERTY, game.resolve("explicit").toString());
+            check("显式 -Dstar_sword.policy.dir 优先于 mods 策略",
+                    new PolicyStore().policyFile().equals(game.resolve("explicit/policy.json")
+                            .toAbsolutePath().normalize()));
+            System.clearProperty(PolicyStore.DIR_PROPERTY);
+
+            PolicyFiles files = new PolicyFiles(game, modsPolicy);
+            check("PolicyFiles 可指向 <mods>/config/star_sword/policy.json",
+                    files.policyFile().equals(modsPolicy.toAbsolutePath().normalize()));
+            check("PolicyFiles 的 state/trust 仍位于 gameDir/config",
+                    files.stateFile().equals(game.resolve("config/star_sword/policy.state.tsv")
+                            .toAbsolutePath().normalize())
+                            && files.trustFile().equals(game.resolve("config/star_sword/trust.jsonl")
+                            .toAbsolutePath().normalize()));
+            PolicyDocument doc = PolicyDocument.defaults();
+            doc.mode = "defend";
+            files.save(doc);
+            check("保存写入 mods 策略文件", Files.isRegularFile(modsPolicy));
+            check("mods 策略文件读回 mode=defend",
+                    "defend".equals(files.load().document().mode));
+        } finally {
+            restoreProperty(PolicyStore.DIR_PROPERTY, oldDir);
+            restoreProperty(PolicyStore.MODS_DIR_PROPERTY, oldMods);
+            restoreProperty("forge.gameDir", oldForge);
+            restoreProperty("sun.java.command", oldCommand);
+        }
     }
 
     private static void prefsAndDefaultDirChecks(Path root, Path game) throws Exception {

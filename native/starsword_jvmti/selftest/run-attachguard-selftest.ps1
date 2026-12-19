@@ -222,12 +222,27 @@ function Start-Target([string]$name, [string]$agentOptions, [string]$mainClass, 
     )
     if ($mainClass -eq 'starsword.selftest.SoakMain') { $args += @([string]$seconds) }
     else { $args += @((Join-Path $work ($name + '.go')), '30') }
-    Write-Info ("start " + $name + ": java " + ($jvmPrefixArgs -join ' ') + " -agentpath:...=" + $options)
-    $proc = Start-Process -FilePath $java -ArgumentList $args -PassThru -RedirectStandardOutput $outFile
+    # 每个用例使用独立工作目录，避免命中仓库里的 config/star_sword/policy.state.tsv
+    # （否则 native 的 policy 消费者会把仓库旧 state 应用到本用例的显式档位）。
+    $caseCwd = Join-Path $work ($name + '-cwd')
+    New-Item -ItemType Directory -Force -Path $caseCwd | Out-Null
+    Write-Info ("start " + $name + ": java " + ($jvmPrefixArgs -join ' ') + " -agentpath:...=" + $options + " (cwd=" + $caseCwd + ")")
+    $proc = Start-Process -FilePath $java -ArgumentList $args -PassThru -RedirectStandardOutput $outFile -WorkingDirectory $caseCwd
     return [pscustomobject]@{
         Name = $name; Proc = $proc; Out = $outFile; Log = $agentLog
         Status = $statusFile; Marker = (Join-Path $work ($name + '.go')); Ready = $readyFile
+        Cwd = $caseCwd
     }
+}
+
+# 在用例工作目录写 config/star_sword/policy.state.tsv（native 200ms 轮询的相对路径）。
+# 只写 native 需要的键；缺失键按 native 默认值处理。
+function Write-PolicyState([string]$cwd, [string]$attachguard) {
+    $dir = Join-Path $cwd 'config\star_sword'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $path = Join-Path $dir 'policy.state.tsv'
+    $text = "version`t1`nmode`tcoexist`nattachguard`t" + $attachguard + "`n"
+    [System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 function Wait-For([scriptblock]$probe, [int]$timeoutSeconds, [string]$what) {
@@ -640,6 +655,81 @@ Check ((Read-Log $k.Log) -match 'event=attachguard\.pass rc=0 trusted=0 reason=u
 Check ((Read-Log $k.Log) -notmatch 'event=attachguard\.blocked') 'case k log: no attachguard.blocked'
 if (-not (Test-Path $k.Marker)) { Set-Content -LiteralPath $k.Marker -Value 'go' -Encoding Ascii }
 $null = $k.Proc.WaitForExit(40000)
+
+# =====================================================================
+# case q: policy.state.tsv attachguard=off（不给 attachguard= option）
+#   证明 policy 接线：arm 前 policy.loaded 的 off 被采用 -> 不装 hook、不拦截
+# =====================================================================
+$qCwd = Join-Path $work 'policy-off-cwd'
+New-Item -ItemType Directory -Force -Path $qCwd | Out-Null
+Write-PolicyState $qCwd 'off'
+$q = Start-Target 'policy-off' '' 'starsword.selftest.DummyMain' 30
+$readyQ = Wait-For { (Test-Path $q.Out) -and ((Get-Content $q.Out -Raw) -match 'READY') } 30 'policy-off target READY'
+Check $readyQ 'case q target JVM started (READY)'
+$pidQ = 0
+if (Test-Path $q.Out) { $m = [regex]::Match((Get-Content $q.Out -Raw), 'PID=(\d+)'); if ($m.Success) { $pidQ = [int]$m.Groups[1].Value } }
+$logQ = Read-Log $q.Log
+Check ($logQ -match 'event=attachguard\.mode\.applied source=policy value=off') 'case q log: policy off applied (source=policy value=off)'
+Check ($logQ -match 'event=attachguard\.off action=noHook') 'case q log: attachguard.off action=noHook'
+Check ($logQ -notmatch 'event=attachguard\.armed') 'case q log: no hook armed for policy off'
+Check ($logQ -notmatch 'event=attachguard\.pending\.blocked') 'case q log: no ready-pending block for policy off'
+$attachQ = Invoke-Attach 'policy-off' $pidQ 'mode=reclaim'
+Check ($attachQ.Exit -eq 0) ("case q policy off allows foreign attach (actual " + $attachQ.Exit + ")")
+if (-not (Test-Path $q.Marker)) { Set-Content -LiteralPath $q.Marker -Value 'go' -Encoding Ascii }
+$null = $q.Proc.WaitForExit(40000)
+
+# =====================================================================
+# case r: policy.state.tsv attachguard=audit（不给 attachguard= option）
+#   只记录不拦截
+# =====================================================================
+$rCwd = Join-Path $work 'policy-audit-cwd'
+New-Item -ItemType Directory -Force -Path $rCwd | Out-Null
+Write-PolicyState $rCwd 'audit'
+$r = Start-Target 'policy-audit' '' 'starsword.selftest.DummyMain' 30
+$readyR = Wait-For { (Test-Path $r.Out) -and ((Get-Content $r.Out -Raw) -match 'READY') } 30 'policy-audit target READY'
+Check $readyR 'case r target JVM started (READY)'
+$pidR = 0
+if (Test-Path $r.Out) { $m = [regex]::Match((Get-Content $r.Out -Raw), 'PID=(\d+)'); if ($m.Success) { $pidR = [int]$m.Groups[1].Value } }
+$null = Wait-For { (Read-Log $r.Log) -match 'event=attachguard\.armed .*mode=audit' } 20 'policy-audit armed'
+$logR = Read-Log $r.Log
+Check ($logR -match 'event=attachguard\.mode\.applied source=policy value=audit') 'case r log: policy audit applied (source=policy value=audit)'
+$attachR = Invoke-Attach 'policy-audit' $pidR 'mode=reclaim'
+Check ($attachR.Exit -eq 0) ("case r policy audit allows foreign attach (actual " + $attachR.Exit + ")")
+Check ((Read-Log $r.Log) -match 'event=attachguard\.audit call=1 trusted=0') 'case r log: audit recorded the attach'
+Check ((Read-Log $r.Log) -notmatch 'event=attachguard\.blocked') 'case r log: no attachguard.blocked in audit'
+if (-not (Test-Path $r.Marker)) { Set-Content -LiteralPath $r.Marker -Value 'go' -Encoding Ascii }
+$null = $r.Proc.WaitForExit(40000)
+
+# =====================================================================
+# case s: 运行期 policy 切换 block(pending) -> audit -> block -> off
+#   1) block 无 key/trust：ready-pending 期间外部 attach 被拒（旧行为）
+#   2) policy 改 audit：ready-pending 收紧解除，外部 attach 放行
+#   3) policy 改 block：外部 attach 再次被拒
+#   4) policy 改 off：hook 直通，外部 attach 放行
+# =====================================================================
+$s = Start-Target 'policy-runtime' 'attachguard=block' 'starsword.selftest.DummyMain' 30 `
+    ('attachguardreadywait=8000')
+$readyS = Wait-For { (Test-Path $s.Out) -and ((Get-Content $s.Out -Raw) -match 'READY') } 30 'policy-runtime target READY'
+Check $readyS 'case s target JVM started (READY)'
+$pidS = 0
+if (Test-Path $s.Out) { $m = [regex]::Match((Get-Content $s.Out -Raw), 'PID=(\d+)'); if ($m.Success) { $pidS = [int]$m.Groups[1].Value } }
+Check (Wait-For { (Read-Log $s.Log) -match 'event=attachguard\.ready\.pending' } 10 'policy-runtime ready pending') 'case s log: block pending window open'
+$attachS1 = Invoke-Attach 'policy-runtime-pending' $pidS 'mode=reclaim'
+Check ($attachS1.Exit -ne 0) ("case s block pending still denies external attach (actual " + $attachS1.Exit + ")")
+Write-PolicyState $s.Cwd 'audit'
+Check (Wait-For { (Read-Log $s.Log) -match 'event=attachguard\.mode\.applied source=policy value=audit' } 10 'policy runtime audit applied') 'case s log: runtime policy audit applied'
+$attachS2 = Invoke-Attach 'policy-runtime-audit' $pidS 'mode=reclaim'
+Check ($attachS2.Exit -eq 0) ("case s runtime audit lifts ready-pending deny and allows attach (actual " + $attachS2.Exit + ")")
+Write-PolicyState $s.Cwd 'block'
+Check (Wait-For { (Read-Log $s.Log) -match 'event=attachguard\.mode\.applied source=policy value=block request=block' } 10 'policy runtime block applied') 'case s log: runtime policy block applied'
+$attachS3 = Invoke-Attach 'policy-runtime-block' $pidS 'mode=reclaim'
+Check ($attachS3.Exit -ne 0) ("case s runtime block denies external attach (actual " + $attachS3.Exit + ")")
+Write-PolicyState $s.Cwd 'off'
+Check (Wait-For { (Read-Log $s.Log) -match 'event=attachguard\.mode\.applied source=policy value=off' } 10 'policy runtime off applied') 'case s log: runtime policy off applied'
+$attachS4 = Invoke-Attach 'policy-runtime-off' $pidS 'mode=reclaim'
+Check ($attachS4.Exit -eq 0) ("case s runtime off lets hook pass through (actual " + $attachS4.Exit + ")")
+if (-not (Test-Path $s.Marker)) { Set-Content -LiteralPath $s.Marker -Value 'go' -Encoding Ascii }
+$null = $s.Proc.WaitForExit(40000)
 
 # =====================================================================
 # 汇总

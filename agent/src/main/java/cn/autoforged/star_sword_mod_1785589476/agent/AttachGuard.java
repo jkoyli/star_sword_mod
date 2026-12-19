@@ -156,6 +156,61 @@ public final class AttachGuard {
     }
 
     /**
+     * 启动时的有效档位（单点解析，Java 侧 ready 文件/native options/系统属性共用同一值）。
+     *
+     * <p>优先级：{@code -Dstar_sword.attachguard}（命令行 panic / StartupArgs 最高优先）
+     * &gt; agent option {@code attachguard=} &gt; 主 mod 写出的
+     * {@code policy.state.tsv} 的 attachguard 有效值 &gt; 默认 block。
+     * 任何读取失败/非法值都经 {@link #parseMode(String)} 回落 block（绝不当成 off）。
+     */
+    public static Mode resolveConfiguredMode(String optionValue) {
+        try {
+            String prop = System.getProperty(PROP_MODE);
+            if (prop != null && !prop.isBlank()) {
+                return parseMode(prop);
+            }
+        } catch (Throwable ignored) {
+            // fall through to option/policy/default
+        }
+        if (optionValue != null && !optionValue.isBlank()) {
+            return parseMode(optionValue);
+        }
+        try {
+            String fromPolicy = PolicyStateView.value("attachguard");
+            if (fromPolicy != null && !fromPolicy.isBlank()) {
+                return parseMode(fromPolicy);
+            }
+        } catch (Throwable ignored) {
+            // fall through to default
+        }
+        return DEFAULT_MODE;
+    }
+
+    /** 与 {@link #resolveConfiguredMode(String)} 对应的来源名（诊断日志用）。 */
+    public static String configuredSource(String optionValue) {
+        try {
+            String prop = System.getProperty(PROP_MODE);
+            if (prop != null && !prop.isBlank()) {
+                return "-D";
+            }
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        if (optionValue != null && !optionValue.isBlank()) {
+            return "option";
+        }
+        try {
+            String fromPolicy = PolicyStateView.value("attachguard");
+            if (fromPolicy != null && !fromPolicy.isBlank()) {
+                return "policy.state";
+            }
+        } catch (Throwable ignored) {
+            // ignore
+        }
+        return "default";
+    }
+
+    /**
      * Phase B 的实际档位：不再降级。{@code log}/{@code block} 由 native 如实执行；
      * 调用方仍必须先过 {@link #selfCheck} 才允许武装（见 {@code StarSwordAgent}）。
      *

@@ -159,7 +159,7 @@ $options = 'nativecmd=' + $cmdOpt +
     ',loglevel=info'
 $java = Join-Path $jdk 'bin\java.exe'
 Write-Info ("running: java -agentpath:" + $DllPath + "=nativecmd=" + $cmdOpt + ",...")
-& $java "-agentpath:$DllPath=$options" -cp $classes starsword.selftest.NCMain $cmdDir *> $outFile
+& $java "-agentpath:$DllPath=$options" -cp $classes starsword.selftest.NCMain $cmdDir $ctrlState *> $outFile
 $exit = $LASTEXITCODE
 Write-Info "fixture exit=$exit"
 
@@ -201,15 +201,22 @@ function Get-ClassLine([string]$text, [string]$className) {
     return $null
 }
 
+function Get-Digest([string]$text, [string]$className) {
+    $line = Get-ClassLine $text $className
+    if (-not $line) { return $null }
+    $m = [regex]::Match($line, '\tdigest=([0-9a-f]{64})')
+    if ($m.Success) { return $m.Groups[1].Value } else { return $null }
+}
+
 $resultTexts = @{}
-foreach ($seq in 1..7) {
+foreach ($seq in 1..14) {
     $text = Read-Result $seq
     $resultTexts[$seq] = $text
     Check ($null -ne $text) ("result file " + $seq + ".res.tsv exists")
 }
 
 # every result must expose the documented top-level fields
-foreach ($seq in 1..7) {
+foreach ($seq in 1..14) {
     $text = $resultTexts[$seq]
     if (-not $text) { continue }
     $missing = @()
@@ -297,6 +304,47 @@ $r7 = Read-Result 7
 Check ((Get-Field $r7 'cmd') -eq 'restore' -and (Get-Field $r7 'ok') -eq '1') `
     'cleanup: final restore ok=1'
 Check ($outText -match 'CLEAN_RET=107 CLEAN_COUNTER=5') 'cleanup: behaviour restored'
+
+# ---- 11b) classdigest: 运行期 GetBytecodes 指纹 -----------------------------
+$r8 = $resultTexts[8]
+Check ((Get-Field $r8 'cmd') -eq 'rereg' -and (Get-Field $r8 'ok') -eq '1') `
+    'rereg: cmd=rereg ok=1'
+$r9 = $resultTexts[9]
+Check ((Get-Field $r9 'cmd') -eq 'classdigest' -and (Get-Field $r9 'ok') -eq '1') `
+    'classdigest base: cmd/ok'
+Check ((Get-Field $r9 'count') -eq '1' -and (Get-Field $r9 'done') -eq '1' -and
+    (Get-Field $r9 'failed') -eq '0') 'classdigest base: count=1 done=1 failed=0'
+$baseDigest = Get-Digest $r9 'starsword.selftest.NCTarget'
+Check ($null -ne $baseDigest) 'classdigest base: 64-hex digest present'
+
+$r10 = $resultTexts[10]
+Check ((Get-Field $r10 'cmd') -eq 'classdigest' -and (Get-Field $r10 'ok') -eq '1') `
+    'classdigest repeated: cmd/ok'
+$sameDigest = Get-Digest $r10 'starsword.selftest.NCTarget'
+Check ($null -ne $sameDigest -and $sameDigest -eq $baseDigest) `
+    'classdigest repeated read stable'
+
+$r11 = $resultTexts[11]
+Check ((Get-Field $r11 'cmd') -eq 'hollow' -and (Get-Field $r11 'ok') -eq '1') `
+    'classdigest test hollow ok=1'
+$r12 = $resultTexts[12]
+Check ((Get-Field $r12 'cmd') -eq 'classdigest' -and (Get-Field $r12 'ok') -eq '1') `
+    'classdigest after hollow: cmd/ok'
+$hollowDigest = Get-Digest $r12 'starsword.selftest.NCTarget'
+Check ($null -ne $hollowDigest -and $hollowDigest -ne $baseDigest) `
+    'classdigest changes after hollow'
+
+$r13 = $resultTexts[13]
+Check ((Get-Field $r13 'cmd') -eq 'restore' -and (Get-Field $r13 'ok') -eq '1') `
+    'classdigest test restore ok=1'
+$r14 = $resultTexts[14]
+Check ((Get-Field $r14 'cmd') -eq 'classdigest' -and (Get-Field $r14 'ok') -eq '1') `
+    'classdigest after restore: cmd/ok'
+$restoredDigest = Get-Digest $r14 'starsword.selftest.NCTarget'
+Check ($null -ne $restoredDigest -and $restoredDigest -eq $baseDigest) `
+    'classdigest returns to baseline after restore'
+Check ($outText -match 'DIGEST_BASE=[0-9a-f]{64} DIGEST_HOLLOW=[0-9a-f]{64} DIGEST_RESTORED=[0-9a-f]{64}') `
+    'fixture printed all three digest values'
 
 # ---- 12) native log events -------------------------------------------------
 Check ($logText -match 'event=nativecmd\.start .*intervalMs=50 .*maxClasses=50 classIntervalMs=50') `

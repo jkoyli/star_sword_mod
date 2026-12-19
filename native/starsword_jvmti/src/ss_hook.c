@@ -537,6 +537,8 @@ typedef struct ss_attachguard_state {
     int trust_available;                   /* 1 = attachguard.trust= TSV 读入成功且非空 */
     int trust_entries;                     /* 实际读入的 TSV 条目数 */
     int ready_pending;                     /* 1 = 已按 audit 装 hook，等就绪文件提升为 block */
+    int ready_tightened;                   /* 1 = ready-pending 窗口内才拒绝外部 attach（audit/log 档必须为 0） */
+    int policy_override;                   /* 1 = 运行期 policy 已接管档位（就绪线程不得再私自提升 block） */
     int peak_block;                        /* 1 = 本进程曾达到 block（退出/降级后峰值仍可见） */
     int state_exited;                      /* 1 = 本次写入是退出清理末态（不是运行期） */
     unsigned long long ready_window_started_tick; /* ready-pending 窗口起点（GetTickCount64） */
@@ -548,6 +550,7 @@ typedef struct ss_attachguard_state {
     unsigned char original8[SS_ATTACHGUARD_PATCH_LEN];
     unsigned char patched8[SS_ATTACHGUARD_PATCH_LEN];
     char module_source[24];                /* getmodule | loadlibrary | none */
+    char mode_source[24];                  /* policy | option | default | commandline（档位来源） */
     char trust_file[SS_MAX_PATH];          /* attachguard.trust= 的原始值（日志/状态用） */
     char ready_file[SS_MAX_PATH];          /* 实际使用的就绪文件路径（日志用） */
     unsigned long wait_elapsed_ms;
@@ -561,6 +564,9 @@ typedef struct ss_attachguard_state {
 static ss_attachguard_state s_attachguard;
 static int s_attachguard_armed;
 static char s_attachguard_status_default[SS_MAX_PATH];
+/* arm 之前 policy.loaded 送来的有效档位；只在 options 未显式给 attachguard= 时采用。 */
+static char s_attachguard_policy_value[16];
+static int s_attachguard_policy_valid;
 
 /*
  * trust TSV 的路径表（只按路径匹配，不算 SHA）。
@@ -599,6 +605,126 @@ const char *ss_attachguard_mode_name_for(int mode)
 int ss_attachguard_armed(void)
 {
     return s_attachguard_armed;
+}
+
+/* 解析 off|audit|log|block（大小写不敏感）；成功返回 1 并写 *out，失败返回 0。 */
+static int ss_attachguard_parse_mode_str(const char *raw, int *out)
+{
+    char clean[24];
+    size_t i = 0;
+
+    if (raw == NULL || out == NULL) {
+        return 0;
+    }
+    while (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') {
+        raw++;
+    }
+    while (i + 1u < sizeof(clean) && raw[i] != '\0' && raw[i] != ' ' && raw[i] != '\t'
+           && raw[i] != '\r' && raw[i] != '\n') {
+        clean[i] = raw[i];
+        i++;
+    }
+    clean[i] = '\0';
+    if (ss_strcasecmp_ascii(clean, "off") == 0 || ss_strcasecmp_ascii(clean, "0") == 0
+        || ss_strcasecmp_ascii(clean, "false") == 0 || ss_strcasecmp_ascii(clean, "panic") == 0) {
+        *out = SS_ATTACHGUARD_OFF;
+        return 1;
+    }
+    if (ss_strcasecmp_ascii(clean, "audit") == 0 || ss_strcasecmp_ascii(clean, "record") == 0) {
+        *out = SS_ATTACHGUARD_AUDIT;
+        return 1;
+    }
+    if (ss_strcasecmp_ascii(clean, "log") == 0) {
+        *out = SS_ATTACHGUARD_LOG;
+        return 1;
+    }
+    if (ss_strcasecmp_ascii(clean, "block") == 0) {
+        *out = SS_ATTACHGUARD_BLOCK;
+        return 1;
+    }
+    return 0;
+}
+
+/*
+ * policy.state.tsv 的 attachguard 接线（由 ss_policy.c 每次 policy.loaded 调用）。
+ *
+ * 规则（与验收一致）：
+ *   - arm 之前只记待用值；arm 时仅当 options 未显式给 attachguard= 才采用（option 来自
+ *     policy.json 时由 attachguard= 显式携带，优先级更高，避免陈旧 state 覆盖新 policy）；
+ *   - 未知/空/解析失败一律按 block（绝不把“policy 失败”当 off）；
+ *   - 命令行 panic（-Dstar_sword.attachguard=off）最高优先，policy 不能把它改回拦截；
+ *   - 未武装（启动即 off / 自检失败）时只记录，不动态装 hook；
+ *   - 运行期切到 audit/log/off 时清掉 ready-pending 的“窗口内拒绝”语义与提升路径；
+ *   - 运行期切到 block 且仍处 ready-pending（尚无信任事实）时保持 audit 待提升，不贸然拒绝。
+ */
+void ss_attachguard_apply_policy(const char *value)
+{
+    int mode = SS_ATTACHGUARD_BLOCK;
+    int parsed = 0;
+
+    parsed = ss_attachguard_parse_mode_str(value, &mode);
+    if (!parsed) {
+        mode = SS_ATTACHGUARD_BLOCK;
+    }
+    if (!s_attachguard.arm_attempted) {
+        ss_strlcpy(s_attachguard_policy_value, ss_attachguard_mode_name_for(mode),
+                   sizeof(s_attachguard_policy_value));
+        s_attachguard_policy_valid = 1;
+        return;
+    }
+    if (!s_attachguard_armed) {
+        ss_log_nolock(SS_LEVEL_INFO, "attachguard.mode.applied",
+                      "source=policy value=%s armed=0 action=ignored reason=not-armed parsed=%d",
+                      ss_attachguard_mode_name_for(mode), parsed);
+        return;
+    }
+    if (s_attachguard.panic) {
+        ss_log_nolock(SS_LEVEL_INFO, "attachguard.mode.applied",
+                      "source=policy value=%s armed=1 action=ignored reason=commandline-panic",
+                      ss_attachguard_mode_name_for(mode));
+        return;
+    }
+    (void)InterlockedExchange((volatile LONG *)&s_attachguard.policy_override, 1L);
+    if (mode == SS_ATTACHGUARD_BLOCK) {
+        if (s_attachguard.ready_pending) {
+            (void)InterlockedExchange((volatile LONG *)&s_attachguard.requested_mode,
+                                      SS_ATTACHGUARD_BLOCK);
+            (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened, 1L);
+            ss_strlcpy(s_attachguard.mode_source, "policy", sizeof(s_attachguard.mode_source));
+            ss_log_nolock(SS_LEVEL_INFO, "attachguard.mode.applied",
+                          "source=policy value=audit request=block reason=ready-pending armed=1");
+            (void)ss_attachguard_write_status();
+            return;
+        }
+        (void)InterlockedExchange((volatile LONG *)&s_attachguard.mode, SS_ATTACHGUARD_BLOCK);
+        (void)InterlockedExchange((volatile LONG *)&s_attachguard.requested_mode,
+                                  SS_ATTACHGUARD_BLOCK);
+        (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened, 0L);
+        s_attachguard.ready_pending = 0;
+        s_attachguard.peak_block = 1;
+        s_attachguard.unavailable[0] = '\0';
+        ss_strlcpy(s_attachguard.mode_source, "policy", sizeof(s_attachguard.mode_source));
+        ss_log_nolock(SS_LEVEL_INFO, "attachguard.mode.applied",
+                      "source=policy value=block request=block armed=1 reason=runtime parsed=%d",
+                      parsed);
+        (void)ss_attachguard_write_status();
+        return;
+    }
+    (void)InterlockedExchange((volatile LONG *)&s_attachguard.mode, mode);
+    (void)InterlockedExchange((volatile LONG *)&s_attachguard.requested_mode, mode);
+    (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened, 0L);
+    s_attachguard.ready_pending = 0;
+    s_attachguard.ready_window_started_tick = 0ULL;
+    if (mode == SS_ATTACHGUARD_OFF) {
+        ss_strlcpy(s_attachguard.unavailable, "policy-off", sizeof(s_attachguard.unavailable));
+    } else {
+        s_attachguard.unavailable[0] = '\0';
+    }
+    ss_strlcpy(s_attachguard.mode_source, "policy", sizeof(s_attachguard.mode_source));
+    ss_log_nolock(SS_LEVEL_INFO, "attachguard.mode.applied",
+                  "source=policy value=%s request=%s armed=1 reason=runtime parsed=%d",
+                  ss_attachguard_mode_name_for(mode), ss_attachguard_mode_name_for(mode), parsed);
+    (void)ss_attachguard_write_status();
 }
 
 /* 把 options 压成一行可解析字段：控制字符/空白/引号/反斜杠都换成 '_' */
@@ -1529,6 +1655,14 @@ static int ss_attachguard_ready_apply(void)
     char reason[SS_ATTACHGUARD_REASON_LEN];
     int saved_mode = 0;
 
+    /* 运行期 policy 已把档位定成 audit/log/off：就绪线程不得再把它提升回 block。 */
+    if (InterlockedCompareExchange((volatile LONG *)&s_attachguard.policy_override, 0L, 0L) != 0L
+        && InterlockedCompareExchange((volatile LONG *)&s_attachguard.requested_mode, 0L, 0L)
+               != SS_ATTACHGUARD_BLOCK) {
+        s_attachguard.ready_pending = 0;
+        (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened, 0L);
+        return 2;
+    }
     if (!ss_attachguard_ready_read(&ready)) {
         return 0;
     }
@@ -1539,6 +1673,7 @@ static int ss_attachguard_ready_apply(void)
                       "reason=ready-%s file=%s action=keepAuditFailOpen",
                       ready.mode, s_attachguard.ready_file);
         s_attachguard.ready_pending = 0;
+        (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened, 0L);
         (void)ss_attachguard_write_status();
         return 2;
     }
@@ -1559,6 +1694,7 @@ static int ss_attachguard_ready_apply(void)
                       "reason=selfcheck-fail:%s file=%s action=keepAudit", reason,
                       s_attachguard.ready_file);
         s_attachguard.ready_pending = 0;
+        (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened, 0L);
         (void)ss_attachguard_write_status();
         return 2;
     }
@@ -1566,6 +1702,7 @@ static int ss_attachguard_ready_apply(void)
     s_attachguard.peak_block = 1;
     s_attachguard.unavailable[0] = '\0';
     s_attachguard.ready_pending = 0;
+    (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened, 0L);
     s_attachguard.ready_waited_ms = s_attachguard.ready_window_started_tick != 0ULL
         ? (unsigned long long)(GetTickCount64() - s_attachguard.ready_window_started_tick) : 0ULL;
     g_ss.attachguard_armed = 1;
@@ -1609,6 +1746,7 @@ static DWORD WINAPI ss_attachguard_ready_thread(LPVOID unused)
     }
     if (s_attachguard.ready_pending) {
         s_attachguard.ready_pending = 0;
+        (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened, 0L);
         s_attachguard.ready_waited_ms = waited;
         ss_strlcpy(s_attachguard.unavailable, "degraded(ready-timeout)",
                    sizeof(s_attachguard.unavailable));
@@ -1649,7 +1787,7 @@ int ss_attachguard_write_status(void)
     }
     fprintf(fp, "mode=%s request=%s armed=%d reason=%s target=%s patch=atomic8 module=%s "
             "trust=%d trustfile=%s panic=%d selfcheck=%s ready=%s covers=%s "
-            "state=%s peak=%s peakArmed=%d waitMs=%d waitedMs=%llu window=%s\n",
+            "state=%s peak=%s peakArmed=%d waitMs=%d waitedMs=%llu window=%s source=%s\n",
             ss_attachguard_mode_name_of(mode),
             ss_attachguard_mode_name_of(s_attachguard.requested_mode),
             s_attachguard_armed ? 1 : 0,
@@ -1669,7 +1807,8 @@ int ss_attachguard_write_status(void)
             s_attachguard.peak_block ? 1 : 0,
             g_ss_opts.attachguard_ready_wait_ms,
             s_attachguard.ready_waited_ms,
-            s_attachguard.ready_pending ? "open" : "closed");
+            s_attachguard.ready_pending ? "open" : "closed",
+            s_attachguard.mode_source[0] != '\0' ? s_attachguard.mode_source : "unknown");
     fclose(fp);
     return 0;
 }
@@ -1854,6 +1993,9 @@ static FARPROC WINAPI ss_attachguard_getproc_detour(HMODULE mod, LPCSTR name)
     if (self || instrument) {
         return original == NULL ? NULL : original(mod, name);
     }
+    if (s_attachguard.mode == SS_ATTACHGUARD_OFF) {
+        return original == NULL ? NULL : original(mod, name);
+    }
     if (ss_attachguard_trust_path_hit(path)) {
         ss_log_nolock(SS_LEVEL_INFO, "attachguard.native.pass",
                       "symbol=Agent_OnAttach module=%s trust=path",
@@ -1896,6 +2038,11 @@ static jint ss_attachguard_body(JavaVM *vm, char *options, void *reserved)
     int effective_truncated = 0;
     int trusted = 0;
     jint rc = JNI_ERR;
+
+    /* 运行期被 policy 切到 off：已在场的 hook 只做直通，不再记录/判定/拦截。 */
+    if (s_attachguard.mode == SS_ATTACHGUARD_OFF) {
+        return ss_attachguard_call_original(vm, options, reserved);
+    }
 
     (void)ss_atomic_inc64(&g_ss.attachguard_calls);
     call = g_ss.attachguard_calls;
@@ -1962,8 +2109,12 @@ static jint ss_attachguard_body(JavaVM *vm, char *options, void *reserved)
 
     /* ready-pending 窗口：block 请求已下发但自身信任事实尚未就绪。
      * 只放行我方 Java agent 的引导 attach；其它外部 attach 立即拒绝，不再整个窗口全放行。
-     * 窗口内每次判定都留日志（allow/deny + 路径 + 已等待时间），避免"看不见的 fail-open"。 */
-    if (s_attachguard.mode == SS_ATTACHGUARD_AUDIT && s_attachguard.ready_pending) {
+     * 窗口内每次判定都留日志（allow/deny + 路径 + 已等待时间），避免"看不见的 fail-open"。
+     * 注意：只有 block 请求触发的待提升态（ready_tightened=1）才可能拒绝；
+     * audit/log 或运行期 policy 显式改成 audit/log 时该标志为 0，必须放行。 */
+    if (s_attachguard.mode == SS_ATTACHGUARD_AUDIT
+        && InterlockedCompareExchange((volatile LONG *)&s_attachguard.ready_tightened, 0L, 0L)
+               != 0L) {
         unsigned long long waited_now = s_attachguard.ready_window_started_tick != 0ULL
             ? (unsigned long long)(GetTickCount64() - s_attachguard.ready_window_started_tick) : 0ULL;
         if (ss_attachguard_is_bootstrap_agent_path(path_field)) {
@@ -2284,7 +2435,6 @@ int ss_attachguard_arm(void)
     MH_STATUS mh = MH_OK;
     int rel = 0;
 
-    s_attachguard.mode = g_ss_opts.attachguard;
     if (s_attachguard.arm_attempted) {
         if (s_attachguard_armed) {
             g_ss.attachguard_armed = 1;
@@ -2292,6 +2442,27 @@ int ss_attachguard_arm(void)
         ss_log_nolock(SS_LEVEL_DEBUG, "attachguard.arm.skip", "reason=alreadyAttempted armed=%d",
                       s_attachguard_armed ? 1 : 0);
         return s_attachguard_armed;
+    }
+    /* 档位来源：显式 option（EntryEarlyAttach / StartupArgs 从 policy.json 带入）>
+     * arm 前已加载的 policy 有效值（options 未给 attachguard= 时）> 代码默认 block。 */
+    s_attachguard.mode = g_ss_opts.attachguard;
+    if (g_ss_opts.attachguard_explicit) {
+        ss_strlcpy(s_attachguard.mode_source,
+                   g_ss_opts.attachguard_source[0] != '\0' ? g_ss_opts.attachguard_source
+                                                          : "option",
+                   sizeof(s_attachguard.mode_source));
+    } else if (s_attachguard_policy_valid) {
+        int policy_mode = SS_ATTACHGUARD_BLOCK;
+        if (!ss_attachguard_parse_mode_str(s_attachguard_policy_value, &policy_mode)) {
+            policy_mode = SS_ATTACHGUARD_BLOCK;
+        }
+        s_attachguard.mode = policy_mode;
+        ss_strlcpy(s_attachguard.mode_source, "policy", sizeof(s_attachguard.mode_source));
+    } else {
+        ss_strlcpy(s_attachguard.mode_source,
+                   g_ss_opts.attachguard_source[0] != '\0' ? g_ss_opts.attachguard_source
+                                                          : "default",
+                   sizeof(s_attachguard.mode_source));
     }
     s_attachguard.arm_attempted = 1;
     ss_attachguard_default_status_path();
@@ -2301,6 +2472,8 @@ int ss_attachguard_arm(void)
     s_attachguard.process_start_ms = ss_attachguard_process_start_ms();
     s_attachguard.requested_mode = s_attachguard.mode;
     s_attachguard.ready_pending = 0;
+    s_attachguard.ready_tightened = 0;
+    s_attachguard.policy_override = 0;
     s_attachguard.peak_block = 0;
     s_attachguard.state_exited = 0;
     s_attachguard.ready_window_started_tick = 0ULL;
@@ -2311,6 +2484,8 @@ int ss_attachguard_arm(void)
     if (s_attachguard.mode != SS_ATTACHGUARD_OFF
         && ss_attachguard_commandline_panic()) {
         s_attachguard.mode = SS_ATTACHGUARD_OFF;
+        ss_strlcpy(s_attachguard.mode_source, "commandline",
+                   sizeof(s_attachguard.mode_source));
         s_attachguard.panic = 1;
         g_ss.attachguard_panic = 1;
         ss_log_nolock(SS_LEVEL_WARN, "attachguard.panic",
@@ -2325,6 +2500,10 @@ int ss_attachguard_arm(void)
         }
         ss_strlcpy(s_attachguard.unavailable, "panic", sizeof(s_attachguard.unavailable));
         ss_log_nolock(SS_LEVEL_INFO, "attachguard.off", "action=noHook");
+        ss_log_nolock(SS_LEVEL_INFO, "attachguard.mode.applied",
+                      "source=%s value=off request=off armed=0 reason=noHook",
+                      s_attachguard.mode_source[0] != '\0' ? s_attachguard.mode_source
+                                                           : "unknown");
         (void)ss_attachguard_write_status();
         return 0;
     }
@@ -2473,6 +2652,8 @@ int ss_attachguard_arm(void)
     }
 
     s_attachguard.ready_pending = promote_pending;
+    (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened,
+                              promote_pending ? 1L : 0L);
     if (s_attachguard.mode == SS_ATTACHGUARD_BLOCK) {
         s_attachguard.peak_block = 1;
     }
@@ -2518,6 +2699,12 @@ int ss_attachguard_arm(void)
                   s_attachguard.relay_owned ? "near" : "direct",
                   s_attachguard.module_source, relocate,
                   promote_pending ? "pending" : "applied");
+    ss_log_nolock(SS_LEVEL_INFO, "attachguard.mode.applied",
+                  "source=%s value=%s request=%s armed=1 reason=arm%s",
+                  s_attachguard.mode_source[0] != '\0' ? s_attachguard.mode_source : "unknown",
+                  ss_attachguard_mode_name_of(s_attachguard.mode),
+                  ss_attachguard_mode_name_of(s_attachguard.requested_mode),
+                  promote_pending ? ":ready-pending" : "");
     (void)ss_attachguard_write_status();
 
     if (promote_pending) {
@@ -2552,6 +2739,8 @@ void ss_attachguard_disarm(const char *reason)
     }
     s_attachguard_armed = 0;
     g_ss.attachguard_armed = 0;
+    s_attachguard.ready_pending = 0;
+    (void)InterlockedExchange((volatile LONG *)&s_attachguard.ready_tightened, 0L);
     s_attachguard.state_exited = 1;
     ss_log_nolock(SS_LEVEL_INFO, "attachguard.disarm",
                   "reason=%s restored=%d trampolineKept=1 state=exited peak=%s",
@@ -2857,6 +3046,11 @@ const char *ss_attachguard_mode_name(void)
 int ss_attachguard_write_status(void)
 {
     return -1;
+}
+
+void ss_attachguard_apply_policy(const char *value)
+{
+    (void)value;
 }
 
 int ss_hook_site_arm(ss_hook_site *site, const char *name, void *target, void *detour)

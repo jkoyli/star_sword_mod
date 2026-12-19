@@ -1,5 +1,7 @@
 package cn.autoforged.star_sword_mod_1785589476.policyeditor;
 
+import cn.autoforged.star_sword_mod_1785589476.policy.PolicyStore;
+
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
@@ -118,26 +120,83 @@ public final class PolicyEditorMain {
                 && PolicyFiles.checkGameDir(remembered).ok()) {
             return remembered;
         }
+        // 本 jar 位于 <gameDir>/mods 时，父目录就是游戏目录；优先于 cwd（双击 jar 时 cwd 常是 System32）。
+        Path fromModsJar = modsGameDirFromJar();
+        if (fromModsJar != null) {
+            return fromModsJar;
+        }
         // 旧版本记住的目录可能就是 C:\Windows\System32；不能只修 cwd 的回退而继续采用坏偏好。
         Path cwd = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
         // 双击 jar / 从资源管理器启动时，user.dir 可能是 C:\Windows\System32，直接当游戏目录会误导。
         // 这种情况下回退到"本 jar 所在目录"，至少不会指向系统目录。
         if (isWindowsSystemDir(cwd) || !PolicyFiles.checkGameDir(cwd).ok()) {
-            try {
-                Path self = Path.of(PolicyEditorMain.class.getProtectionDomain()
-                        .getCodeSource().getLocation().toURI());
-                Path parent = Files.isDirectory(self) ? self : self.getParent();
-                if (parent != null) {
-                    Path candidate = parent.toAbsolutePath().normalize();
-                    if (!isWindowsSystemDir(candidate) && PolicyFiles.checkGameDir(candidate).ok()) {
-                        return candidate;
-                    }
+            Path parent = selfJarDir();
+            if (parent != null) {
+                if (!isWindowsSystemDir(parent) && PolicyFiles.checkGameDir(parent).ok()) {
+                    return parent;
                 }
-            } catch (Exception ignored) {
-                // 取不到自身位置就保持 cwd；界面上仍可手动选择。
             }
         }
         return cwd;
+    }
+
+    /** 正在运行的编辑器的代码源所在目录（已打包时通常是 mods/）。 */
+    static Path selfJarDir() {
+        try {
+            Path self = Path.of(PolicyEditorMain.class.getProtectionDomain()
+                    .getCodeSource().getLocation().toURI());
+            return Files.isDirectory(self)
+                    ? self.toAbsolutePath().normalize()
+                    : self.toAbsolutePath().normalize().getParent();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 模组所在目录（mods）：优先 {@code -Dstar_sword.mods.dir}；其次编辑器 jar 本身就在
+     * 名为 {@code mods} 的目录里时用它；否则用当前游戏目录下的 {@code mods/}；最后退回 jar 目录。
+     */
+    static Path modsDirForEditor() {
+        return modsDirForEditor(null);
+    }
+
+    static Path modsDirForEditor(Path gameDir) {
+        String override = System.getProperty(PolicyStore.MODS_DIR_PROPERTY);
+        if (override != null && !override.isBlank()) {
+            return Path.of(override.trim()).toAbsolutePath().normalize();
+        }
+        Path selfDir = selfJarDir();
+        if (selfDir != null && selfDir.getFileName() != null
+                && "mods".equalsIgnoreCase(selfDir.getFileName().toString())) {
+            return selfDir;
+        }
+        Path base = gameDir != null ? gameDir : defaultGameDir();
+        if (base != null) {
+            Path mods = base.toAbsolutePath().normalize().resolve("mods");
+            if (Files.isDirectory(mods)) {
+                return mods;
+            }
+        }
+        if (selfDir != null) {
+            return selfDir;
+        }
+        return PolicyStore.modsDir();
+    }
+
+    /** jar 在 {@code <gameDir>/mods} 时返回其父目录（游戏目录），否则 null。 */
+    static Path modsGameDirFromJar() {
+        Path mods = selfJarDir();
+        if (mods == null || mods.getFileName() == null
+                || !"mods".equalsIgnoreCase(mods.getFileName().toString())) {
+            return null;
+        }
+        Path parent = mods.getParent();
+        if (parent != null && !isWindowsSystemDir(parent)
+                && PolicyFiles.checkGameDir(parent).ok()) {
+            return parent.toAbsolutePath().normalize();
+        }
+        return null;
     }
 
     /** Windows 系统目录（大小写不敏感，忽略末尾分隔符）。 */

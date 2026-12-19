@@ -284,7 +284,9 @@ typedef struct ss_options {
     int  max_per_class;                                  /* maxPerClass=，每个类名最多写几条，默认 3 */
     int  max_total;                                      /* maxTotal=，hook 采样日志总条数上限，默认 20000 */
     /* ---- ⑩ attachguard（Phase B：可拒绝，默认 audit） ---------------------- */
-    int  attachguard;                                    /* attachguard=off|audit|log|block，默认 audit */
+    int  attachguard;                                    /* attachguard=off|audit|log|block，默认 block */
+    int  attachguard_explicit;                           /* 1 = options 里显式给了 attachguard=（0 时允许 policy 有效值接管） */
+    char attachguard_source[24];                         /* attachguardsource=policy|option|default（来源诊断，空=option/default） */
     int  attachguard_wait_ms;                            /* attachguardwait=<毫秒>，等 instrument.dll 的上限，默认 3000 */
     char attachguard_key[SS_ATTACHGUARD_KEY_LEN];         /* sskey=<hex>：豁免凭据（与 trust 路径 OR） */
     char attachguard_key_file[SS_MAX_PATH];              /* sskeyfile=<路径>：从文件读同一把 key（helper 侧写、native 侧读） */

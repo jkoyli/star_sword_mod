@@ -1,5 +1,7 @@
 package cn.autoforged.star_sword_mod_1785589476.mixin;
 
+import cn.autoforged.star_sword_mod_1785589476.StarSwordMod;
+import cn.autoforged.star_sword_mod_1785589476.client.DeathPacketGuard;
 import cn.autoforged.star_sword_mod_1785589476.client.LocalPlayerPresence;
 import cn.autoforged.star_sword_mod_1785589476.client.ModClientForgeEvents;
 import cn.autoforged.star_sword_mod_1785589476.client.RemovalPacketFilter;
@@ -173,39 +175,72 @@ public abstract class ClientPacketListenerMixin {
     // [DEFENSE-MARK] 防御（加速器）：按 spec 丢弃指定自定义包。
     @Inject(method = "handleCustomPayload", at = @At("HEAD"), cancellable = true)
     private void starSword$dropAccelPacket(ClientboundCustomPayloadPacket packet, CallbackInfo ci) {
-        boolean capture = DeathTrapSpec.captureEnabled();
-        if (!capture && !DeathTrapSpec.dropConfigured()) {
-            return;
-        }
+        String channel = "";
+        int packetId = -1;
+        byte[] prefix = new byte[0];
         try {
-            String channel = packet.getIdentifier().toString();
+            channel = packet.getIdentifier().toString();
             FriendlyByteBuf data = new FriendlyByteBuf(packet.getData().copy());
-            int packetId = data.readVarInt();
+            packetId = data.readVarInt();
             int rest = Math.min(data.readableBytes(), DeathTrapSpec.MAX_PREFIX_BYTES);
-            byte[] prefix = new byte[Math.max(0, rest)];
+            prefix = new byte[Math.max(0, rest)];
             if (prefix.length > 0) {
                 data.readBytes(prefix);
             }
-            if (capture) {
-                // 抓包模式：只记日志、不丢包。运行者据此确认 id/前缀后，才在 spec 写 c2=on。
-                ModLog.logThrottled("deathtrap.accel.capture:" + channel + ":" + packetId, 20,
-                        ModLog.NETWORK,
-                        "deathtrap.accel.capture channel=" + channel
-                                + " id=" + packetId
-                                + " class-spec-configured=" + (DeathTrapSpec.packetClass().isEmpty() ? 0 : 1)
-                                + " size=" + data.readableBytes()
-                                + " head=" + toHex(prefix));
-            }
-            if (!capture && DeathTrapSpec.shouldDrop(channel, packetId, prefix)) {
-                ci.cancel();
-                ModLog.logThrottled("deathtrap.accel.drop-packet:" + channel, 20,
-                        ModLog.NETWORK,
-                        "deathtrap.accel.drop-packet channel=" + channel + " id=" + packetId
-                                + " prefixBytes=" + prefix.length);
-            }
         } catch (Throwable ignored) {
-            // 解析失败 = 不丢（fail-open），绝不因为过滤而断线
+            // 解析失败仍保留 channel；没有合法 id 时自动/手动丢包都会跳过（fail-open）。
         }
+
+        // 自动过滤：同一 channel+id 在确认会换本地玩家类/死亡屏后被标记为 hostile。
+        // 这是针对“ForceGui 类空载荷按 10ms 重放”的止血，不依赖任何对手类名。
+        if (DeathPacketGuard.shouldDrop(channel, packetId)) {
+            ci.cancel();
+            ModLog.logThrottled("deathtrap.accel.auto-drop:" + channel + ":" + packetId, 20,
+                    ModLog.NETWORK,
+                    "deathtrap.accel.auto-drop channel=" + channel + " id=" + packetId);
+            return;
+        }
+
+        boolean capture = DeathTrapSpec.captureEnabled();
+        boolean dropped = false;
+        if (capture || DeathTrapSpec.dropConfigured()) {
+            try {
+                if (capture) {
+                    // 抓包模式：只记日志、不丢包。运行者据此确认 id/前缀后，才在 spec 写 c2=on。
+                    ModLog.logThrottled("deathtrap.accel.capture:" + channel + ":" + packetId, 20,
+                            ModLog.NETWORK,
+                            "deathtrap.accel.capture channel=" + channel
+                                    + " id=" + packetId
+                                    + " class-spec-configured=" + (DeathTrapSpec.packetClass().isEmpty() ? 0 : 1)
+                                    + " head=" + toHex(prefix));
+                }
+                if (!capture && DeathTrapSpec.shouldDrop(channel, packetId, prefix)) {
+                    ci.cancel();
+                    dropped = true;
+                    ModLog.logThrottled("deathtrap.accel.drop-packet:" + channel, 20,
+                            ModLog.NETWORK,
+                            "deathtrap.accel.drop-packet channel=" + channel + " id=" + packetId
+                                    + " prefixBytes=" + prefix.length);
+                }
+            } catch (Throwable ignored) {
+                // 解析失败 = 不丢（fail-open），绝不因为过滤而断线
+            }
+        }
+        if (!dropped && autoFilterable(channel)) {
+            DeathPacketGuard.noteCandidate(channel, packetId);
+        }
+    }
+
+    /**
+     * 自动学习只记录第三方自定义通道：跳过原版通道与我方通道，避免把自身/原版载荷
+     * 在死亡屏窗口内标成 hostile。
+     */
+    private static boolean autoFilterable(String channel) {
+        if (channel == null || channel.isBlank()) {
+            return false;
+        }
+        return !channel.startsWith("minecraft:")
+                && !channel.startsWith(StarSwordMod.MOD_ID + ":");
     }
 
     private static String toHex(byte[] bytes) {

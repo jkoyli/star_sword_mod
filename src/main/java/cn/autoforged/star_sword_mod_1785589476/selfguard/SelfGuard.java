@@ -41,6 +41,11 @@ import java.util.function.Consumer;
  * <p>本类不 import 任何 MC/Forge 类型；关键类清册全部用字符串，默认清册里的
  * {@code AgentHooks}/{@code MechanicRegistry} 在测试进程里找不到只会记 {@code selfguard.missing}。
  * 真实 restore 由 {@link SelfGuardRestorer} 反射 agent 的 Instrumentation 完成。
+ *
+ * <p>运行期保护（P0-2）：除 classpath 资源字节外，可选注入 {@link RuntimeDigestSource}，
+ * 比较由 native {@code GetBytecodes} 生成的运行期方法指纹；资源字节不变但方法体被
+ * retransform/redefine 时也能发现。{@code ManagedServerPlayer} 由 agent 方法层负责修复，
+ * 本类只检测/记录，restore 时跳过（{@link #AGENT_OWNED_CLASSES}）。
  */
 public final class SelfGuard {
 
@@ -70,11 +75,39 @@ public final class SelfGuard {
             "cn.autoforged.star_sword_mod_1785589476.policy.PolicyCatalog",
             "cn.autoforged.star_sword_mod_1785589476.agent.AgentHooks",
             "cn.autoforged.star_sword_mod_1785589476.helper.MechanicRegistry",
-            "cn.autoforged.star_sword_mod_1785589476.helper.InvariantFacts");
+            "cn.autoforged.star_sword_mod_1785589476.helper.InvariantFacts",
+            // 2.6.3：身份守卫、数据层代理与血量/防御核心同样是“改掉即失守”的关键类。
+            "cn.autoforged.star_sword_mod_1785589476.selfguard.identity.PlayerIdentityGuard",
+            "cn.autoforged.star_sword_mod_1785589476.selfguard.identity.ObjectClassSwap",
+            "cn.autoforged.star_sword_mod_1785589476.selfguard.identity.IdentityGuardPolicy",
+            "cn.autoforged.star_sword_mod_1785589476.selfguard.identity.ManagedServerPlayer",
+            "cn.autoforged.star_sword_mod_1785589476.hijack.PlayerDefense",
+            "cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthDataItemProxy",
+            "cn.autoforged.star_sword_mod_1785589476.hijack.authority.HealthAuthority",
+            "cn.autoforged.star_sword_mod_1785589476.helper.SwordGuard");
+
+    /**
+     * 由 agent 方法层负责恢复的类：SelfGuard 仍然检测/记录，但 restore 时跳过。
+     *
+     * <p>{@code ManagedServerPlayer} 在 P0-1 后会被 GuardTransformer 做方法体替换；
+     * SelfGuard 的资源字节基线是 jar 原字节，若在这里 redefine 回去会反而撤掉 P0-1 注入。
+     * 它的修复入口是 agent watchdog（targets + Rules），不是 SelfGuard。
+     */
+    private static final Set<String> AGENT_OWNED_CLASSES = Set.of(
+            "cn.autoforged.star_sword_mod_1785589476.selfguard.identity.ManagedServerPlayer");
 
     /** 恢复实现：返回 {@code true} 表示已尝试写回；最终字节由 {@link SelfGuard} 复核。 */
     public interface Restorer {
         boolean restore(String className, byte[] standardBytes);
+    }
+
+    /**
+     * 运行期方法字节码指纹来源（可选）。返回“类名 → 64 位小写 SHA-256”；缺失项视为
+     * 该类当前不可回读，不含“未篡改”含义。实现必须只读、不抛异常。
+     */
+    @FunctionalInterface
+    public interface RuntimeDigestSource {
+        Map<String, String> digests(Collection<String> classNames);
     }
 
     /** 一次 {@link #check()} 的计数快照。 */
@@ -141,11 +174,18 @@ public final class SelfGuard {
     private volatile String mode;
     private final List<String> criticalClasses;
     private volatile Restorer restorer;
+    private volatile RuntimeDigestSource runtimeDigestSource;
+    private volatile long runtimeSourceBackoffUntilMillis;
 
     private final Map<String, ClassBaseline> baselines = new LinkedHashMap<>();
     private final Map<String, byte[]> standardBytes = new HashMap<>();
+    private final Map<String, String> runtimeDigests = new HashMap<>();
+    private final Set<String> runtimeMissingLogged = new LinkedHashSet<>();
     private final Map<String, Integer> tamperStreaks = new HashMap<>();
     private final Set<String> contested = new LinkedHashSet<>();
+
+    /** 运行期回读不可用时的重试间隔：避免每 2s 的 GuardRuntime 周期都等满 nativecmd 超时。 */
+    private static final long RUNTIME_SOURCE_RETRY_MILLIS = 15_000L;
 
     private volatile long updateWindowUntilMillis;
     private CheckResult lastResult =
@@ -245,6 +285,21 @@ public final class SelfGuard {
         return restorer;
     }
 
+    /** 设置运行期方法字节码指纹来源；{@code null} = 只比较 classpath 资源字节。 */
+    public SelfGuard runtimeDigestSource(RuntimeDigestSource source) {
+        this.runtimeDigestSource = source;
+        return this;
+    }
+
+    public RuntimeDigestSource runtimeDigestSource() {
+        return runtimeDigestSource;
+    }
+
+    /** 已捕获的运行期指纹基线数量（诊断/测试用）。 */
+    public synchronized int runtimeDigestBaselineCount() {
+        return runtimeDigests.size();
+    }
+
     public SelfGuard logSink(Consumer<String> newSink) {
         this.logSink = newSink;
         return this;
@@ -274,6 +329,8 @@ public final class SelfGuard {
         }
         baselines.clear();
         standardBytes.clear();
+        runtimeDigests.clear();
+        runtimeMissingLogged.clear();
         tamperStreaks.clear();
         contested.clear();
         int captured = 0;
@@ -324,6 +381,8 @@ public final class SelfGuard {
         }
         baselines.clear();
         standardBytes.clear();
+        runtimeDigests.clear();
+        runtimeMissingLogged.clear();
         tamperStreaks.clear();
         contested.clear();
         baselines.putAll(fresh);
@@ -367,6 +426,7 @@ public final class SelfGuard {
         int restored = 0;
         int updated = 0;
         int unavailable = 0;
+        Map<String, String> runtimeNow = queryRuntimeDigests(new ArrayList<>(baselines.keySet()));
 
         for (String className : criticalClasses) {
             ClassBaseline baseline = baselines.get(className);
@@ -381,7 +441,33 @@ public final class SelfGuard {
                 continue;
             }
             String actual = ClassBaseline.sha256(current);
-            if (actual.equals(baseline.byteHash())) {
+            boolean resourceMatch = actual.equals(baseline.byteHash());
+
+            String runtimeBase = runtimeDigests.get(className);
+            String runtimeActual = runtimeNow.get(className);
+            boolean runtimeChecked = false;
+            boolean runtimeMatch = true;
+            if (runtimeBase == null && runtimeActual != null) {
+                // 首次看到该类的运行期指纹：把它当基线。不会追溯本次之前是否已被改写。
+                runtimeDigests.put(className, runtimeActual);
+                runtimeMissingLogged.remove(className);
+                runtimeBase = runtimeActual;
+                record("selfguard.runtime.baseline.late class=" + className
+                        + " digest=" + runtimeActual);
+            }
+            if (runtimeBase != null) {
+                if (runtimeActual == null) {
+                    noteRuntimeMissing(className);
+                } else {
+                    runtimeChecked = true;
+                    runtimeMatch = runtimeBase.equals(runtimeActual);
+                    if (runtimeMatch) {
+                        runtimeMissingLogged.remove(className);
+                    }
+                }
+            }
+
+            if (resourceMatch && (!runtimeChecked || runtimeMatch)) {
                 tamperStreaks.put(className, 0);
                 if (contested.remove(className)) {
                     record("selfguard.recovered class=" + className);
@@ -394,11 +480,18 @@ public final class SelfGuard {
                     ClassBaseline refreshed = ClassBaseline.create(className, current, now);
                     baselines.put(className, refreshed);
                     standardBytes.put(className, current.clone());
+                    if (runtimeActual != null) {
+                        runtimeDigests.put(className, runtimeActual);
+                        runtimeMissingLogged.remove(className);
+                    } else {
+                        runtimeDigests.remove(className);
+                    }
                     tamperStreaks.put(className, 0);
                     contested.remove(className);
                     updated++;
                     record("selfguard.baseline.window class=" + className
-                            + " expected=" + baseline.byteHash() + " actual=" + actual);
+                            + " expected=" + baseline.byteHash() + " actual=" + actual
+                            + " runtime=" + (runtimeChecked ? (runtimeMatch ? "same" : "changed") : "unchecked"));
                     continue;
                 } catch (RuntimeException badBytes) {
                     // 窗口内也被写成了不可解析的字节：拒绝接受，按普通 tamper 继续记录。
@@ -409,20 +502,46 @@ public final class SelfGuard {
 
             int streak = tamperStreaks.merge(className, 1, Integer::sum);
             tampered++;
+            String source = !resourceMatch && runtimeChecked && !runtimeMatch ? "both"
+                    : (!resourceMatch ? "resource"
+                    : (runtimeChecked ? "runtime" : "unknown"));
             record("selfguard.tampered class=" + className
-                    + " expected=" + baseline.byteHash() + " actual=" + actual);
+                    + " expected=" + baseline.byteHash() + " actual=" + actual
+                    + " runtime=" + (runtimeChecked
+                    ? ("expected=" + runtimeBase + " actual=" + runtimeActual)
+                    : (runtimeBase == null ? "no-baseline" : "unavailable"))
+                    + " source=" + source);
             if (streak >= CONTESTED_THRESHOLD && contested.add(className)) {
                 record("selfguard.contested class=" + className + " streak=" + streak);
             }
 
-            if (MODE_RESTORE.equals(currentMode) && attemptRestore(className)) {
-                restored++;
-                byte[] after = readClassBytes(className);
-                byte[] standard = standardBytes.get(className);
-                if (after != null && standard != null && Arrays.equals(after, standard)) {
-                    record("selfguard.restored class=" + className);
-                } else {
-                    record("selfguard.restore.mismatch class=" + className);
+            if (MODE_RESTORE.equals(currentMode)) {
+                if (AGENT_OWNED_CLASSES.contains(className)) {
+                    // P0-1：ManagedServerPlayer 的方法层由 agent 修复；SelfGuard 只检测/记录。
+                    record("selfguard.restore.delegated class=" + className
+                            + " reason=agent-owned");
+                } else if (attemptRestore(className)) {
+                    byte[] after = readClassBytes(className);
+                    byte[] standard = standardBytes.get(className);
+                    boolean resourceOk = after != null && standard != null
+                            && Arrays.equals(after, standard);
+                    boolean runtimeOk = true;
+                    if (runtimeBase != null) {
+                        Map<String, String> post = queryRuntimeDigests(List.of(className));
+                        String afterDigest = post.get(className);
+                        runtimeOk = afterDigest != null && afterDigest.equals(runtimeBase);
+                        if (!runtimeOk) {
+                            record("selfguard.restore.mismatch class=" + className
+                                    + " source=runtime expected=" + runtimeBase
+                                    + " actual=" + (afterDigest == null ? "unavailable" : afterDigest));
+                        }
+                    }
+                    if (resourceOk && runtimeOk) {
+                        restored++;
+                        record("selfguard.restored class=" + className);
+                    } else if (!resourceOk) {
+                        record("selfguard.restore.mismatch class=" + className + " source=resource");
+                    }
                 }
             }
         }
@@ -433,6 +552,66 @@ public final class SelfGuard {
         CheckResult result = new CheckResult(checked, tampered, restored, updated, unavailable, false);
         lastResult = result;
         return result;
+    }
+
+    /**
+     * 查询一批类的运行期方法指纹。通道不可用/空结果时退避，避免每个 GuardRuntime 周期都等满超时。
+     * 返回值只保留合法 64 位小写 hex；缺项由调用方按“该类运行期不可回读”处理。
+     */
+    private Map<String, String> queryRuntimeDigests(Collection<String> classNames) {
+        RuntimeDigestSource source = runtimeDigestSource;
+        if (source == null || classNames == null || classNames.isEmpty()) {
+            return Map.of();
+        }
+        long now = System.currentTimeMillis();
+        if (now < runtimeSourceBackoffUntilMillis) {
+            return Map.of();
+        }
+        try {
+            Map<String, String> got = source.digests(classNames);
+            if (got == null || got.isEmpty()) {
+                runtimeSourceBackoffUntilMillis = now + RUNTIME_SOURCE_RETRY_MILLIS;
+                record("selfguard.runtime.unavailable reason=empty retryMs="
+                        + RUNTIME_SOURCE_RETRY_MILLIS);
+                return Map.of();
+            }
+            Map<String, String> clean = new HashMap<>();
+            for (Map.Entry<String, String> entry : got.entrySet()) {
+                if (entry.getKey() != null && isSha256Hex(entry.getValue())) {
+                    clean.put(entry.getKey(), entry.getValue());
+                }
+            }
+            if (clean.isEmpty()) {
+                runtimeSourceBackoffUntilMillis = now + RUNTIME_SOURCE_RETRY_MILLIS;
+                record("selfguard.runtime.unavailable reason=no-valid-digest retryMs="
+                        + RUNTIME_SOURCE_RETRY_MILLIS);
+            }
+            return clean;
+        } catch (Throwable failure) {
+            runtimeSourceBackoffUntilMillis = now + RUNTIME_SOURCE_RETRY_MILLIS;
+            record("selfguard.runtime.error type=" + failure.getClass().getSimpleName()
+                    + " retryMs=" + RUNTIME_SOURCE_RETRY_MILLIS);
+            return Map.of();
+        }
+    }
+
+    private void noteRuntimeMissing(String className) {
+        if (runtimeMissingLogged.add(className)) {
+            record("selfguard.runtime.missing class=" + className);
+        }
+    }
+
+    private static boolean isSha256Hex(String value) {
+        if (value == null || value.length() != 64) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean attemptRestore(String className) {

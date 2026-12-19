@@ -83,6 +83,8 @@ public final class PolicyEditorFrame extends JFrame {
     private static final String FOLLOW_MODE = "（跟随档位）";
 
     private Path gameDir;
+    /** 非空时策略 JSON 使用该路径（模组目录下的 config/star_sword/policy.json）。 */
+    private Path policyFileOverride;
     private PolicyFiles files;
     private PolicyDocument document;
     private PolicyResolver.Result resolved;
@@ -122,8 +124,9 @@ public final class PolicyEditorFrame extends JFrame {
     private final JLabel modsCounts = new JLabel(" ");
     private final JTextArea interceptedArea = new JTextArea();
     private JPanel interceptedCard;
-    private JButton addTrustSelectedButton;
-    private JButton addAllTrustButton;
+    private JButton cancelBlacklistButton;
+    private JButton addBlacklistButton;
+    private JButton selectAllUnauthorizedButton;
     private JButton startBlockButton;
     private JButton undoBlockButton;
     private List<ModsScanner.ModJar> modsJars = List.of();
@@ -159,10 +162,66 @@ public final class PolicyEditorFrame extends JFrame {
 
     private void loadGameDir(Path dir) {
         this.gameDir = (dir == null ? Path.of(".") : dir).toAbsolutePath().normalize();
-        this.files = new PolicyFiles(gameDir);
+        if (policyFileOverride == null) {
+            Path modsPolicy = PolicyStore.policyFileInModsDir(
+                    PolicyEditorMain.modsDirForEditor(gameDir));
+            if (Files.isRegularFile(modsPolicy)) {
+                policyFileOverride = modsPolicy;
+            }
+        }
+        this.files = policyFileOverride == null
+                ? new PolicyFiles(gameDir)
+                : new PolicyFiles(gameDir, policyFileOverride);
         this.gameDirField.setText(gameDir.toString());
         EditorPrefs.saveGameDir(gameDir);
         reloadFromDisk(false);
+    }
+
+    /**
+     * 主界面按钮：在“模组所在目录（mods）”创建 {@code config/star_sword}，并把策略 JSON 定位到
+     * {@code <mods>/config/star_sword/policy.json}。已有 policy.json 不覆盖，只切换并加载。
+     */
+    private void createModsConfigFolder() {
+        Path modsDir = PolicyEditorMain.modsDirForEditor(gameDir);
+        if (modsDir == null) {
+            showError("无法确定模组目录", new IllegalStateException(
+                    "找不到编辑器 jar 所在目录；请用 policy-editor.cmd 启动，或设置 -Dstar_sword.mods.dir"));
+            return;
+        }
+        Path targetDir = modsDir.resolve(PolicyFiles.CONFIG_DIR).normalize();
+        Path targetFile = targetDir.resolve(PolicyFiles.POLICY_FILE).normalize();
+        try {
+            Files.createDirectories(targetDir);
+        } catch (IOException error) {
+            showError("无法创建配置文件夹", error);
+            return;
+        }
+        // 当前游戏目录是系统目录/无效，而 jar 在 <gameDir>/mods 时，顺手把游戏目录纠正为其父目录。
+        boolean fixGameDir = (PolicyEditorMain.isWindowsSystemDir(gameDir)
+                || !PolicyFiles.checkGameDir(gameDir).ok())
+                && modsDir.getFileName() != null
+                && "mods".equalsIgnoreCase(modsDir.getFileName().toString())
+                && modsDir.getParent() != null
+                && !PolicyEditorMain.isWindowsSystemDir(modsDir.getParent())
+                && PolicyFiles.checkGameDir(modsDir.getParent()).ok();
+        policyFileOverride = targetFile;
+        if (fixGameDir) {
+            loadGameDir(modsDir.getParent());
+        } else {
+            this.files = new PolicyFiles(gameDir, policyFileOverride);
+            reloadFromDisk(false);
+        }
+        if (Files.isRegularFile(targetFile)) {
+            reloadFromDisk(true);
+            loadNotice.setText("策略 JSON 目标：" + targetFile);
+            loadNotice.setForeground(MUTED);
+            status.setText("已使用现有配置文件夹：" + targetFile);
+        } else {
+            if (persist(true)) {
+                loadNotice.setText("已创建 config/star_sword 并写入 policy.json：" + targetFile);
+                loadNotice.setForeground(MUTED);
+            }
+        }
     }
 
     private void reloadFromDisk(boolean announce) {
@@ -240,15 +299,24 @@ public final class PolicyEditorFrame extends JFrame {
         JLabel title = new JLabel("策略编辑器 · 启动时序 / 带档位拦截开关");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 18f));
 
+        JButton createConfigDir = new JButton("创建配置文件夹");
+        createConfigDir.setToolTipText(
+                "在模组所在目录（mods）创建 config/star_sword，并把策略 JSON 存到那里");
+        createConfigDir.addActionListener(e -> createModsConfigFolder());
+        JPanel titleRow = new JPanel(new BorderLayout(12, 0));
+        titleRow.setBackground(BG);
+        titleRow.add(title, BorderLayout.WEST);
+        titleRow.add(createConfigDir, BorderLayout.EAST);
+
         JLabel subtitle = new JLabel(
-                "默认 coexist（只记录，不主动清除）；只读写 config/star_sword/*，不修改 mods/*.jar。");
+                "策略 JSON 读写模组目录 <mods>/config/star_sword/policy.json（无则用游戏目录）；不修改 mods/*.jar。");
         subtitle.setFont(subtitle.getFont().deriveFont(Font.PLAIN, 11f));
         subtitle.setForeground(MUTED);
 
         loadNotice.setFont(loadNotice.getFont().deriveFont(Font.PLAIN, 11f));
         loadNotice.setForeground(MUTED);
 
-        panel.add(title);
+        panel.add(titleRow);
         panel.add(Box.createVerticalStrut(3));
         panel.add(subtitle);
         panel.add(Box.createVerticalStrut(3));
@@ -494,10 +562,12 @@ public final class PolicyEditorFrame extends JFrame {
         buttons.setBackground(BG);
         JButton rescan = new JButton("重新扫描");
         rescan.addActionListener(e -> rescanMods());
-        addTrustSelectedButton = new JButton("加入 trust");
-        addTrustSelectedButton.addActionListener(e -> addSelectedModsToTrust());
-        addAllTrustButton = new JButton("全选未授权加入");
-        addAllTrustButton.addActionListener(e -> addAllUnauthorizedToTrust());
+        cancelBlacklistButton = new JButton("取消黑名单（加入白名单）");
+        cancelBlacklistButton.addActionListener(e -> cancelBlacklistSelected());
+        addBlacklistButton = new JButton("加入黑名单（移出白名单）");
+        addBlacklistButton.addActionListener(e -> addBlacklistSelected());
+        selectAllUnauthorizedButton = new JButton("全选未授权");
+        selectAllUnauthorizedButton.addActionListener(e -> selectAllUnauthorized());
         startBlockButton = new JButton("开始拦截");
         startBlockButton.setFont(startBlockButton.getFont().deriveFont(Font.BOLD, 12f));
         startBlockButton.addActionListener(e -> startThirdTier());
@@ -505,8 +575,9 @@ public final class PolicyEditorFrame extends JFrame {
         undoBlockButton.addActionListener(e -> undoThirdTier());
         undoBlockButton.setVisible(false);
         buttons.add(rescan);
-        buttons.add(addTrustSelectedButton);
-        buttons.add(addAllTrustButton);
+        buttons.add(cancelBlacklistButton);
+        buttons.add(addBlacklistButton);
+        buttons.add(selectAllUnauthorizedButton);
         buttons.add(startBlockButton);
         buttons.add(undoBlockButton);
         scanCard.add(buttons, BorderLayout.SOUTH);
@@ -525,9 +596,11 @@ public final class PolicyEditorFrame extends JFrame {
         interceptedCard.add(new JScrollPane(interceptedArea), BorderLayout.CENTER);
         interceptedCard.setVisible(false);
 
-        JLabel hint = new JLabel("未授权 = W1 平台 / W2 本模组 / W3 trust 之外。"
-                + "“开始拦截”只写 pluginguard.tier=3（运行时 200ms 热加载），"
-                + "本页不直接控制游戏进程；已拦截列表是编辑器 UI 状态。");
+        JLabel hint = new JLabel("<html>白名单/黑名单：本系统没有独立的持久化黑名单——第三档下不在 W1 平台 / W2 本模组 / W3 trust 的 jar 即未授权（黑名单）。"
+                + "“取消黑名单（加入白名单）”= 往 trust.jsonl 写入完整 SHA-256 + 路径（W3）；"
+                + "“加入黑名单（移出白名单）”= 从 trust.jsonl 删除该 jar 条目，变回未授权。"
+                + "W1/W2 受保护，不能加入黑名单。tier=1/2 时也可编辑 trust.jsonl，但只有 tier=3 才执行拦截（只有 tier=3 才显示“已拦截”）。"
+                + "“开始拦截”只写 pluginguard.tier=3（运行时热加载），本页不直接控制游戏进程；已拦截列表是编辑器 UI 状态。</html>");
         hint.setForeground(MUTED);
         hint.setFont(hint.getFont().deriveFont(Font.PLAIN, 11f));
         JPanel bottom = new JPanel(new BorderLayout());
@@ -864,8 +937,12 @@ public final class PolicyEditorFrame extends JFrame {
             trustStatus.setForeground(new Color(0x1E7B34));
             trustStatus.setText("已原子写回合法行：" + trust.file());
         } catch (RuntimeException error) {
+            // 失败时从磁盘重读，保持内存与磁盘一致，不留半写文件。
+            this.trust = files.readTrust();
+            refreshTrustList();
+            refreshThirdTier();
             trustStatus.setForeground(ERROR);
-            trustStatus.setText("保存 trust.jsonl 失败（未写盘）："
+            trustStatus.setText("保存 trust.jsonl 失败（未写盘，内存已回滚到磁盘状态）："
                     + saveFailureReason(error, files.trustFile()));
             JOptionPane.showMessageDialog(this,
                     "保存 trust.jsonl 失败（未写盘）。\n\n原因："
@@ -1319,7 +1396,8 @@ public final class PolicyEditorFrame extends JFrame {
             this.loadError = "";
             String audit = PolicyFiles.auditLine("policy.save", files.gameDir(),
                     files.policyFile(), true, "");
-            loadNotice.setText("已保存并读回校验，实际生效路径：" + files.policyFile());
+            loadNotice.setText("已保存并读回校验（已同步 " + files.stateFile().getFileName()
+                    + "），实际生效路径：" + files.policyFile());
             loadNotice.setForeground(MUTED);
             status.setText((interactive ? "保存成功（原子写 + 读回校验）"
                     : "hot 项已实时保存（原子写 + 读回校验）") + " | " + audit);
@@ -1365,11 +1443,11 @@ public final class PolicyEditorFrame extends JFrame {
         int allowed = modsJars.size() - blocked;
         modsCounts.setText("扫描：" + ModsScanner.dirsText(gameDir)
                 + " · 共 " + modsJars.size() + " 个 jar · 放行 " + allowed
-                + " · " + (thirdTierActive ? "已拦截 " : "将被拦 ") + blocked);
+                + " · " + (thirdTierActive ? "已拦截 " : "未授权（tier=3 才拦）") + blocked);
         modsStatus.setText(thirdTierActive
-                ? "第三档已开启（pluginguard.tier=3）：未授权 jar 由运行时准入制拦截；本页不直接控制进程。"
+                ? "第三档已开启（pluginguard.tier=3）：未授权 jar 由运行时准入制拦截；可在此对选中行取消黑名单/加入黑名单。"
                 : "第三档未开启（pluginguard.tier=" + (tier.isBlank() ? "—" : tier)
-                + "）。开启不依赖本页扫描（扫描只用于预览）；确认 P3-E 后果后即可开启。");
+                + "）：当前 tier 不执行拦截，只有 tier=3 才会拦；仍可在此编辑白名单/黑名单（写 trust.jsonl）。");
         updateThirdTierButtons();
         updateInterceptedCard();
     }
@@ -1385,18 +1463,49 @@ public final class PolicyEditorFrame extends JFrame {
     }
 
     private void updateThirdTierButtons() {
-        if (addTrustSelectedButton == null) {
+        if (cancelBlacklistButton == null) {
             return;
         }
         List<ModsScanner.ModJar> blocked = blockedJars();
-        int selectedBlocked = 0;
+        List<Integer> selectedRows = new ArrayList<>();
         for (int row : modsTable.getSelectedRows()) {
-            if (row >= 0 && row < modsJars.size() && modsJars.get(row).blocked()) {
-                selectedBlocked++;
+            if (row >= 0 && row < modsJars.size()) {
+                selectedRows.add(row);
             }
         }
-        addTrustSelectedButton.setEnabled(!thirdTierActive && selectedBlocked > 0);
-        addAllTrustButton.setEnabled(!thirdTierActive && !blocked.isEmpty());
+        List<ModsScanner.ModJar> selectedJars = new ArrayList<>();
+        for (int row : selectedRows) {
+            selectedJars.add(modsJars.get(row));
+        }
+        // 白名单/黑名单操作与 tier 无关：tier=1/2 也允许编辑 trust.jsonl，
+        // 只是 UI 明确说明“当前 tier 不执行拦截，只有 tier=3 才会拦”。
+        List<ModsScanner.ModJar> whitelistReady = ThirdTierActions.applicable(
+                selectedJars, ThirdTierActions.Action.WHITELIST);
+        List<ModsScanner.ModJar> blacklistReady = ThirdTierActions.applicable(
+                selectedJars, ThirdTierActions.Action.BLACKLIST);
+        cancelBlacklistButton.setEnabled(ThirdTierActions.actionEnabled(
+                selectedJars, ThirdTierActions.Action.WHITELIST, thirdTierActive));
+        cancelBlacklistButton.setToolTipText(!whitelistReady.isEmpty()
+                ? "取消黑名单（加入白名单）：把选中的 " + whitelistReady.size()
+                    + " 个未授权 jar 写入 trust.jsonl（完整 SHA-256 + 路径，W3）。" + tierTip()
+                    + "写盘前会确认；运行中的游戏下一轮准入扫描会撤销已执行的 V2–V9/V11，V1 不可逆。"
+                : "不可用：只对选中的“未授权/已拦截”行生效。W1 平台/W2 本模组已在白名单（受保护），"
+                    + "W3 已在白名单；未授权行已是黑名单，可点此取消黑名单。");
+        addBlacklistButton.setEnabled(ThirdTierActions.actionEnabled(
+                selectedJars, ThirdTierActions.Action.BLACKLIST, thirdTierActive));
+        addBlacklistButton.setToolTipText(!blacklistReady.isEmpty()
+                ? "加入黑名单（移出白名单）：从 trust.jsonl 移除选中的 " + blacklistReady.size()
+                    + " 个 W3 jar 条目，使其变回未授权。" + tierTip()
+                    + "写盘前会确认；tier=3 下已加载类可能开始被处置，V1 不可逆，重启进程才能完全恢复。"
+                : "不可用：只对选中的 W3 trust 行生效。W1 平台/W2 本模组受保护，不能加入黑名单；"
+                    + "未授权行已在黑名单/未授权，不能重复加入。");
+        boolean hasUnauthorized = !ThirdTierActions.unauthorizedRows(modsJars).isEmpty();
+        if (selectAllUnauthorizedButton != null) {
+            selectAllUnauthorizedButton.setEnabled(hasUnauthorized);
+            selectAllUnauthorizedButton.setToolTipText(hasUnauthorized
+                    ? "全选所有未授权（黑名单）行，之后点“取消黑名单（加入白名单）”"
+                    : "当前没有未授权 jar");
+        }
         // 开启第三档是运行期开关（pluginguard.tier=3 + 200ms 热加载），不依赖本页扫描结果。
         // 扫描只用于"预览将拦哪些 jar"；即使目录没选对、扫出 0 个，也必须能开启。
         startBlockButton.setEnabled(!thirdTierActive);
@@ -1406,6 +1515,12 @@ public final class PolicyEditorFrame extends JFrame {
                 : "把 pluginguard.tier 设为 3（预览：将拦 " + blocked.size() + " 个 jar；附 P3-E 后果）");
         undoBlockButton.setVisible(thirdTierActive);
         undoBlockButton.setEnabled(thirdTierActive);
+    }
+
+    private String tierTip() {
+        return thirdTierActive
+                ? "当前 tier=3。"
+                : "当前 tier 不执行拦截，只有 tier=3 才会拦。";
     }
 
     private void updateInterceptedCard() {
@@ -1434,57 +1549,120 @@ public final class PolicyEditorFrame extends JFrame {
         interceptedCard.setVisible(true);
     }
 
-    private void addSelectedModsToTrust() {
+    private List<ModsScanner.ModJar> selectedMods() {
         List<ModsScanner.ModJar> selected = new ArrayList<>();
         for (int row : modsTable.getSelectedRows()) {
-            if (row >= 0 && row < modsJars.size() && modsJars.get(row).blocked()) {
+            if (row >= 0 && row < modsJars.size()) {
                 selected.add(modsJars.get(row));
             }
         }
-        if (selected.isEmpty()) {
-            modsStatus.setText("先在表格里选中至少 1 个“未授权”jar。");
-            return;
-        }
-        addModsToTrust(selected, "选中的");
+        return selected;
     }
 
-    private void addAllUnauthorizedToTrust() {
-        List<ModsScanner.ModJar> blocked = blockedJars();
-        if (blocked.isEmpty()) {
-            modsStatus.setText("当前没有未授权 jar，无需加入 trust。");
+    private void selectAllUnauthorized() {
+        List<Integer> rows = ThirdTierActions.unauthorizedRows(modsJars);
+        if (rows.isEmpty()) {
+            modsStatus.setForeground(MUTED);
+            modsStatus.setText("当前没有未授权（黑名单）jar 可选。");
+            return;
+        }
+        modsTable.clearSelection();
+        for (int row : rows) {
+            modsTable.addRowSelectionInterval(row, row);
+        }
+        modsStatus.setForeground(MUTED);
+        modsStatus.setText("已全选 " + rows.size() + " 个未授权（黑名单）jar；点“取消黑名单（加入白名单）”写入 trust.jsonl。");
+        updateThirdTierButtons();
+    }
+
+    private void cancelBlacklistSelected() {
+        List<ModsScanner.ModJar> selected = selectedMods();
+        List<ModsScanner.ModJar> applicable = ThirdTierActions.applicable(
+                selected, ThirdTierActions.Action.WHITELIST);
+        if (applicable.isEmpty()) {
+            modsStatus.setForeground(WARN);
+            modsStatus.setText(selected.isEmpty()
+                    ? "先在表格里选中至少 1 个“未授权/已拦截”jar。"
+                    : "选中的行里没有可取消黑名单的未授权 jar：W1/W2/W3 已在白名单（W1/W2 受保护）。");
             return;
         }
         int confirm = JOptionPane.showConfirmDialog(this,
-                "将把 " + blocked.size() + " 个未授权 jar（SHA-256 + 路径）写入 trust.jsonl。\n\n"
-                        + "写好后它们属于 W3 白名单，第三档不再拦它们。\n"
-                        + "这是“放行”操作，不是删除文件；仍会原子写并读回校验。\n\n确认全部加入？",
-                "全选未授权加入 trust", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+                ThirdTierActions.confirmMessage(ThirdTierActions.Action.WHITELIST,
+                        applicable, thirdTierActive)
+                        + (selected.size() > applicable.size()
+                        ? "\n（另有 " + (selected.size() - applicable.size())
+                            + " 个非未授权行会被忽略）" : ""),
+                "取消黑名单（加入白名单）", JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE);
         if (confirm != JOptionPane.YES_OPTION) {
+            modsStatus.setForeground(MUTED);
             modsStatus.setText("已取消：没有写 trust.jsonl。");
             return;
         }
-        addModsToTrust(blocked, "全部未授权的");
+        applyThirdTierAction(ThirdTierActions.Action.WHITELIST, applicable);
     }
 
-    /** 加入 trust 并立即原子保存；失败时回滚内存列表，不留半写。 */
-    private void addModsToTrust(List<ModsScanner.ModJar> jars, String what) {
+    private void addBlacklistSelected() {
+        List<ModsScanner.ModJar> selected = selectedMods();
+        List<ModsScanner.ModJar> applicable = ThirdTierActions.applicable(
+                selected, ThirdTierActions.Action.BLACKLIST);
+        if (applicable.isEmpty()) {
+            modsStatus.setForeground(WARN);
+            if (selected.isEmpty()) {
+                modsStatus.setText("先在表格里选中至少 1 个 W3 trust 行。");
+            } else {
+                // 优先说明受保护/已在黑名单的原因。
+                String reason = "";
+                for (ModsScanner.ModJar jar : selected) {
+                    String candidate = ThirdTierActions.rejectReason(
+                            jar, ThirdTierActions.Action.BLACKLIST);
+                    if (!candidate.isBlank()) {
+                        reason = candidate;
+                        break;
+                    }
+                }
+                modsStatus.setText(reason.isBlank()
+                        ? "选中的行里没有可加入黑名单的 W3 trust 行。"
+                        : reason);
+            }
+            return;
+        }
+        int confirm = JOptionPane.showConfirmDialog(this,
+                ThirdTierActions.confirmMessage(ThirdTierActions.Action.BLACKLIST,
+                        applicable, thirdTierActive)
+                        + (selected.size() > applicable.size()
+                        ? "\n（另有 " + (selected.size() - applicable.size())
+                            + " 个非 W3 行会被忽略：平台/本模组受保护，未授权行已在黑名单）" : ""),
+                "加入黑名单（移出白名单）", JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE);
+        if (confirm != JOptionPane.YES_OPTION) {
+            modsStatus.setForeground(MUTED);
+            modsStatus.setText("已取消：没有写 trust.jsonl。");
+            return;
+        }
+        applyThirdTierAction(ThirdTierActions.Action.BLACKLIST, applicable);
+    }
+
+    /**
+     * 对选中的合法行执行白名单/黑名单操作并立即原子保存；失败时从磁盘重读，
+     * 保持内存与磁盘一致，不留半写文件。
+     */
+    private void applyThirdTierAction(ThirdTierActions.Action action,
+                                      List<ModsScanner.ModJar> applicable) {
         if (!gameDirAllowsTrustWrite()) {
             modsStatus.setForeground(ERROR);
             modsStatus.setText("游戏目录无效，拒绝写入 trust.jsonl（实际目标=" + files.trustFile() + "）");
             return;
         }
-        int added = 0;
-        int skipped = 0;
-        for (ModsScanner.ModJar jar : jars) {
-            try {
-                trust.add(jar.relativePath(), jar.sha256(), "第三档页加入");
-                added++;
-            } catch (IllegalArgumentException skippedEntry) {
-                skipped++;
-            }
+        if (trust == null) {
+            trust = files.readTrust();
         }
-        if (added == 0) {
-            modsStatus.setText("没有新增条目（" + skipped + " 个已在 trust.jsonl 或 SHA 不可读）。");
+        ThirdTierActions.Result result = ThirdTierActions.apply(applicable, action, trust);
+        if (result.applied() == 0) {
+            refreshTrustList();
+            modsStatus.setForeground(WARN);
+            modsStatus.setText(action.label() + "：没有可写条目"
+                    + (result.firstSkipReason().isBlank() ? "" : "（" + result.firstSkipReason() + "）"));
             return;
         }
         try {
@@ -1492,17 +1670,30 @@ public final class PolicyEditorFrame extends JFrame {
         } catch (RuntimeException error) {
             this.trust = files.readTrust();
             refreshTrustList();
+            refreshThirdTier();
             modsStatus.setForeground(ERROR);
-            modsStatus.setText("写入 trust.jsonl 失败（未写盘）："
+            modsStatus.setText("写入 trust.jsonl 失败（未写盘，内存已回滚到磁盘状态）："
                     + saveFailureReason(error, files.trustFile()));
             return;
         }
         refreshTrustList();
         refreshThirdTier();
         modsStatus.setForeground(new Color(0x1E7B34));
-        modsStatus.setText("已把" + what + " " + added + " 个 jar 加入 trust.jsonl 并原子保存"
-                + (skipped > 0 ? "（跳过 " + skipped + " 个已存在/不可读）" : "")
-                + "；重新扫描后它们属于 W3。");
+        String skipped = result.skipped() > 0
+                ? "（跳过 " + result.skipped() + " 个：" + result.firstSkipReason() + "）" : "";
+        if (action == ThirdTierActions.Action.WHITELIST) {
+            modsStatus.setText("已取消黑名单（加入白名单）：" + result.applied()
+                    + " 个 jar 写入 trust.jsonl 并原子保存、读回校验；行已变 W3" + skipped + "。"
+                    + (thirdTierActive
+                    ? "运行中的游戏在下一轮准入扫描会撤销其已执行的 V2–V9/V11；V1 不可逆。"
+                    : "当前 tier 不执行拦截，只有 tier=3 才会拦。"));
+        } else {
+            modsStatus.setText("已加入黑名单（移出白名单）：" + result.applied()
+                    + " 个 jar 的 trust 条目已移除并原子保存、读回校验；行已变回未授权" + skipped + "。"
+                    + (thirdTierActive
+                    ? "tier=3 下已加载类可能开始被处置；V1 不可逆，重启进程才能完全恢复。"
+                    : "当前 tier 不执行拦截，只有 tier=3 才会拦。"));
+        }
         status.setText("trust.jsonl 已更新并读回校验：" + files.trustFile());
     }
 

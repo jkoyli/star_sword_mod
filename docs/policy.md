@@ -8,7 +8,15 @@
 
 ## 1. 文件与格式
 
-`config/star_sword/policy.json`：
+策略 JSON 优先存放在模组所在目录（mods）的 `config/star_sword/policy.json`：
+
+- 默认读取 `<mods>/config/star_sword/policy.json`（模组安装时即 `<gameDir>/mods/config/star_sword/policy.json`）；
+  该文件存在时优先于旧路径。
+- 不存在时回退到旧路径 `<gameDir>/config/star_sword/policy.json`。
+- `policy.state.tsv` / `trust.jsonl` / 日志仍固定在 `<gameDir>/config/star_sword/` 与 `<gameDir>/logs/`。
+- 显式 `-Dstar_sword.policy.dir=<dir>` 仍同时覆盖策略与状态目录（最高优先级）。
+
+策略格式：
 
 ```json
 {
@@ -85,7 +93,7 @@ coexist 的映射值本身给的是保守的 `report`；显式 override 视为�
 | id | 档位取值 | 代码默认 | 生效方式 | 风险 / 说明 |
 |---|---|---|---|---|
 | `policy.mode` | coexist / defend / purge | `coexist` | hot | 总档位：coexist 不做主动清除；defend 武装拦截；purge 主动清除点名目标（只对本次进程生效）。独立基线不随 mode 降级。 |
-| `attachguard` | off / audit / log / block | `block` | restart | 拦截运行期 java agent 附加；并覆盖 native loadAgentPath/loadAgentLibrary/JNA 对 `Agent_OnAttach` 的 `GetProcAddress` 解析（audit 记录 / block 拒绝）。**独立基线，默认 block，coexist/defend/purge 都不得降级**；仅显式 override 或自检真正失败才降级，后者逐条日志。启动期 -javaagent/-agentpath、以及不经过 GetProcAddress 的直接调用不在覆盖内。 |
+| `attachguard` | off / audit / log / block | `block` | restart | 拦截运行期 java agent 附加；并覆盖 native loadAgentPath/loadAgentLibrary/JNA 对 `Agent_OnAttach` 的 `GetProcAddress` 解析（audit 记录 / block 拒绝）。**独立基线，默认 block，coexist/defend/purge 都不得降级**；仅显式 override 或自检真正失败才降级，后者逐条日志。启动期 -javaagent/-agentpath、以及不经过 GetProcAddress 的直接调用不在覆盖内。策略值由启动期 `attachguard=` 与运行期 `policy.loaded` 真正接入 native；policy 缺失/损坏/解析失败按 block 处理；编辑器保存会同步 `policy.state.tsv`。 |
 | `exitblock` | off / log / block | `log` | restart | 改写 System.exit/Runtime.halt 调用点；transformer 只在启动期注册，改档需重启。默认 log（开启但不 block）；block 仅显式 override；旧 `scan` 兼容为 `log` 并写 `policy.diff reason=deprecated-scan`。 |
 | `pluginguard` | off / report / neutralize | `report` | restart | 关闭 mods/*.jar 里的抢跑者服务；neutralize 必须先在 targets 点名 SHA-256。 |
 | `seatguard` | off / readd-own / strip-foreign | `readd-own` | hot | 服务席位策略：readd-own 只加回我方席位（默认，不动别人）；strip-foreign 摘外来（白名单 FML/Mixin/AT/自己），需显式 targets，是消耗战。 |
@@ -164,6 +172,15 @@ transformer 注册时机，改文件只写盘，不改变本进程；编辑器�
 | `audit` | 做什么：装 hook，只记录谁在 attach，全部放行（显式 override 才用）。什么时候用：排查合法 agent 或临时降级。代价：没有拦截能力，只多一份日志。 |
 | `log` | 做什么：识别外来来源并记录，但仍然放行；显式 override 才用。什么时候用：准备升级 block 前，先确认误伤范围。代价：仍然不阻止注入，日志量更大。 |
 | `block` | 做什么：未登记来源直接拒绝（默认基线，不随 mode 降级，需要重启生效）。什么时候用：默认姿态；合法 agent 写进 trust.jsonl 或携带 sskey。代价：误伤时该 agent 会被拒；自检真正失败才降级 audit 并记日志。 |
+
+**策略接线（2.6.3 起）与“默认 block”的保证**：
+
+- **默认值不变**：`PolicyCatalog` 与 native `ss_options_defaults()` 的 attachguard 默认都是 `block`；`policy.json` 缺失、整文件损坏/校验失败、尚未加载、或有效值无法解析时，一律按 `block` 处理（**绝不把“policy 失败”当成 `off`**）。
+- **编辑器保存**：在策略配置界面（`PolicyEditor` 开关总表把 `attachguard` 改成 `off|audit|log|block` 或“跟随档位”）保存时，除原子写 `policy.json` 外，还会用同一个 `PolicyResolver` 结果**同步原子写 `config/star_sword/policy.state.tsv`**（保留已有 `order.premain`/`pluginsSeen`，写入后回读校验），消除“JSON 已改、state 还是旧值”的窗口。
+- **启动期**：`EntryEarlyAttach`（ITS/ITDS 预启动）与 `NativeChannel`（运行期 fallback）读取实际生效策略（`-Dstar_sword.policy.dir` > 存在的 `<mods>/config/star_sword/policy.json` 兼容 override > `<gameDir>/config/star_sword/policy.json`），把有效值作为 `attachguard=<值>`（附带 `attachguardsource=policy|default`）传给 native；下一次启动即生效，不依赖先启动一局刷新 `state.tsv`。
+- **运行期**：native `ss_policy.c` 每次 `policy.loaded` 都把有效 attachguard 应用到当前守卫（`attachguard.mode.applied source=policy value=...`）。`off` 不装 hook（若已在场则直通不再判定/拦截）；`audit`/`log` 只记录不拒绝（ready-pending 窗口也不会拒绝外部 attach）；`block` 保持既有拒绝、sskey、trust、就绪文件提升语义。
+- **最高优先**：命令行 `-Dstar_sword.attachguard=off`（panic）仍为最高优先，native 会记 `source=commandline` 且 policy 不能把它改回拦截。
+- **可观测**：native `attachguard.status` 新增 `source=<policy|option|default|commandline>`；`logs/star_sword_guards.status` 的 `attachguard={mode=... source=...}` 同步展示档位与来源；`star_sword_jvmti.log` 的 `attachguard.mode.applied` / `attachguard.off` / `attachguard.pending.blocked` 可作为验收证据。
 
 #### `exitblock`
 
@@ -279,14 +296,14 @@ source.mtime<TAB><文件的 mtime 毫秒；缺失为 0>
 ```
 
 `policy.json` 缺失时日志必须写 `policy.source.missing path=<读取路径> action=use-defaults`；
-若文件被误放到 `mods/config/star_sword/policy.json`，另写 `policy.source misplaced found=<误放路径>
-expected=<读取路径> action=not-read`，不会自动改读。字段回落/强制回落写
+存在 `<mods>/config/star_sword/policy.json` 时它就是读取路径（`source.path` 会显示实际路径）。
+字段回落/强制回落写
 `policy.diff id=<id> declared=<声明值> effective=<实际值> reason=<原因>`。
 旧 `exitblock=scan` 在加载时兼容为 `log`，并写
 `policy.diff id=exitblock declared=scan effective=log reason=deprecated-scan`。
 游戏目录解析顺序：`-Dstar_sword.policy.dir` → `sun.java.command` 的 `--gameDir` →
-`-Dforge.gameDir` → `user.dir`；日志 `policy.path.resolve chosen=... gameDir=... gameDir.source=...`
-用于排查编辑器写入目录与游戏读取目录不一致。
+`-Dforge.gameDir` → `user.dir`；`<mods>` 默认为 `<gameDir>/mods`，可用 `-Dstar_sword.mods.dir` 覆盖；
+日志 `policy.path.resolve` / `policy.source` 用于排查编辑器写入目录与游戏读取目录不一致。
 
 `order.premain=first` 的判据：本进程有 `-agentpath`（或 agent 属性
 `star_sword.agent.entry=STARTUP_AGENTPATH`），且 native 在 `Agent_OnLoad` 而非
@@ -308,7 +325,8 @@ restart 项：`attachguard`、`exitblock`、`pluginguard`、`jvmtilock.mode`、`
   不做“按文件名/按前缀”的模糊匹配。`purge` 档下为空 ⇒ 保存按钮禁用、运行时降级。
 - `config/star_sword/trust.jsonl`：启动完整性/attach 守卫的运营 allowlist，
   一行一个 JSON；编辑器的 targets 页只做“列表增删 + SHA 校验”，**不做 TOFU**，
-  也不自动把新 jar 加进信任。
+  也不自动把新 jar 加进信任。第三档页的“取消黑名单（加入白名单）/加入黑名单（移出白名单）”
+  也写同一个文件（W3），不新增第二套名单文件。
 - 自身 agent/mod jar 的 E2/E1 条目由运行时按当前 CodeSource 路径 + 实际 SHA-256 合成，
   只存在内存和 native trust cache，**不写回 `trust.jsonl`**；日志
   `attachguard.trust.self path=... sha12=... source=auto-e2`。文件缺失/损坏时日志
@@ -340,8 +358,11 @@ dist\policy-editor.cmd C:\mcv\server
 选定后**先跑 `--self-test`**，非 0 退出就打印该 Java 的真实报错（含 `UnsupportedClassVersionError`
 原文）并停下，不会出现"双击闪一下什么都没有"。
 
-编辑器**只依赖 JDK 17 + Swing**，不加载 Minecraft/Forge 类；它只读写
-`config/star_sword/*`，不碰 `mods/*.jar`，不要求游戏正在运行。
+编辑器**只依赖 JDK 17 + Swing**，不加载 Minecraft/Forge 类；策略 JSON 默认读写
+`<mods>/config/star_sword/policy.json`（`mods` = 编辑器 jar 所在目录，正常情况下就是游戏的
+`mods/`），state/trust 仍用游戏目录下的 `config/star_sword/*`；不修改 `mods/*.jar`，不要求游戏正在运行。
+主界面右上角新增 **创建配置文件夹**：直接在模组所在目录创建 `config/star_sword` 并写入
+`policy.json`（已有文件不覆盖，只切换并加载）。游戏运行时会读取同一文件。
 
 页面：
 
@@ -352,16 +373,42 @@ dist\policy-editor.cmd C:\mcv\server
    选中任意行，下方详情区显示该开关的 `scopeDoc` + 当前值 `valueDocs`（并列出全部档位说明）；
    悬停“当前有效值”或值下拉框时，tooltip 显示对应档位的 valueDocs；
    restart 行灰底标“需要重启”，hot 行实时写文件；
-3. **targets**：pluginguardTargets（64 hex 校验）+ trust.jsonl（增删 + SHA 校验）；
+3. **第三档**（白名单/黑名单页，详见下方“第三档页操作”）：
+   扫描 `mods/` 与 `run/mods`，表格支持多选；状态列显示 `W1 平台 / W2 本模组 / W3 trust /
+   未授权（tier=3 才拦）`，只有 `pluginguard.tier=3` 时未授权才写作“已拦截”。
+   按钮：**重新扫描**、**取消黑名单（加入白名单）**、**加入黑名单（移出白名单）**、
+   **全选未授权**、**开始拦截**、**撤销（V1 不可还原）**；
+4. **targets**：pluginguardTargets（64 hex 校验）+ trust.jsonl（增删 + SHA 校验）；
    purge 且 targets 空 ⇒ 保存禁用；
-4. **启动参数**：按游戏目录生成 premain 优先参数（有可用 DLL 时 `-agentpath` 最前 + `-javaagent` +
+5. **启动参数**：按游戏目录生成 premain 优先参数（有可用 DLL 时 `-agentpath` 最前 + `-javaagent` +
    选项串；找不到 DLL 时只输出 `-javaagent`，不写失效的 `-agentpath`），可复制；
-5. **诊断（只读）**：policy.json / mechanic.state.tsv / persist.tsv / active.tsv /
+6. **诊断（只读）**：policy.json / mechanic.state.tsv / persist.tsv / active.tsv /
    `logs/star_sword_early.marker` 的存在、mtime、摘要；当前进程是否在跑、是否 premain 先手。
-6. **保存**：原子写 + 确认框（只说明“只对本次进程生效、重启复位”的范围，
+7. **保存**：原子写 + 确认框（只说明“只对本次进程生效、重启复位”的范围，
    **不替用户决定档位**；显式改档 = 知情同意，见 §2.1）。校验失败弹“无法保存（未写盘）”：
    每条中文原因 + 修复建议 + `[去 targets 页添加]` / `[改为 defend 并保存]` / `[取消]`；
    规则不变：`purge` 仍必须先给至少 1 个 64 hex target。
+
+### 第三档页操作（白名单/黑名单，2026-12-19）
+
+本系统**没有独立的持久化黑名单**：第三档（`pluginguard.tier=3`）下，`mods/` 中不在
+W1 平台 / W2 本模组 / W3 `trust.jsonl` 的 jar 即“未授权”，也就是黑名单状态；默认 `tier=1` 不执行拦截。
+
+- **取消黑名单（加入白名单）**：对选中的未授权行生效，往 `config/star_sword/trust.jsonl`
+  写入该 jar 的完整 SHA-256 + 路径（W3），原子写 + 读回校验；rescan 后行变 `W3 trust`。
+- **加入黑名单（移出白名单）**：对选中的 `W3 trust` 行生效，从 `trust.jsonl` 移除该 jar 对应条目
+  （按 SHA-256 或路径匹配，不动其它条目）；rescan 后行变回未授权。
+- **W1 平台 / W2 本模组受保护**：不能加入黑名单（按钮禁用并提示“平台/本模组受保护”）；
+  未授权行已在黑名单，不能重复加入；`W3` 行已在白名单，不能重复取消。
+- **tier 关系**：`tier=1/2` 时也允许在页面编辑白/黑名单（写 `trust.jsonl`），但 UI 明确提示
+  “当前 tier 不执行拦截，只有 tier=3 才会拦”，状态列写“未授权（tier=3 才拦）”；
+  只有 `tier=3` 才显示“已拦截”。本页不改 `pluginguard.tier`，写 trust 不会切换档位。
+- **写盘前确认框**：列出 jar 名、SHA-12、数量与操作后状态。加入白名单提示
+  “运行中的游戏在下一轮准入扫描会撤销该 jar 已执行的 V2–V9/V11；V1 不可逆”；
+  移出白名单提示“tier=3 下已加载类可能开始被处置，V1 不可逆，重启进程才能完全恢复”。
+  写盘失败时从磁盘重读，内存与磁盘保持一致，不留半写/临时文件。
+- **W2 识别**：`ModsScanner` 与运行期 `SelfExempt.isSelfJar` 对齐，同目录的
+  `star_sword_early.jar` companion 识别为 W2 本模组，不会被列为未授权/已拦截。
 
 ## 7. 离线验收
 

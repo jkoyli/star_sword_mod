@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * 编辑器唯一的磁盘入口：只读写游戏目录下的 {@code config/star_sword/*}。
@@ -136,12 +137,22 @@ public final class PolicyFiles {
     }
 
     public PolicyFiles(Path gameDir) {
+        this(gameDir, null);
+    }
+
+    /**
+     * @param gameDir            游戏目录（state/trust 仍在 gameDir/config/star_sword）
+     * @param policyFileOverride 策略 JSON 的完整路径；null = gameDir/config/star_sword/policy.json
+     */
+    public PolicyFiles(Path gameDir, Path policyFileOverride) {
         this.gameDir = (gameDir == null ? Path.of(".") : gameDir).toAbsolutePath().normalize();
         this.configDir = this.gameDir.resolve(CONFIG_DIR).normalize();
-        this.policyFile = this.configDir.resolve(POLICY_FILE);
+        this.policyFile = (policyFileOverride == null
+                ? this.configDir.resolve(POLICY_FILE)
+                : policyFileOverride).toAbsolutePath().normalize();
         this.stateFile = this.configDir.resolve(STATE_FILE);
         this.trustFile = this.configDir.resolve(TRUST_FILE);
-        this.store = new PolicyStore(this.configDir);
+        this.store = new PolicyStore(this.configDir, this.policyFile);
     }
 
     public Path gameDir() {
@@ -229,7 +240,57 @@ public final class PolicyFiles {
             throw new PolicyStore.PolicyStoreException("read-back validation failed: "
                     + String.join("; ", errors), null, policyFile);
         }
+        syncStateFromResolved(readBack.document(), readBack.resolved());
         return readBack.document();
+    }
+
+    /**
+     * 用与运行时同一个 {@link PolicyResolver} 结果同步写 {@code config/star_sword/policy.state.tsv}。
+     *
+     * <p>不加这一步会出现“JSON 已改成 off、state 还是旧值 block”的窗口（native 侧按旧
+     * state 消费）。保留 state 里已有的 {@code order.premain} / {@code pluginsSeen}，
+     * 写入后立刻回读并校验有效 attachguard 与解析结果一致；失败如实抛错。
+     */
+    private void syncStateFromResolved(PolicyDocument document,
+                                       PolicyResolver.Result resolved) {
+        Map<String, String> previous = store.readState();
+        String orderPremain = previous.getOrDefault("order.premain", "later");
+        if (!"first".equals(orderPremain) && !"later".equals(orderPremain)) {
+            orderPremain = "later";
+        }
+        int pluginsSeen = 0;
+        try {
+            pluginsSeen = Math.max(0, Integer.parseInt(previous.getOrDefault("pluginsSeen", "0")));
+        } catch (NumberFormatException ignored) {
+            pluginsSeen = 0;
+        }
+        long sourceMtime = 0L;
+        try {
+            if (Files.isRegularFile(policyFile)) {
+                sourceMtime = Files.getLastModifiedTime(policyFile).toMillis();
+            }
+        } catch (IOException ignored) {
+            sourceMtime = 0L;
+        }
+        try {
+            store.writeState(document, resolved, orderPremain, pluginsSeen,
+                    policyFile, true, sourceMtime);
+        } catch (RuntimeException error) {
+            throw new PolicyStore.PolicyStoreException("state write failed: " + error.getMessage(),
+                    error, stateFile);
+        }
+        Map<String, String> verify = store.readState();
+        String expectedAttachguard = resolved.value("attachguard");
+        String actualAttachguard = verify.getOrDefault("attachguard", "");
+        if (!expectedAttachguard.equals(actualAttachguard)) {
+            throw new PolicyStore.PolicyStoreException("state read-back mismatch: attachguard expected="
+                    + expectedAttachguard + " actual=" + actualAttachguard, null, stateFile);
+        }
+        if (!resolved.mode.equals(verify.getOrDefault("mode", ""))) {
+            throw new PolicyStore.PolicyStoreException("state read-back mismatch: mode expected="
+                    + resolved.mode + " actual=" + verify.getOrDefault("mode", ""),
+                    null, stateFile);
+        }
     }
 
     /** 编辑器只做模型校验，不落盘；供保存按钮预检。 */

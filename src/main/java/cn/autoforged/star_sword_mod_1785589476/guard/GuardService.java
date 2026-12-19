@@ -1,5 +1,6 @@
 package cn.autoforged.star_sword_mod_1785589476.guard;
 
+import cn.autoforged.star_sword_mod_1785589476.helper.AgentStatus;
 import cn.autoforged.star_sword_mod_1785589476.helper.ModLog;
 import cn.autoforged.star_sword_mod_1785589476.helper.selfexempt.SelfExempt;
 
@@ -131,6 +132,7 @@ public final class GuardService {
                 + " jvmti={" + JvmtiLock.describe() + "}"
                 + " probe={" + GuardProbe.status() + "}"
                 + " serviceEnforceRemoved=" + ServiceTableAdapter.removedTotal()
+                + " attachguard={" + AgentStatus.attachGuardSummary() + "}"
                 + " native=not-installed decisionOnly=true";
     }
 

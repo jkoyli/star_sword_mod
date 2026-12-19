@@ -38,6 +38,7 @@
 | [`exitblock-takeover.md`](exitblock-takeover.md) | `exitblock=block` 的关停接管 vs 放行语义、窗口关闭路径、fail-open | 2.3.30 起（2.6.3 核对） | ✅ 当前 |
 | [`l3-decision.md`](l3-decision.md) | **L3 不实现（C）**：原版字节不可得的证据、真实 redefine 试写、替代组合 | 2.3.30 起（2.6.3 核对） | ✅ 当前 |
 | [`attack-handover.md`](attack-handover.md) | 攻击侧：代码地图、调用链、开关总表、硬契约、已知缺陷 | 2.3.30 基线（2.6.3 核对） | ✅ 参考 |
+| [`sever-explainer.md`](sever-explainer.md) | 断根（清引用）实现讲解：对象图/静态根 BFS、容器手术、Unsafe 写、rootclass 兜底、与实体移除的分工、常见误解 | 2.6.3（2026-12-18 核对） | ✅ 当前 |
 | [`defense-worklog.md`](defense-worklog.md) | 防御侧改动台账（注入自检→权威血量→死亡语义→防移除 E0–E6→防缴械 E 段） | 2.1.0 → 2.4.1 | ✅ 参考 |
 | [`mechanic-panel.md`](mechanic-panel.md) | 机制面板（游戏内 38 项）+ 独立 Swing 编辑器 + 控制面与网络协议 | 2.6.3（38 项） | ✅ 当前 |
 | [`attack-switch-fixes.md`](attack-switch-fixes.md) | 攻击开关「组合互相打架」的逐条修法 | 2.3.12 → 2.3.18（含 2.3.25 修订） | ✅ 参考 |

@@ -24,6 +24,13 @@
 | 想“恢复”已 hollow 的类 | V1 hollow 进程内不可还原 | 不要修它；文档/UI/日志已写明只能重启恢复 |
 | 测试类 `ClassNotFoundException` | 历史测试输出目录不同或未编译该测试 | 检查 `build\tools-*`/`build\*-test` 实际目录，按对应 docs 的 `javac` 命令编译到自己的测试目录；跑时带齐 classpath |
 | L3 相关“做不到”的结论 | 原版字节不可得（见 `docs/l3-decision.md`） | 不要在没读该决策文档前尝试“修好” L3；等价组合已记录 |
+| 受保护玩家被攻击后 HUD 仍是 0 血、仍弹死亡画面 | 对手在客户端把 `LocalPlayer` 换成 `DeathLocalPlayer`（覆写 `getHealth=0`），并直接把 `Minecraft.screen` 写成继承 `Screen` 的自定义死亡屏（不是 `DeathScreen`）；`setScreen` 与 `instanceof DeathScreen` 都接不住 | 查 `client.identity.*` / `deathtrap.accel.auto-learn` / `deathtrap.close`；确认 `ManagedLocalPlayer`、`LocalPlayerIdentityGuard`、`FakeDeathScreenGuard.looksLikeDeathScreen/effectiveAuthority`、`DeathPacketGuard` 都在当前构建中；不要用“类名等于某个对手类”做判据 |
+| 给 `SelfGuard` 清册加类仍抓不到运行期 MPatch | `SelfGuard` 的资源字节来自 classpath，运行期 retransform 不改资源；清册扩容本身无效 | 运行期必须接 `RuntimeDigestSource`（`GuardRuntime` 反射 `NativeCmdClient.classDigests` → nativecmd `classdigest`/`GetBytecodes`）；看 `selfguard.runtime.unavailable`、`nativecmd.classdigest`；build 时带新 DLL |
+| `classdigest` 未知命令 / SelfGuard 运行期指纹一直不可用 | 主 jar 内 DLL 是旧版、nativecmd 目录不存在/未装配，或 `star_sword.nativecmd.enabled=false` | 用 MinGW 重建并由 `-PssNativeLib` 打包；核对 jar 内 DLL PE 头/SHA；确认 `config/star_sword/nativecmd` 存在且与本进程 PID 匹配；看 `selfguard.runtime.unavailable` |
+| 新增 `ManagedServerPlayer`/`ManagedLocalPlayer` 的方法规则后生产环境“没有注入” | `Managed*` 覆写经 reobf 后是 SRG `m_21223_`/`m_21224_`，缺 `MappingTable` 映射会被判方法不存在 | 同步 `Rules`、`GuardTransformer.defaultTargets()`、`MappingTable`；跑 `ManagedIdentityRulesTest`、`AgentBundleTest`、`MappingTableTest` |
+| `SelfGuard=restore` 后 P0-1/P0-3 的 agent 注入消失 | agent 负责的类（如 `ManagedServerPlayer`）运行期字节含我方注入，用 jar 原字节 redefine 会撤掉它 | 保持 `SelfGuard.AGENT_OWNED_CLASSES` 委托；不要把这些类当成普通关键类直接 restore |
+| `run-nativecmd-selftest.ps1` 里 hollow 全被 `switch-off` / `ctrl.pid.mismatch` 拒绝 | 夹具写死的 pid/开关被 native 重置；或从带 `config/star_sword/policy.state.tsv` 的目录运行 | 使用当前 `NCMain`（会重写本进程 pid 并打开 `attack_dispatch_hollow`）；在空的临时工作目录运行；`-DllPath` 用绝对路径 |
+| 自动死亡载荷过滤把正常自定义包也挡了 | 自动学习只应学“唯一最多、≥2 次”的 `channel+id`，且跳过 `minecraft:` 与我方通道；首次/单次/并列不应封锁 | 查 `deathtrap.accel.auto-learn` / `auto-drop`；断线会 reset；不要为了压症状改成硬编码对手 channel/类名 |
 
 ## 等价实现阶梯（先试这些，再谈阻塞）
 

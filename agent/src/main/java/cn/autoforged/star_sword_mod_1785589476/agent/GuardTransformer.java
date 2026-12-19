@@ -110,6 +110,8 @@ public final class GuardTransformer implements ClassFileTransformer {
     private static final String LIVING_ENTITY = Rules.LIVING_ENTITY;
     private static final String PLAYER = Rules.PLAYER;
     private static final String SERVER_PLAYER = Rules.SERVER_PLAYER;
+    private static final String MANAGED_SERVER_PLAYER = Rules.MANAGED_SERVER_PLAYER;
+    private static final String MANAGED_LOCAL_PLAYER = Rules.MANAGED_LOCAL_PLAYER;
     private static final String LOCAL_PLAYER = Rules.LOCAL_PLAYER;
     private static final String ENTITY = Rules.ENTITY;
     private static final String SYNCHED_ENTITY_DATA = Rules.SYNCHED_ENTITY_DATA;
@@ -202,8 +204,12 @@ public final class GuardTransformer implements ClassFileTransformer {
      * agent entry point and the default configuration stay in sync with the table.
      */
     public static Set<String> defaultTargets() {
+        // ManagedServerPlayer 在列：身份守卫固定把受保护玩家换成它；它声明了 getHealth/isDeadOrDying
+        // 覆写，Cutter 会按实际类链把一次性包装插进它；不把它列入 targets，它就会成为身份守卫
+        // 自己制造出来的“无人修复区”（agent watchdog 不会 repar 不在 targets 里的类）。
         return new LinkedHashSet<>(List.of(
-                LIVING_ENTITY, PLAYER, SERVER_PLAYER, LOCAL_PLAYER,
+                LIVING_ENTITY, PLAYER, SERVER_PLAYER, MANAGED_SERVER_PLAYER,
+                LOCAL_PLAYER, MANAGED_LOCAL_PLAYER,
                 ENTITY, SYNCHED_ENTITY_DATA, CONNECTION));
     }
 

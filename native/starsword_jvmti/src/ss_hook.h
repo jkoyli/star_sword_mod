@@ -63,6 +63,11 @@ const char *ss_attachguard_mode_name_for(int mode);
 /* 把一行状态写进 attachguardstatus=<路径>（路径为空则不写）。返回 0 成功。 */
 int ss_attachguard_write_status(void);
 
+/* 运行期接线：把 policy.state.tsv 的有效 attachguard 应用到当前守卫档位。
+ * 由 ss_policy.c 在每次 policy.loaded 后调用；失败/未知值按 block 保守处理，
+ * 命令行 panic（-Dstar_sword.attachguard=off）仍然最高优先。 */
+void ss_attachguard_apply_policy(const char *value);
+
 /* ===================== generic inline-hook site (F5, ss_hook.c only) =========
  * MinHook 只允许出现在 ss_hook.c：其它模块通过这里安装/还原代码 hook。
  * 语义与 attachguard 相同：MH_CreateHook 只构建 trampoline；落补丁由本文件用

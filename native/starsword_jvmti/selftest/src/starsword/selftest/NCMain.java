@@ -15,9 +15,11 @@ import java.util.Map;
 /**
  * Pure-JVM fixture for the B-segment file-based native command channel.
  *
- * <p>Usage: {@code java ... starsword.selftest.NCMain <nativecmd-dir>}. The directory
+ * <p>Usage: {@code java ... starsword.selftest.NCMain <nativecmd-dir> [ctrl-state-file]}. The directory
  * must already exist before the JVM starts (the native agent records its baseline at
- * VMInit and disables itself when the directory is missing).
+ * VMInit and disables itself when the directory is missing). The optional ctrl state
+ * file is rewritten with this process's pid before the first command: native rejects
+ * a stale pid and resets the switches to defaults (including the hollow switch).
  *
  * <p>The fixture drives commands only through the documented on-disk protocol:
  * atomic {@code <seq>.cmd.tsv} writes, then waits for the atomically published
@@ -44,6 +46,9 @@ public final class NCMain {
         dir = Paths.get(args[0]);
         long pid = ProcessHandle.current().pid();
         System.out.println("PID=" + pid);
+        if (args.length >= 2) {
+            refreshCtrlPid(Paths.get(args[1]), pid);
+        }
 
         // Force the holder class to load (EXPECTED_LISTENERS is a compile-time constant
         // and would be inlined, so an explicit Class.forName is required).
@@ -191,6 +196,33 @@ public final class NCMain {
         Result rereg = run("rereg");
         check("rereg ok=1 (already satisfied)", rereg.isOk());
 
+        // ---- 9) classdigest: 运行期 GetBytecodes 聚合指纹 -------------------
+        Result digestBase = run("classdigest\tstarsword.selftest.NCTarget");
+        check("classdigest base ok=1", digestBase.isOk());
+        check("classdigest base count/done/failed", digestBase.getInt("count") == 1
+                && digestBase.getInt("done") == 1 && digestBase.getInt("failed") == 0);
+        String baseDigest = digestOf(digestBase, "starsword.selftest.NCTarget");
+        check("classdigest base has 64-hex digest (got " + baseDigest + ")",
+                baseDigest.matches("[0-9a-f]{64}"));
+
+        Result digestSame = run("classdigest\tstarsword.selftest.NCTarget");
+        String sameDigest = digestOf(digestSame, "starsword.selftest.NCTarget");
+        check("classdigest repeated read is stable", baseDigest.equals(sameDigest));
+
+        Result hollow2 = run("hollow\tstarsword.selftest.NCTarget");
+        check("classdigest test hollow ok=1", hollow2.isOk());
+        Result digestHollow = run("classdigest\tstarsword.selftest.NCTarget");
+        String hollowDigest = digestOf(digestHollow, "starsword.selftest.NCTarget");
+        check("classdigest changes after hollow", !baseDigest.equals(hollowDigest));
+
+        Result restore2 = run("restore\tstarsword.selftest.NCTarget");
+        check("classdigest test restore ok=1", restore2.isOk());
+        Result digestRestored = run("classdigest\tstarsword.selftest.NCTarget");
+        String restoredDigest = digestOf(digestRestored, "starsword.selftest.NCTarget");
+        check("classdigest returns to baseline after restore", baseDigest.equals(restoredDigest));
+        System.out.println("DIGEST_BASE=" + baseDigest + " DIGEST_HOLLOW=" + hollowDigest
+                + " DIGEST_RESTORED=" + restoredDigest);
+
         System.out.println("FIXTURE_CHECKS=" + checks + " FIXTURE_FAILURES=" + FAILURES.size());
         if (FAILURES.isEmpty()) {
             System.out.println("SS_JYMTI NATIVECMD FIXTURE OK (" + checks + " fixture checks)");
@@ -205,6 +237,44 @@ public final class NCMain {
     }
 
     // ---- protocol helpers --------------------------------------------------
+
+    /**
+     * The launcher writes the ctrl state before the JVM starts, so it can only know a
+     * placeholder pid. Native treats a pid mismatch as stale and resets all switches;
+     * rewrite it with the real pid (and make sure the hollow gate is on) before the
+     * first command.
+     */
+    private static void refreshCtrlPid(Path ctrlState, long pid) throws IOException {
+        if (!Files.isRegularFile(ctrlState)) {
+            return;
+        }
+        List<String> lines = Files.readAllLines(ctrlState, StandardCharsets.UTF_8);
+        List<String> out = new ArrayList<>();
+        boolean sawPid = false;
+        boolean sawHollow = false;
+        for (String line : lines) {
+            if (line.startsWith("pid ") || line.startsWith("pid=")) {
+                out.add("pid " + pid);
+                sawPid = true;
+            } else if (line.startsWith("attack_dispatch_hollow\t")) {
+                // Native resets a stale-pid file to defaults at agent startup; force the
+                // dangerous test switch back on before the first hollow command.
+                out.add("attack_dispatch_hollow\tbool\t1\t" + System.currentTimeMillis()
+                        + "\tjava");
+                sawHollow = true;
+            } else {
+                out.add(line);
+            }
+        }
+        if (!sawPid) {
+            out.add(1, "pid " + pid);
+        }
+        if (!sawHollow) {
+            out.add("attack_dispatch_hollow\tbool\t1\t" + System.currentTimeMillis()
+                    + "\tjava");
+        }
+        Files.write(ctrlState, out, StandardCharsets.UTF_8);
+    }
 
     private static Result run(String body) throws Exception {
         return runWithHeader("pid=" + ProcessHandle.current().pid(), body);
@@ -246,6 +316,11 @@ public final class NCMain {
             Thread.sleep(10L);
         }
         throw new IllegalStateException("timeout waiting for " + res);
+    }
+
+    private static String digestOf(Result r, String className) {
+        Map<String, String> line = r.classLine(className);
+        return line == null ? "" : line.getOrDefault("digest", "");
     }
 
     private static void requireFields(Result r, String label) {

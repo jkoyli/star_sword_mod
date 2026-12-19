@@ -62,6 +62,10 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **P2 `deathtrap.closeall`**：每 tick 关所有非 null screen，无视白名单/血量，默认 off。
 - **P3 第三档准入制**：`pluginguard.tier=3`，`mods/` 下非白名单 jar 按 V9→…→V10 全向量拦截；
   白名单 W1 平台 / W2 我方 / W3 trust.jsonl；限流 3/60s、20/session；撤销解除 V2–V9，V1 不可还原。
+  2026-12-19：编辑器「第三档」页支持多选与“取消黑名单（加入白名单）/加入黑名单（移出白名单）”
+  （写/删同一份 `trust.jsonl`，无独立黑名单文件；W1/W2 受保护；tier=3 也可操作）；
+  `ModsScanner` 的 W2 识别与 `SelfExempt.isSelfJar` 对齐，同目录 `star_sword_early.jar` 不再误判未授权/已拦截。
+  细节见 [`docs/learn.md`](learn.md) §8 与 [`docs/policy.md`](policy.md) “第三档页操作”。
 - **P4 拦截面**：F1 JVMTI 47 槽 native 锁 / F2 服务表 / F3 事件闸门 / F4 Mixin handler 抹除 /
   F5 注入 API / F6 字段·库·线程 / F7 渲染 / F8 命令通道；自我豁免表 E1–E7。
 - **P5 控制面**：native 权威 `mechanic.state.tsv`（200 ms 热加载），三入口同写。
@@ -146,6 +150,7 @@ java -cp "build\admission-test;build\classes\java\main" AdmissionTest   # 51/51
 - **F5**：10 条注入 API + `jvm.dll!GetEnv` 真实 detour；`instrument.dll!Agent_OnAttach` 沿用 attachguard 钩子并叠加 F5 判定。`injectguard=report` 记录后放行、`deny` 只拒绝已识别外来调用方；未知 fail-open + `injectguard.unknown`；E1–E7 与 attachguard 的 trust/sskey 分离。
 - **attachguard native 覆盖**：新增 `GetProcAddress(...,"Agent_OnAttach")` 覆盖点（instrument.dll/我方/trust 除外）；audit 记录、block 返回 NULL 拒绝；状态 `covers=java-agent+getprocaddr-agent-on-attach;native-direct-call-not-covered`（不宣称 native 全覆盖）。
 - **2026-12-15 默认口径更新（批次 2）**：独立拦截基线固定 `attachguard=block`、`jvmtilock.mode=error`、`injectguard=deny`，不随 coexist/defend/purge 降级，仅显式 override 可降；`exitblock` 默认 `log`、删除 `scan`（旧值兼容为 `log` 并写 `policy.diff reason=deprecated-scan`、`block` 仅显式 override）；`deathtrap.yield` 默认 `off`；`libguard=report` 等全量拦截保持保守默认。同步改 `PolicyCatalog` / `PolicyResolver` / `assertDefaults()` / native 默认 / 生成启动参数 / 文档 / 测试。
+- **2026-12-19 attachguard policy 真正接线**：`EntryEarlyAttach` / `NativeChannel` 从实际生效 `policy.json`（`-Dstar_sword.policy.dir` > 存在的 `<mods>/config/star_sword/policy.json` 兼容 override > `<gameDir>/config/star_sword/policy.json`）解析 `attachguard` 并作为 `attachguard=<值>,attachguardsource=policy|default` 传给 native；任何缺失/损坏/校验失败回落 `block`。native `ss_policy.c` 每次 `policy.loaded` 调 `ss_attachguard_apply_policy()` 应用有效值（`attachguard.mode.applied source=...`）；ready-pending 窗口仅 `request=block` 的待提升态才拒绝，`audit`/`log`/`off` 一律不拒；`off` 不装 hook 且在场 hook 直通。`PolicyFiles.save()` 保存时同步原子写 `policy.state.tsv`（同一 `PolicyResolver` 结果 + 回读校验）；`attachguard.status`/`star_sword_guards.status` 显示 `source=`。真机客户端（临时游戏目录 + 真实 `mods/`：SuperSteve 6.12.13x）验证：`off` → `attachguard.off action=noHook`、`attachguard.mode.applied source=policy value=off`、无 `pending.blocked ... ssagt`、无崩溃；`audit` → `pass rc=0 reason=untrusted(audit)`；`block` → `pending.blocked`（旧行为）；损坏 policy + 陈旧 state=off → `entry.attachguard value=block source=default fallback=invalid`。
 - **与第三档解耦**：F1/F5 不引用 `AdmissionWhitelist` / `pluginguard.tier` / W1–W3；`run-jvmtilock-selftest` 含 tier=3 用例，`tools/WhitelistDecouplingTest.java` 覆盖 W3 trust 增删。
 - **离线验证（2026-12-15，本轮实际输出）**：`selfcheck.ps1` 648 项 OK；`run-jvmtilock-selftest.ps1` 38 项 OK；`run-injectguard-selftest.ps1` 43 项 OK；`run-attachguard-selftest.ps1` 99 项 OK（`-SoakSeconds 10`）；M0 19 / M2 40 / DUMP 24 / CHECK 11 / SELFHEAL 30 项 OK。Java：`--self-test` 211/211、`PolicyEditorTest` 236/236、`PolicyCoreTest` 592/592、`CtrlPlaneTest` 37/37、`MechanicDangerousTest` 111/111、`WhitelistDecouplingTest` 11/11。
 - **打包**：2026-12-15 已原地重打 `dist/star_sword_mod-2.6.3.JAR`（同一版本、未打 tag）：
